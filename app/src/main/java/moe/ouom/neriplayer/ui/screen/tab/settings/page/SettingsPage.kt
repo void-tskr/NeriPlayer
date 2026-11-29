@@ -16,6 +16,8 @@ import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Pets
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
@@ -160,6 +162,26 @@ internal enum class SettingsPage(
         titleRes = CoreCommonR.string.settings_about,
         descriptionRes = CoreCommonR.string.settings_about_desc,
         icon = Icons.Outlined.Info
+    ),
+    MusicHub(
+        titleRes = AppR.string.prologue_music_settings,
+        descriptionRes = AppR.string.prologue_music_settings_desc,
+        icon = Icons.Outlined.LibraryMusic
+    ),
+    AlbumFiles(
+        titleRes = AppR.string.prologue_album_files,
+        descriptionRes = AppR.string.prologue_album_files_desc,
+        icon = Icons.Outlined.PhotoLibrary
+    ),
+    Pet(
+        titleRes = AppR.string.prologue_pet,
+        descriptionRes = AppR.string.prologue_pet_desc,
+        icon = Icons.Outlined.Pets
+    ),
+    Appearance(
+        titleRes = AppR.string.prologue_appearance,
+        descriptionRes = AppR.string.prologue_appearance_desc,
+        icon = Icons.Outlined.Palette
     );
 
     constructor(section: AutoSettingsSectionEntry, fallbackIcon: ImageVector) : this(
@@ -180,34 +202,37 @@ internal val SettingsHomePageGroups: List<List<SettingsPage>> = listOf(
         SettingsPage.Language
     ),
     listOf(
-        SettingsPage.Playback,
-        SettingsPage.AudioQuality,
-        SettingsPage.AudioEffects,
-        SettingsPage.PlaybackSource,
-        SettingsPage.UsbExclusive
-    ),
-    listOf(
-        SettingsPage.Theme,
-        SettingsPage.NowPlaying,
-        SettingsPage.Background,
-        SettingsPage.Personalization,
-        SettingsPage.Motion
-    ),
-    listOf(
-        SettingsPage.Lyrics,
-        SettingsPage.ExternalLyrics
-    ),
-    listOf(
-        SettingsPage.Downloads,
-        SettingsPage.Storage,
-        SettingsPage.Network,
-        SettingsPage.TrafficManagement
-    ),
-    listOf(
-        SettingsPage.Backup,
-        SettingsPage.ListenTogether
+        SettingsPage.MusicHub,
+        SettingsPage.AlbumFiles,
+        SettingsPage.Pet,
+        SettingsPage.Appearance
     ),
     listOf(SettingsPage.About)
+)
+
+internal val PrologueMusicPages: List<SettingsPage> = listOf(
+    SettingsPage.Playback,
+    SettingsPage.AudioQuality,
+    SettingsPage.AudioEffects,
+    SettingsPage.PlaybackSource,
+    SettingsPage.UsbExclusive,
+    SettingsPage.Lyrics,
+    SettingsPage.ExternalLyrics,
+    SettingsPage.NowPlaying,
+    SettingsPage.Downloads,
+    SettingsPage.Network,
+    SettingsPage.TrafficManagement,
+    SettingsPage.Storage,
+    SettingsPage.Backup,
+    SettingsPage.ListenTogether,
+    SettingsPage.AppUpdate
+)
+
+internal val PrologueAppearancePages: List<SettingsPage> = listOf(
+    SettingsPage.Theme,
+    SettingsPage.Background,
+    SettingsPage.Personalization,
+    SettingsPage.Motion
 )
 
 /** Card indices of the shared lyrics section rendered on each lyrics page, in display order. */

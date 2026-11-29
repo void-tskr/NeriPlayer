@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="prologue_music_settings">音乐设置</string>
+    <string name="prologue_music_settings_desc">播放、音质、音效、歌词与下载</string>
+    <string name="prologue_album_files">相册与文件</string>
+    <string name="prologue_album_files_desc">相册目录、导入方式与存储占用</string>
+    <string name="prologue_pet">桌面宠物</string>
+    <string name="prologue_pet_desc">开关、宠物包与显示位置</string>
+    <string name="prologue_appearance">外观</string>
+    <string name="prologue_appearance_desc">主题、背景、动效与界面缩放</string>
+</resources>

@@ -1197,6 +1197,52 @@ internal fun SettingsScreen(
                             )
                         },
 
+                        SettingsPage.MusicHub to {
+                            miuixSettingsSectionCardItem("MusicHub:content") {
+                                moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsPageGroupCard(
+                                    pages = moe.ouom.neriplayer.ui.screen.tab.settings.page.PrologueMusicPages,
+                                    onPageClick = { page -> navigation.activePage = page },
+                                    modifier = Modifier,
+                                    selectedPage = null
+                                )
+                            }
+                        },
+
+                        SettingsPage.Appearance to {
+                            miuixSettingsSectionCardItem("Appearance:content") {
+                                moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsPageGroupCard(
+                                    pages = moe.ouom.neriplayer.ui.screen.tab.settings.page.PrologueAppearancePages,
+                                    onPageClick = { page -> navigation.activePage = page },
+                                    modifier = Modifier,
+                                    selectedPage = null
+                                )
+                            }
+                        },
+
+                        SettingsPage.AlbumFiles to {
+                            miuixSettingsSectionCardItem("AlbumFiles:content") {
+                                com.dsh.unzip.ui.PrologueInfoRows(
+                                    listOf(
+                                        "相册目录" to "相册保存在应用内部，不占用系统相册",
+                                        "导入方式" to "相册页右上角 + ，或文件管理里导入",
+                                        "存储占用" to "在「存储与缓存」中查看"
+                                    )
+                                )
+                            }
+                        },
+
+                        SettingsPage.Pet to {
+                            miuixSettingsSectionCardItem("Pet:content") {
+                                com.dsh.unzip.ui.PrologueInfoRows(
+                                    listOf(
+                                        "桌面宠物" to "下一版接入",
+                                        "宠物包" to "支持导入 .zip 宠物包",
+                                        "显示位置" to "可拖动，贴边吸附"
+                                    )
+                                )
+                            }
+                        },
+
                         SettingsPage.About to {
                             settingsAboutPageItems(
                                 devModeEnabled = appearanceState.theme.devModeEnabled,

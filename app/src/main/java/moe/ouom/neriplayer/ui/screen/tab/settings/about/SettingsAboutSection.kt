@@ -133,16 +133,6 @@ internal fun LazyListScope.settingsAboutPageItems(
             modifier = Modifier.padding(start = 20.dp, top = 4.dp, bottom = 8.dp)
         )
     }
-    item(key = "About:hero") {
-        val context = LocalContext.current
-        val abis by produceState<String?>(null, context) {
-            value = withContext(Dispatchers.IO) {
-                context.applicationInfo.sourceDir?.let { InstalledApkInspector.nativeAbis(File(it)) }
-                    ?.sorted()?.joinToString(" · ")?.ifBlank { null }
-            }
-        }
-        SettingsAboutHero(installedAbis = abis)
-    }
     miuixSettingsSectionCardItem("About:update") { SettingsAboutUpdateEntry() }
     item(key = "About:build-title") { MiuixSettingsSectionIntro(stringResource(R.string.about_section_build)) }
     miuixSettingsSectionCardItem("About:build") {

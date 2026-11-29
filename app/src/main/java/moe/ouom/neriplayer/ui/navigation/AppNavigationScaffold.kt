@@ -193,12 +193,18 @@ internal fun AppNavigationScaffold(
                 },
                 bottomBar = {
                     if (!useNavigationRail) {
-                        AppScaffoldBottomBar(
-                            bottomBar = bottomBar,
-                            yieldsToIme = yieldsToIme,
-                            onMainTabSelected = onMainTabSelected,
-                            onTabBarBoundsChanged = dragBoundsOwner::updateTabBarBounds
-                        )
+                        Column {
+                            com.dsh.unzip.ui.PrologueLibraryHint(
+                                route = bottomBar.currentDestination?.route,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            AppScaffoldBottomBar(
+                                bottomBar = bottomBar,
+                                yieldsToIme = yieldsToIme,
+                                onMainTabSelected = onMainTabSelected,
+                                onTabBarBoundsChanged = dragBoundsOwner::updateTabBarBounds
+                            )
+                        }
                     }
                 }
             ) { innerPadding ->

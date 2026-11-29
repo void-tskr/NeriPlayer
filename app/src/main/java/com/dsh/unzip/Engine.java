@@ -121,6 +121,114 @@ public final class Engine {
         }
     }
 
+
+    /** 带密码、编码、分卷的高级压缩。7z/tar 暂不支持密码与分卷。 */
+    public static void compressAdvanced(List<File> src, File out, int format, int level,
+                                        String password, long splitBytes, String encoding, Cb cb)
+            throws Exception {
+        if (format != FMT_ZIP) {
+            compress(src, out, format, level, cb);
+            return;
+        }
+        boolean hasPassword = password != null && !password.isEmpty();
+        if (splitBytes > 0 && !hasPassword) {
+            net.lingala.zip4j.ZipFile zf = new net.lingala.zip4j.ZipFile(out);
+            net.lingala.zip4j.model.ZipParameters params = new net.lingala.zip4j.model.ZipParameters();
+            params.setCompressionMethod(net.lingala.zip4j.model.enums.CompressionMethod.DEFLATE);
+            params.setCompressionLevel(level >= 9
+                    ? net.lingala.zip4j.model.enums.CompressionLevel.MAXIMUM
+                    : level >= 5
+                    ? net.lingala.zip4j.model.enums.CompressionLevel.NORMAL
+                    : net.lingala.zip4j.model.enums.CompressionLevel.FASTEST);
+            zf.createSplitZipFile(src, params, true, splitBytes);
+            if (cb != null) {
+                cb.progress(100, out.getName());
+            }
+            return;
+        }
+        net.lingala.zip4j.io.outputstream.ZipOutputStream zos =
+                new net.lingala.zip4j.io.outputstream.ZipOutputStream(
+                        new java.io.FileOutputStream(out),
+                        hasPassword ? password.toCharArray() : null,
+                        java.nio.charset.Charset.forName(
+                                encoding == null || encoding.isEmpty() ? "UTF-8" : encoding));
+        long total = totalSize(src);
+        int[] done = new int[]{0};
+        byte[] buf = new byte[64 * 1024];
+        try {
+            for (File root : src) {
+                if (root.isDirectory()) {
+                    for (File f : walk(root)) {
+                        String rel = root.getParentFile().toURI()
+                                .relativize(f.toURI()).getPath();
+                        net.lingala.zip4j.model.ZipParameters params =
+                                new net.lingala.zip4j.model.ZipParameters();
+                        params.setFileNameInZip(rel);
+                        if (hasPassword) {
+                            params.setEncryptFiles(true);
+                            params.setEncryptionMethod(
+                                    net.lingala.zip4j.model.enums.EncryptionMethod.AES);
+                        }
+                        zos.putNextEntry(params);
+                        java.io.FileInputStream in = new java.io.FileInputStream(f);
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            zos.write(buf, 0, n);
+                            done[0] += n;
+                            if (cb != null && total > 0) {
+                                cb.progress((int) (done[0] * 100 / total), f.getName());
+                            }
+                        }
+                        in.close();
+                        zos.closeEntry();
+                    }
+                } else {
+                    net.lingala.zip4j.model.ZipParameters params =
+                            new net.lingala.zip4j.model.ZipParameters();
+                    params.setFileNameInZip(root.getName());
+                    if (hasPassword) {
+                        params.setEncryptFiles(true);
+                        params.setEncryptionMethod(
+                                net.lingala.zip4j.model.enums.EncryptionMethod.AES);
+                    }
+                    zos.putNextEntry(params);
+                    java.io.FileInputStream in = new java.io.FileInputStream(root);
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        zos.write(buf, 0, n);
+                        done[0] += n;
+                        if (cb != null && total > 0) {
+                            cb.progress((int) (done[0] * 100 / total), root.getName());
+                        }
+                    }
+                    in.close();
+                    zos.closeEntry();
+                }
+            }
+        } finally {
+            zos.close();
+        }
+        if (cb != null) {
+            cb.progress(100, out.getName());
+        }
+    }
+
+    private static List<File> walk(File dir) {
+        List<File> out = new ArrayList<>();
+        File[] kids = dir.listFiles();
+        if (kids == null) {
+            return out;
+        }
+        for (File f : kids) {
+            if (f.isDirectory()) {
+                out.addAll(walk(f));
+            } else {
+                out.add(f);
+            }
+        }
+        return out;
+    }
+
     /** 只读取压缩包内文件名，供界面预览用。 */
     public static List<String> list(File archive, String password) throws Exception {
         String n = archive.getName().toLowerCase(Locale.US);

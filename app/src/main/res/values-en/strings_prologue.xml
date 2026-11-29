@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="prologue_music_settings">Music settings</string>
+    <string name="prologue_music_settings_desc">Playback, quality, effects, lyrics and downloads</string>
+    <string name="prologue_album_files">Albums &amp; files</string>
+    <string name="prologue_album_files_desc">Album folder, import and storage</string>
+    <string name="prologue_pet">Desktop pet</string>
+    <string name="prologue_pet_desc">Toggle, pet pack and position</string>
+    <string name="prologue_appearance">Appearance</string>
+    <string name="prologue_appearance_desc">Theme, background, motion and scaling</string>
+</resources>
