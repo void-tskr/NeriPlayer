@@ -467,6 +467,7 @@ androidComponents {
 }
 
 dependencies {
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar"))))
     testImplementation(testFixtures(project(":common")))
     ownedLibraryPaths.forEach { module ->
         implementation(project(module))
