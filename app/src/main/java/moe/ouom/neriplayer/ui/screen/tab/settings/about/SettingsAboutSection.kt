@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Gavel
@@ -107,6 +108,18 @@ internal fun LazyListScope.settingsAboutPageItems(
     onShowMessage: (String) -> Unit,
     highlight: SettingsAboutHighlight
 ) {
+    miuixSettingsSectionCardItem("About:tools") {
+        val ctx = LocalContext.current
+        AboutRow(
+            glyphKey = "unzip-assistant",
+            icon = Icons.Outlined.Folder,
+            title = "解压助手",
+            supporting = "压缩包、相册、桌面宠物",
+            onClick = {
+                ctx.startActivity(android.content.Intent(ctx, com.dsh.unzip.MainActivity::class.java))
+            }
+        )
+    }
     item(key = "About:hero") {
         val context = LocalContext.current
         val abis by produceState<String?>(null, context) {
