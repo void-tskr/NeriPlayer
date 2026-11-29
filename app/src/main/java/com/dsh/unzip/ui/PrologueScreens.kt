@@ -467,7 +467,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             contentPadding = PaddingValues(bottom = 120.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            gridItems(albums, key = { it.dir.absolutePath }) { info ->
+            gridItems(albums, key = { it.name + "|" + it.dir.absolutePath }) { info ->
                 AlbumCard(
                     info = info,
                     onClick = { openAlbum = info },
