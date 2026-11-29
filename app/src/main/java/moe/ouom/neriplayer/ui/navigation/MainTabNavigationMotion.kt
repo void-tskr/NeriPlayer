@@ -18,10 +18,12 @@ import moe.ouom.neriplayer.ui.effect.glass.DRAWER_RECESSED_CONTENT_SCALE
 import kotlin.collections.get
 
 private val MAIN_TAB_ROUTES = listOf(
+    Destinations.Albums.route,
     Destinations.Home.route,
-    Destinations.Explore.route,
-    Destinations.Library.route,
+    Destinations.Files.route,
     Destinations.Settings.route,
+    Destinations.Library.route,
+    Destinations.Explore.route,
     Destinations.Debug.route
 )
 private val TRANSPARENT_MAIN_TAB_DETAIL_ROUTES = setOf(

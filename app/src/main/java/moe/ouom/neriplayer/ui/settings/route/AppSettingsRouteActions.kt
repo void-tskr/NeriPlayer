@@ -137,7 +137,11 @@ internal class AppAppearanceSettingsActions(
 
     val onBackgroundImageAlphaChangeFinished: (Float) -> Unit = { alpha ->
             onBackgroundImageAlphaPreview(alpha)
-            scope.launch { repo.setBackgroundImageAlpha(alpha) }
+            if (com.dsh.unzip.ui.PrologueBg.isLight) {
+                com.dsh.unzip.ui.PrologueBg.setLightAlpha?.invoke(alpha)
+            } else {
+                scope.launch { repo.setBackgroundImageAlpha(alpha) }
+            }
         }
 }
 

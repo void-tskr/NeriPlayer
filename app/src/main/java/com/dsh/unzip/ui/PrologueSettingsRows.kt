@@ -94,3 +94,8 @@ fun PrologueLibraryHint(route: String?, modifier: Modifier = Modifier) {
         )
     }
 }
+
+object PrologueBg {
+    var isLight: Boolean = false
+    var setLightAlpha: ((Float) -> Unit)? = null
+}

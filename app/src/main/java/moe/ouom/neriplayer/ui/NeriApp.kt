@@ -469,7 +469,27 @@ private fun NeriAppContent(
     val backgroundImageUri by repo.backgroundImageUriFlow.collectAsStateWithLifecycle(initialValue = null)
     val hasCustomBackground = backgroundImageUri != null
     val backgroundImageBlur by repo.backgroundImageBlurFlow.collectAsStateWithLifecycle(initialValue = 0f)
-    val backgroundImageAlpha by repo.backgroundImageAlphaFlow.collectAsStateWithLifecycle(initialValue = 0.3f)
+    val backgroundImageAlpha by repo.backgroundImageAlphaFlow.collectAsStateWithLifecycle(initialValue = 0.2f)
+    val bgAlphaPrefs = remember(context) {
+        context.getSharedPreferences("prologue_bg_alpha", android.content.Context.MODE_PRIVATE)
+    }
+    LaunchedEffect(Unit) {
+        if (!bgAlphaPrefs.getBoolean("init", false)) {
+            bgAlphaPrefs.edit()
+                .putFloat("light", 1f)
+                .putFloat("dark", 0.2f)
+                .putBoolean("init", true)
+                .apply()
+            repo.setBackgroundImageAlpha(0.2f)
+        }
+    }
+    var lightAlpha by remember { mutableStateOf(bgAlphaPrefs.getFloat("light", 1f)) }
+    com.dsh.unzip.ui.PrologueBg.isLight = !isDark
+    com.dsh.unzip.ui.PrologueBg.setLightAlpha = { value ->
+        lightAlpha = value
+        bgAlphaPrefs.edit().putFloat("light", value).apply()
+    }
+    val modeAlpha = if (isDark) backgroundImageAlpha else lightAlpha
     val hapticFeedbackEnabled by repo.hapticFeedbackEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
     val showCoverSourceBadge by repo.showCoverSourceBadgeFlow.collectAsStateWithLifecycle(initialValue = true)
     val nowPlayingKeepScreenOn by repo.nowPlayingKeepScreenOnFlow.collectAsStateWithLifecycle(initialValue = true)
@@ -601,7 +621,7 @@ private fun NeriAppContent(
             followSystemDark = followSystemDark
         )
     }
-    val effectiveBackgroundImageAlpha = pendingBackgroundImageAlpha ?: backgroundImageAlpha
+    val effectiveBackgroundImageAlpha = pendingBackgroundImageAlpha ?: modeAlpha
 
     val clearThemeRevealVisualState = {
         themeRevealSnapshot = null
@@ -795,10 +815,10 @@ private fun NeriAppContent(
             pendingFollowSystemDark = null
         }
     }
-    LaunchedEffect(backgroundImageAlpha, pendingBackgroundImageAlpha) {
+    LaunchedEffect(modeAlpha, pendingBackgroundImageAlpha) {
         if (
             pendingBackgroundImageAlpha != null &&
-            abs((pendingBackgroundImageAlpha ?: backgroundImageAlpha) - backgroundImageAlpha) < 0.001f
+            abs((pendingBackgroundImageAlpha ?: modeAlpha) - modeAlpha) < 0.001f
         ) {
             pendingBackgroundImageAlpha = null
         }
