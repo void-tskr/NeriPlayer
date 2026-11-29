@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -193,7 +194,24 @@ internal fun AppNavigationScaffold(
                 },
                 bottomBar = {
                     if (!useNavigationRail) {
-                        Column {
+                        Column(
+                            modifier = Modifier.pointerInput(Unit) {
+                                var acc = 0f
+                                androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                                    onDragStart = { acc = 0f },
+                                    onHorizontalDrag = { _, dx ->
+                                        acc += dx
+                                        com.dsh.unzip.ui.PrologueDock.onDrag?.invoke(acc)
+                                    },
+                                    onDragEnd = {
+                                        com.dsh.unzip.ui.PrologueDock.onRelease?.invoke(acc)
+                                    },
+                                    onDragCancel = {
+                                        com.dsh.unzip.ui.PrologueDock.onRelease?.invoke(0f)
+                                    }
+                                )
+                            }
+                        ) {
                             com.dsh.unzip.ui.PrologueLibraryHint(
                                 route = bottomBar.currentDestination?.route,
                                 modifier = Modifier.fillMaxWidth()

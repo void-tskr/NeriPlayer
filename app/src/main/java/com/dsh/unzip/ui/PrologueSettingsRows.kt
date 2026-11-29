@@ -99,3 +99,9 @@ object PrologueBg {
     var isLight: Boolean = false
     var setLightAlpha: ((Float) -> Unit)? = null
 }
+
+
+object PrologueDock {
+    var onDrag: ((Float) -> Unit)? = null
+    var onRelease: ((Float) -> Unit)? = null
+}

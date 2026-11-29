@@ -1362,6 +1362,20 @@ private fun NeriAppContent(
                     restoreState = true
                 }
             }
+            var dockDragOffset by remember { mutableStateOf(0f) }
+            com.dsh.unzip.ui.PrologueDock.onDrag = { dx -> dockDragOffset = dx }
+            com.dsh.unzip.ui.PrologueDock.onRelease = { dx ->
+                val order = listOf("albums", "home", "files", "settings")
+                val idx = order.indexOf(selectedMainTabRoute)
+                if (idx >= 0 && abs(dx) > 70f) {
+                    val target = if (dx < 0) idx + 1 else idx - 1
+                    if (target in order.indices) {
+                        navigateToMainTab(order[target])
+                    }
+                }
+                dockDragOffset = 0f
+            }
+
             val mainTabReselectDispatcher = remember { MainTabReselectDispatcher() }
             // 只有底栏/侧栏点击才区分重复点击，快捷方式等程序化跳转保持原有切换语义
             fun onMainTabClicked(route: String) {
@@ -1815,6 +1829,7 @@ private fun NeriAppContent(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .graphicsLayer { translationX = dockDragOffset }
                         ) {
                             AdvancedGlassNavigationHandoff(
                                 enabled = shouldUseAdvancedGlassNavigationHandoff(
