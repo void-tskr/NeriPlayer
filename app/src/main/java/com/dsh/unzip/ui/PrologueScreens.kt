@@ -497,14 +497,31 @@ private fun AlbumCard(
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
     ) {
         Box {
-            AsyncImage(
-                model = info.photos.first(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(0.92f)
-            )
+            if (info.photos.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(0.92f)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.Image,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+            } else {
+                AsyncImage(
+                    model = info.photos.first(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(0.92f)
+                )
+            }
             Box(
                 Modifier
                     .matchParentSize()
@@ -601,6 +618,16 @@ private fun AlbumDetailScreen(
             }
         }
 
+        if (album.photos.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    if (album.name == "视频") "还没有视频"
+                    else "还没有照片，点右上角 + 导入",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            return@Column
+        }
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
