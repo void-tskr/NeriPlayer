@@ -229,6 +229,77 @@ public final class Engine {
         return out;
     }
 
+
+    /** 自动识别分卷（7z/zip 的 .001、zip 的 .z01、rar 的 partN），先合并再解压。 */
+    public static void extractAuto(File archive, File destDir, String encoding,
+                                   String password, Cb cb) throws Exception {
+        File target = resolveVolumeSet(archive);
+        try {
+            extract(target, destDir, encoding, password, cb);
+        } finally {
+            if (!target.equals(archive) && target.getName().startsWith(".dsh_vol_")) {
+                target.delete();
+            }
+        }
+    }
+
+    /** 列出内容时同样支持分卷。 */
+    public static java.util.List<String> listAuto(File archive, String password) throws Exception {
+        File target = resolveVolumeSet(archive);
+        try {
+            return list(target, password);
+        } finally {
+            if (!target.equals(archive) && target.getName().startsWith(".dsh_vol_")) {
+                target.delete();
+            }
+        }
+    }
+
+    private static File resolveVolumeSet(File archive) throws Exception {
+        String name = archive.getName().toLowerCase(Locale.US);
+        File dir = archive.getParentFile();
+        // .z01 -> 找同目录 .zip
+        if (name.matches(".*\\.z\\d{2}$")) {
+            File zip = new File(dir, archive.getName().substring(0, archive.getName().length() - 4) + ".zip");
+            if (zip.isFile()) {
+                return zip;
+            }
+        }
+        // .part1.rar -> 交给 junrar 多卷
+        if (name.matches(".*\\.part\\d+\\.rar$")) {
+            String base = archive.getName().replaceAll("(?i)\\.part\\d+\\.rar$", "");
+            File first = new File(dir, base + ".part1.rar");
+            return first.isFile() ? first : archive;
+        }
+        // .7z.001 / .zip.001 -> 合并
+        if (name.matches(".*\\.(7z|zip)\\.\\d{3}$")) {
+            String base = archive.getName().replaceAll("(?i)\\.\\d{3}$", "");
+            File temp = new File(dir, ".dsh_vol_" + base + ".tmp");
+            java.io.OutputStream out = new java.io.BufferedOutputStream(
+                    new java.io.FileOutputStream(temp));
+            byte[] buf = new byte[256 * 1024];
+            try {
+                for (int i = 1; i < 1000; i++) {
+                    File part = new File(dir, base + "." + String.format(Locale.US, "%03d", i));
+                    if (!part.isFile()) {
+                        break;
+                    }
+                    java.io.InputStream in = new java.io.BufferedInputStream(
+                            new java.io.FileInputStream(part));
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                    in.close();
+                }
+            } finally {
+                out.close();
+            }
+            return temp;
+        }
+        return archive;
+    }
+
     /** 只读取压缩包内文件名，供界面预览用。 */
     public static List<String> list(File archive, String password) throws Exception {
         String n = archive.getName().toLowerCase(Locale.US);

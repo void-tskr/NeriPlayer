@@ -705,6 +705,21 @@ private fun AlbumDetailScreen(
                         onBack()
                     }) { Text("删除", color = MaterialTheme.colorScheme.error) }
                     TextButton(onClick = {
+                        val picked = album.photos.filter { selected.contains(it.absolutePath) }
+                        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                        scope.launch {
+                            try {
+                                val out = File(workspaceRoot(ctx), "相册_${album.name}_$stamp.zip")
+                                withContext(Dispatchers.IO) {
+                                    Engine.compress(picked, out, Engine.FMT_ZIP, 5, null)
+                                }
+                                Toast.makeText(ctx, "已压缩到文件管理：${out.name}", Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                Toast.makeText(ctx, "压缩失败：${e.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }) { Text("压缩") }
+                    TextButton(onClick = {
                         album.photos.filter { selected.contains(it.absolutePath) }
                             .forEach { shareFile(ctx, it) }
                     }) { Text("分享") }
@@ -881,6 +896,9 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     var renameFile by remember { mutableStateOf<File?>(null) }
     var propsFile by remember { mutableStateOf<File?>(null) }
     var previewFile by remember { mutableStateOf<File?>(null) }
+    var archivePreview by remember { mutableStateOf<File?>(null) }
+    var folderPreview by remember { mutableStateOf<File?>(null) }
+    var archiveEntries by remember { mutableStateOf<List<String>?>(null) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var refresh by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -1069,7 +1087,11 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     favorite = favs.contains(f.absolutePath),
                     actions = buildList {
                         add("压缩" to { compressFor = listOf(f) })
-                        if (isArchiveName(f.name)) add("解压" to { extractTarget = f })
+                        if (isArchiveName(f.name)) {
+                            add("查看内容" to { archivePreview = f })
+                            add("解压" to { extractTarget = f })
+                        }
+                        if (f.isDirectory) add("预览" to { folderPreview = f })
                         if (f.isDirectory || isImageName(f.name)) {
                             add("导入到相册" to { pendingAlbumSource = f })
                         }
@@ -1255,7 +1277,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     extractTarget = null
                     runTask("正在解压…") {
                         withContext(Dispatchers.IO) {
-                            Engine.extract(extract, dest, null, password.ifBlank { null }, null)
+                            Engine.extractAuto(extract, dest, null, password.ifBlank { null }, null)
                         }
                         pendingAlbumSource = dest
                     }
@@ -1267,11 +1289,12 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 
     val compressList = compressFor
     if (compressList != null) {
-        var fmt by remember { mutableStateOf(Fmt.ZIP) }
-        var level by remember { mutableStateOf(5) }
+        val cPrefs = remember { ctx.getSharedPreferences("prologue_compress", Context.MODE_PRIVATE) }
+        var fmt by remember { mutableStateOf(Fmt.values()[cPrefs.getInt("fmt", 0)]) }
+        var level by remember { mutableStateOf(cPrefs.getInt("level", 5)) }
         var password by remember { mutableStateOf("") }
         var splitMb by remember { mutableStateOf("") }
-        var deleteAfter by remember { mutableStateOf(false) }
+        var deleteAfter by remember { mutableStateOf(cPrefs.getBoolean("delete", false)) }
         AlertDialog(
             onDismissRequest = { compressFor = null },
             title = { Text("压缩设置") },
@@ -1302,6 +1325,13 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                         label = { Text("分卷大小 MB（仅 ZIP，可空）") },
                         singleLine = true
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(
+                            checked = deleteAfter,
+                            onCheckedChange = { deleteAfter = it }
+                        )
+                        Text("压缩后删除源文件", fontSize = 13.sp)
+                    }
                 }
             },
             confirmButton = {
@@ -1314,6 +1344,11 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     }
                     val out = File(cwd, "压缩_$stamp.$ext")
                     val split = (splitMb.toLongOrNull() ?: 0L) * 1024 * 1024
+                    cPrefs.edit()
+                        .putInt("fmt", fmt.ordinal)
+                        .putInt("level", level)
+                        .putBoolean("delete", deleteAfter)
+                        .apply()
                     compressFor = null
                     runTask("正在压缩…") {
                         withContext(Dispatchers.IO) {
@@ -1386,6 +1421,81 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             },
             confirmButton = { TextButton(onClick = { propsFile = null }) { Text("关闭") } }
         )
+    }
+
+    val arc = archivePreview
+    if (arc != null) {
+        LaunchedEffect(arc) {
+            archiveEntries = try {
+                withContext(Dispatchers.IO) { Engine.listAuto(arc, null) }
+            } catch (e: Exception) {
+                listOf("读取失败：${e.message}")
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { archivePreview = null; archiveEntries = null },
+            title = { Text(arc.name) },
+            text = {
+                val list = archiveEntries
+                if (list == null) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp))
+                } else {
+                    LazyColumn(Modifier.height(320.dp)) {
+                        items(list) { name -> Text(name, fontSize = 13.sp) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    extractTarget = arc
+                    archivePreview = null
+                    archiveEntries = null
+                }) { Text("解压") }
+            },
+            dismissButton = {
+                TextButton(onClick = { archivePreview = null; archiveEntries = null }) { Text("关闭") }
+            }
+        )
+    }
+
+    val folder = folderPreview
+    if (folder != null) {
+        val images = remember(folder) {
+            folder.listFiles { f -> f.isFile && isImageName(f.name) }?.toList() ?: emptyList()
+        }
+        Dialog(onDismissRequest = { folderPreview = null }) {
+            Surface(shape = RoundedCornerShape(22.dp)) {
+                Column(Modifier.padding(14.dp)) {
+                    Text(folder.name, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(10.dp))
+                    if (images.isEmpty()) {
+                        Text("这个文件夹里没有图片", fontSize = 13.sp)
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.height(320.dp)
+                        ) {
+                            gridItems(images) { img ->
+                                AsyncImage(
+                                    model = img,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            previewFile = img
+                                            folderPreview = null
+                                        }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     val preview = previewFile
