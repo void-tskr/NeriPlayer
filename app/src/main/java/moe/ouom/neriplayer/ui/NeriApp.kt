@@ -484,12 +484,10 @@ private fun NeriAppContent(
         }
     }
     var lightAlpha by remember { mutableStateOf(bgAlphaPrefs.getFloat("light", 1f)) }
-    com.dsh.unzip.ui.PrologueBg.isLight = !isDark
     com.dsh.unzip.ui.PrologueBg.setLightAlpha = { value ->
         lightAlpha = value
         bgAlphaPrefs.edit().putFloat("light", value).apply()
     }
-    val modeAlpha = if (isDark) backgroundImageAlpha else lightAlpha
     val hapticFeedbackEnabled by repo.hapticFeedbackEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
     val showCoverSourceBadge by repo.showCoverSourceBadgeFlow.collectAsStateWithLifecycle(initialValue = true)
     val nowPlayingKeepScreenOn by repo.nowPlayingKeepScreenOnFlow.collectAsStateWithLifecycle(initialValue = true)
@@ -621,7 +619,6 @@ private fun NeriAppContent(
             followSystemDark = followSystemDark
         )
     }
-    val effectiveBackgroundImageAlpha = pendingBackgroundImageAlpha ?: modeAlpha
 
     val clearThemeRevealVisualState = {
         themeRevealSnapshot = null
@@ -815,14 +812,6 @@ private fun NeriAppContent(
             pendingFollowSystemDark = null
         }
     }
-    LaunchedEffect(modeAlpha, pendingBackgroundImageAlpha) {
-        if (
-            pendingBackgroundImageAlpha != null &&
-            abs((pendingBackgroundImageAlpha ?: modeAlpha) - modeAlpha) < 0.001f
-        ) {
-            pendingBackgroundImageAlpha = null
-        }
-    }
 
     LaunchedEffect(storedForceDark, pendingForceDark) {
         if (pendingForceDark != null && pendingForceDark == storedForceDark) {
@@ -914,6 +903,17 @@ private fun NeriAppContent(
         mode = themeMode,
         systemDark = systemDark
     )
+    com.dsh.unzip.ui.PrologueBg.isLight = !isDark
+    val modeAlpha = if (isDark) backgroundImageAlpha else lightAlpha
+    val effectiveBackgroundImageAlpha = pendingBackgroundImageAlpha ?: modeAlpha
+    LaunchedEffect(modeAlpha, pendingBackgroundImageAlpha) {
+        if (
+            pendingBackgroundImageAlpha != null &&
+            abs((pendingBackgroundImageAlpha ?: modeAlpha) - modeAlpha) < 0.001f
+        ) {
+            pendingBackgroundImageAlpha = null
+        }
+    }
     val backgroundGlassBackdrop = rememberAdvancedGlassBackdrop()
     val contentGlassBackdrop = rememberAdvancedGlassBackdrop()
     val visualEffectsDeviceProfile = rememberVisualEffectsDeviceProfile()
