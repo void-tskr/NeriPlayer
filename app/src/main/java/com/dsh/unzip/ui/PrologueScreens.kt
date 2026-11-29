@@ -309,6 +309,14 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     var loaded by remember { mutableStateOf(false) }
     var openAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
     var pendingUris by remember { mutableStateOf<List<Uri>?>(null) }
+    var showPicker by remember { mutableStateOf(false) }
+    if (showPicker) {
+        ProloguePhotoPicker(onClose = { showPicker = false }, onPicked = {
+            pendingUris = it
+            showPicker = false
+        })
+        return
+    }
     var menuAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
     var renameAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
     var deleteAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
@@ -439,7 +447,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("相册", fontSize = 28.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            IconButton(onClick = { importLauncher.launch(arrayOf("image/*")) }) {
+            IconButton(onClick = { showPicker = true }) {
                 Icon(Icons.Outlined.Add, contentDescription = "导入图片")
             }
         }
