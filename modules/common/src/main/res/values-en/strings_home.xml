@@ -36,9 +36,9 @@
     <string name="home_favorite_playlist">Favorite Playlist</string>
     <string name="home_unfavorited">Unfavorited</string>
     <string name="continue_playing_remove">Remove</string>
-    <string name="home_title_brand_loud">NeriPlayer!</string>
-    <string name="home_title_brand_wave">NeriPlayer~</string>
-    <string name="home_title_brand_call">Hey, NeriPlayer</string>
+    <string name="home_title_brand_loud">Prologue</string>
+    <string name="home_title_brand_wave">Prologue~</string>
+    <string name="home_title_brand_call">Hey, Prologue</string>
     <string name="home_greeting_morning">Good morning</string>
     <string name="home_greeting_noon">Good day</string>
     <string name="home_greeting_afternoon">Good afternoon</string>
