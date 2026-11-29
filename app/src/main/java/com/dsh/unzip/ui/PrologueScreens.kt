@@ -77,6 +77,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -778,7 +781,7 @@ private fun ZoomableImage(file: File, onZoomChange: (Boolean) -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(file) {
-                    androidx.compose.foundation.gestures.detectTransformGestures { _, pan, zoom, _ ->
+                    detectTransformGestures { _, pan, zoom, _ ->
                         val next = (scale * zoom).coerceIn(1f, 6f)
                         scale = next
                         if (next <= 1.01f) {
@@ -793,7 +796,7 @@ private fun ZoomableImage(file: File, onZoomChange: (Boolean) -> Unit) {
                     }
                 }
                 .pointerInput(file) {
-                    androidx.compose.foundation.gestures.detectTapGestures(
+                    detectTapGestures(
                         onDoubleTap = {
                             if (scale > 1.5f) {
                                 scale = 1f
