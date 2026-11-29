@@ -51,8 +51,16 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -268,15 +276,27 @@ private fun shareFile(ctx: Context, file: File) {
 
 // ---------------- 相册 ----------------
 
-private data class AlbumInfo(val dir: File, val name: String, val photos: List<File>)
+private data class AlbumInfo(
+    val dir: File,
+    val name: String,
+    val photos: List<File>,
+    val builtin: Boolean = false
+)
 
 private fun loadAlbums(ctx: Context): List<AlbumInfo> {
     val dirs = albumsRoot(ctx).listFiles { f -> f.isDirectory } ?: emptyArray()
-    return dirs.mapNotNull { dir ->
+    val albums = dirs.map { dir ->
         val photos = (dir.listFiles { f -> f.isFile && isImageName(f.name) } ?: emptyArray())
             .sortedByDescending { it.lastModified() }
-        if (photos.isEmpty()) null else AlbumInfo(dir, dir.name, photos)
-    }.sortedByDescending { it.photos.first().lastModified() }
+            .toList()
+        AlbumInfo(dir, dir.name, photos)
+    }.filter { it.photos.isNotEmpty() }.sortedByDescending { it.photos.first().lastModified() }
+    val all = albums.flatMap { it.photos }.sortedByDescending { it.lastModified() }
+    val builtin = listOf(
+        AlbumInfo(albumsRoot(ctx), "全部照片", all, builtin = true),
+        AlbumInfo(albumsRoot(ctx), "视频", emptyList(), builtin = true)
+    )
+    return builtin + albums
 }
 
 @Composable
@@ -286,6 +306,9 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     var loaded by remember { mutableStateOf(false) }
     var openAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
     var pendingUris by remember { mutableStateOf<List<Uri>?>(null) }
+    var menuAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
+    var renameAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
+    var deleteAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
     val scope = rememberCoroutineScope()
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -307,8 +330,50 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
 
     val album = openAlbum
     if (album != null) {
-        AlbumDetailScreen(album, onBack = { openAlbum = null })
+        AlbumDetailScreen(
+            album = album,
+            onBack = { openAlbum = null },
+            onAlbumsChanged = { scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } } }
+        )
         return
+    }
+
+    val renameTarget = renameAlbum
+    if (renameTarget != null) {
+        var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
+        AlertDialog(
+            onDismissRequest = { renameAlbum = null },
+            title = { Text("重命名相册") },
+            text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = File(albumsRoot(ctx), name.ifBlank { renameTarget.name })
+                    if (!target.exists()) {
+                        renameTarget.dir.renameTo(target)
+                    }
+                    renameAlbum = null
+                    scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { renameAlbum = null }) { Text("取消") } }
+        )
+    }
+
+    val deleteTarget = deleteAlbum
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { deleteAlbum = null },
+            title = { Text("删除相册") },
+            text = { Text("删除「${deleteTarget.name}」及其中的 ${deleteTarget.photos.size} 张照片？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTarget.dir.deleteRecursively()
+                    deleteAlbum = null
+                    scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteAlbum = null }) { Text("取消") } }
+        )
     }
 
     val uris = pendingUris
@@ -400,19 +465,31 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxSize()
         ) {
             gridItems(albums, key = { it.dir.absolutePath }) { info ->
-                AlbumCard(info) { openAlbum = info }
+                AlbumCard(
+                    info = info,
+                    onClick = { openAlbum = info },
+                    onRename = { renameAlbum = info },
+                    onDelete = { deleteAlbum = info }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun AlbumCard(info: AlbumInfo, onClick: () -> Unit) {
+private fun AlbumCard(
+    info: AlbumInfo,
+    onClick: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .clickable { onClick() },
+            .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true }),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
     ) {
@@ -439,18 +516,39 @@ private fun AlbumCard(info: AlbumInfo, onClick: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text("${info.photos.size} 张", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                Text(
+                    if (info.photos.isEmpty()) "空相册" else "${info.photos.size} 张",
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 12.sp
+                )
             }
+        }
+    }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("重命名") },
+                onClick = { menuOpen = false; onRename() }
+            )
+            DropdownMenuItem(
+                text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                onClick = { menuOpen = false; onDelete() }
+            )
         }
     }
 }
 
 @Composable
-private fun AlbumDetailScreen(album: AlbumInfo, onBack: () -> Unit) {
+private fun AlbumDetailScreen(
+    album: AlbumInfo,
+    onBack: () -> Unit,
+    onAlbumsChanged: () -> Unit = {}
+) {
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var createAlbumFromSelection by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     BackHandler(enabled = selecting) {
         selecting = false
@@ -580,6 +678,11 @@ private fun AlbumDetailScreen(album: AlbumInfo, onBack: () -> Unit) {
                         album.photos.filter { selected.contains(it.absolutePath) }
                             .forEach { shareFile(ctx, it) }
                     }) { Text("分享") }
+                    if (album.builtin) {
+                        TextButton(onClick = { createAlbumFromSelection = true }) {
+                            Text("新建相册")
+                        }
+                    }
                     TextButton(onClick = {
                         selecting = false
                         selected = emptySet()
@@ -587,6 +690,41 @@ private fun AlbumDetailScreen(album: AlbumInfo, onBack: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (createAlbumFromSelection) {
+        var name by remember { mutableStateOf("新相册") }
+        AlertDialog(
+            onDismissRequest = { createAlbumFromSelection = false },
+            title = { Text("新建相册") },
+            text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = name.ifBlank { "新相册" }
+                    val picked = album.photos.filter { selected.contains(it.absolutePath) }
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            val dir = File(albumsRoot(ctx), target).apply { mkdirs() }
+                            picked.forEach { f ->
+                                var out = File(dir, f.name)
+                                var i = 1
+                                while (out.exists()) {
+                                    out = File(dir, "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                                }
+                                f.copyTo(out, overwrite = false)
+                            }
+                        }
+                        createAlbumFromSelection = false
+                        selecting = false
+                        selected = emptySet()
+                        onAlbumsChanged()
+                    }
+                }) { Text("创建") }
+            },
+            dismissButton = {
+                TextButton(onClick = { createAlbumFromSelection = false }) { Text("取消") }
+            }
+        )
     }
 
     val index = viewerIndex
@@ -598,18 +736,18 @@ private fun AlbumDetailScreen(album: AlbumInfo, onBack: () -> Unit) {
 @Composable
 private fun PhotoViewerDialog(photos: List<File>, start: Int, onDismiss: () -> Unit) {
     val pagerState = rememberPagerState(initialPage = start) { photos.size }
+    var zoomed by remember { mutableStateOf(false) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-                AsyncImage(
-                    model = photos[page],
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = !zoomed,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                ZoomableImage(photos[page]) { zoomed = it }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -625,6 +763,65 @@ private fun PhotoViewerDialog(photos: List<File>, start: Int, onDismiss: () -> U
                 Text("${pagerState.currentPage + 1} / ${photos.size}", color = Color.White, fontSize = 14.sp)
             }
         }
+    }
+}
+
+@Composable
+private fun ZoomableImage(file: File, onZoomChange: (Boolean) -> Unit) {
+    var scale by remember(file) { mutableStateOf(1f) }
+    var offsetX by remember(file) { mutableStateOf(0f) }
+    var offsetY by remember(file) { mutableStateOf(0f) }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        val w = constraints.maxWidth.toFloat()
+        val h = constraints.maxHeight.toFloat()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(file) {
+                    androidx.compose.foundation.gestures.detectTransformGestures { _, pan, zoom, _ ->
+                        val next = (scale * zoom).coerceIn(1f, 6f)
+                        scale = next
+                        if (next <= 1.01f) {
+                            offsetX = 0f
+                            offsetY = 0f
+                        } else {
+                            val maxX = w * (next - 1f) / 2f
+                            val maxY = h * (next - 1f) / 2f
+                            offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
+                            offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
+                        }
+                    }
+                }
+                .pointerInput(file) {
+                    androidx.compose.foundation.gestures.detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.5f) {
+                                scale = 1f
+                            } else {
+                                scale = 2.5f
+                            }
+                            offsetX = 0f
+                            offsetY = 0f
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = file,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offsetX
+                        translationY = offsetY
+                    }
+            )
+        }
+        LaunchedEffect(scale) { onZoomChange(scale > 1.01f) }
     }
 }
 
@@ -647,13 +844,13 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     var sort by remember { mutableStateOf(SortMode.Default) }
     var favoritesOnly by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
-    var menuFor by remember { mutableStateOf<File?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var compressFor by remember { mutableStateOf<List<File>?>(null) }
     var extractTarget by remember { mutableStateOf<File?>(null) }
     var pendingAlbumSource by remember { mutableStateOf<File?>(null) }
     var renameFile by remember { mutableStateOf<File?>(null) }
     var propsFile by remember { mutableStateOf<File?>(null) }
+    var previewFile by remember { mutableStateOf<File?>(null) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var refresh by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -840,6 +1037,39 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     file = f,
                     selected = selected.contains(f.absolutePath),
                     favorite = favs.contains(f.absolutePath),
+                    actions = buildList {
+                        add("压缩" to { compressFor = listOf(f) })
+                        if (isArchiveName(f.name)) add("解压" to { extractTarget = f })
+                        if (f.isDirectory || isImageName(f.name)) {
+                            add("导入到相册" to { pendingAlbumSource = f })
+                        }
+                        if (isImageName(f.name)) add("预览" to { previewFile = f })
+                        add("重命名" to { renameFile = f })
+                        add("复制" to {
+                            FileClip.file = f
+                            FileClip.cut = false
+                            Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
+                        })
+                        add("剪切" to {
+                            FileClip.file = f
+                            FileClip.cut = true
+                            Toast.makeText(ctx, "已剪切", Toast.LENGTH_SHORT).show()
+                        })
+                        add("属性" to { propsFile = f })
+                        add(
+                            (if (favs.contains(f.absolutePath)) "取消收藏" else "添加到收藏") to {
+                                val set = favs.toMutableSet()
+                                if (!set.remove(f.absolutePath)) set.add(f.absolutePath)
+                                favs = set
+                                favPrefs.edit().putStringSet("set", set).apply()
+                            }
+                        )
+                        add("分享" to { shareFile(ctx, f) })
+                        add("删除" to {
+                            f.deleteRecursively()
+                            refresh++
+                        })
+                    },
                     onClick = {
                         when {
                             selected.isNotEmpty() -> selected =
@@ -853,14 +1083,17 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     onLongClick = {
                         selected = if (selected.contains(f.absolutePath)) selected - f.absolutePath
                         else selected + f.absolutePath
-                    },
-                    onMore = { menuFor = f }
+                    }
                 )
             }
         }
     }
 
-    if (selected.isNotEmpty()) {
+    AnimatedVisibility(
+        visible = selected.isNotEmpty(),
+        enter = slideInVertically { it / 2 } + fadeIn(),
+        exit = slideOutVertically { it / 2 } + fadeOut()
+    ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1125,56 +1358,9 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         )
     }
 
-    val menuFile = menuFor
-    if (menuFile != null) {
-        Dialog(onDismissRequest = { menuFor = null }) {
-            Surface(shape = RoundedCornerShape(22.dp)) {
-                Column(Modifier.padding(vertical = 8.dp)) {
-                    Text(
-                        menuFile.name,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-                    )
-                    MenuRow("压缩") { menuFor = null; compressFor = listOf(menuFile) }
-                    if (isArchiveName(menuFile.name)) {
-                        MenuRow("解压") { menuFor = null; extractTarget = menuFile }
-                    }
-                    if (menuFile.isDirectory || isImageName(menuFile.name)) {
-                        MenuRow("导入到相册") { menuFor = null; pendingAlbumSource = menuFile }
-                    }
-                    MenuRow("重命名") { menuFor = null; renameFile = menuFile }
-                    MenuRow("复制") {
-                        menuFor = null
-                        FileClip.file = menuFile
-                        FileClip.cut = false
-                        Toast.makeText(ctx, "已复制，去目标文件夹点“新建 → 粘贴”", Toast.LENGTH_SHORT).show()
-                    }
-                    MenuRow("剪切") {
-                        menuFor = null
-                        FileClip.file = menuFile
-                        FileClip.cut = true
-                        Toast.makeText(ctx, "已剪切，去目标文件夹粘贴", Toast.LENGTH_SHORT).show()
-                    }
-                    MenuRow("属性") { menuFor = null; propsFile = menuFile }
-                    MenuRow(if (favs.contains(menuFile.absolutePath)) "取消收藏" else "添加到收藏") {
-                        menuFor = null
-                        val set = favs.toMutableSet()
-                        if (!set.remove(menuFile.absolutePath)) set.add(menuFile.absolutePath)
-                        favs = set
-                        favPrefs.edit().putStringSet("set", set).apply()
-                    }
-                    MenuRow("分享") { menuFor = null; shareFile(ctx, menuFile) }
-                    MenuRow("删除") {
-                        menuFor = null
-                        menuFile.deleteRecursively()
-                        refresh++
-                    }
-                }
-            }
-        }
+    val preview = previewFile
+    if (preview != null) {
+        PhotoViewerDialog(listOf(preview), 0, onDismiss = { previewFile = null })
     }
 
     val message = busy
@@ -1228,10 +1414,11 @@ private fun FileRow(
     file: File,
     selected: Boolean,
     favorite: Boolean,
+    actions: List<Pair<String, () -> Unit>>,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onMore: () -> Unit
+    onLongClick: () -> Unit
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -1287,8 +1474,21 @@ private fun FileRow(
                 modifier = Modifier.size(16.dp)
             )
         }
-        IconButton(onClick = onMore) {
-            Icon(Icons.Outlined.MoreVert, contentDescription = "更多")
+        Box {
+            IconButton(onClick = { menuOpen = true }) {
+                Icon(Icons.Outlined.MoreVert, contentDescription = "更多")
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                actions.forEach { (label, action) ->
+                    DropdownMenuItem(
+                        text = { Text(label) },
+                        onClick = {
+                            menuOpen = false
+                            action()
+                        }
+                    )
+                }
+            }
         }
     }
     HorizontalDivider(
