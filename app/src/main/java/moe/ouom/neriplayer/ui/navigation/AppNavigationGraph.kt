@@ -238,6 +238,14 @@ private fun NavGraphBuilder.registerHomeTabRoutes(
         }
     ) {}
 
+    composable(Destinations.Albums.route) {
+        com.dsh.unzip.ui.PrologueAlbumsScreen()
+    }
+
+    composable(Destinations.Files.route) {
+        com.dsh.unzip.ui.PrologueFilesScreen()
+    }
+
 }
 
 private fun NavGraphBuilder.registerNeteaseDetailRoutes(

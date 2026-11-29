@@ -24,4 +24,6 @@
     <string name="platform_netease">网易云音乐</string>
     <string name="platform_netease_short">网易云</string>
     <string name="action_scroll_to_top">回到顶部</string>
+    <string name="nav_albums">相册</string>
+    <string name="nav_files">文件管理</string>
 </resources>

@@ -159,6 +159,13 @@ internal fun AppNavigationScaffold(
     onOpenCurrentPlaybackSource: (() -> Unit)? = null,
     content: @Composable (BottomBarLayoutInsets) -> Unit
 ) {
+    androidx.compose.runtime.DisposableEffect(onMainTabSelected) {
+        com.dsh.unzip.ui.PrologueNav.openExplore = {
+            onMainTabSelected(Destinations.Explore.route)
+        }
+        onDispose { com.dsh.unzip.ui.PrologueNav.openExplore = null }
+    }
+
     val configuration = LocalConfiguration.current
     val dragBoundsOwner = remember { AppDragBoundsOwner() }
     val yieldsToIme = cleanFloatingChromeYieldsToIme()

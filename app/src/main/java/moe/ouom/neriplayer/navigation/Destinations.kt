@@ -33,6 +33,8 @@ sealed class Destinations(val route: String, val labelResId: Int) {
     data object Explore : Destinations("explore", AppR.string.nav_explore)
     data object Library : Destinations("library", AppR.string.nav_library)
     data object Settings : Destinations("settings", AppR.string.nav_settings)
+    data object Albums : Destinations("albums", AppR.string.nav_albums)
+    data object Files : Destinations("files", AppR.string.nav_files)
     object Recent {
         const val ROUTE = "recent"
         val route: String

@@ -34,6 +34,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Favorite
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
@@ -117,6 +120,38 @@ internal fun LazyListScope.settingsAboutPageItems(
             supporting = "压缩包、相册、桌面宠物",
             onClick = {
                 ctx.startActivity(android.content.Intent(ctx, com.dsh.unzip.MainActivity::class.java))
+            }
+        )
+    }
+    miuixSettingsSectionCardItem("About:credits") {
+        AboutRow(
+            glyphKey = "credits-developer",
+            icon = Icons.Outlined.Person,
+            title = "开发者",
+            supporting = "void",
+            onClick = {}
+        )
+    }
+    miuixSettingsSectionCardItem("About:participants") {
+        AboutRow(
+            glyphKey = "credits-participant",
+            icon = Icons.Outlined.Favorite,
+            title = "参与创作",
+            supporting = "大肥鱼 · 早期功能构思与宠物模块协助",
+            onClick = { onShowMessage("感谢大肥鱼的参与") }
+        )
+    }
+    miuixSettingsSectionCardItem("About:player") {
+        AboutRow(
+            glyphKey = "credits-player",
+            icon = Icons.Outlined.MusicNote,
+            title = "关于播放器",
+            supporting = "NeriPlayer · GPL-3.0 · 原作者 cwuom 及贡献者",
+            onClick = {
+                onShowMessage(
+                    "音乐模块基于 NeriPlayer（cwuom 及贡献者）修改，遵循 GPL-3.0 发布，" +
+                        "源码：github.com/cwuom/NeriPlayer"
+                )
             }
         )
     }

@@ -1,9 +1,6 @@
 name: DSH Merge Build
 
 on:
-  push:
-    branches:
-      - dsh-merge
   workflow_dispatch:
 
 permissions:

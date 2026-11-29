@@ -30,6 +30,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -199,7 +202,9 @@ internal fun CleanTabIcon(
 }
 
 internal fun cleanSelectedTabIcon(destination: Destinations): ImageVector? = when (destination.route) {
-    Destinations.Home.route -> Icons.Rounded.Home
+    Destinations.Home.route -> Icons.Rounded.MusicNote
+    Destinations.Albums.route -> Icons.Rounded.PhotoLibrary
+    Destinations.Files.route -> Icons.Rounded.Folder
     Destinations.Explore.route -> Icons.Rounded.Search
     Destinations.Library.route -> Icons.Rounded.LibraryMusic
     Destinations.Settings.route -> Icons.Rounded.Settings

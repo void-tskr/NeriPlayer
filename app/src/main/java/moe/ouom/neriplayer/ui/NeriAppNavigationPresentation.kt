@@ -3,6 +3,9 @@ package moe.ouom.neriplayer.ui
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -55,10 +58,9 @@ internal fun resolveAppNavigationVisibility(
 }
 
 internal fun appMainTabItems(showHomeTab: Boolean, devModeEnabled: Boolean): List<Pair<Destinations, ImageVector>> =
-    buildList {
-        if (showHomeTab) add(Destinations.Home to Icons.Outlined.Home)
-        add(Destinations.Explore to Icons.Outlined.Search)
-        add(Destinations.Library to Icons.Outlined.LibraryMusic)
-        add(Destinations.Settings to Icons.Outlined.Settings)
-        if (devModeEnabled) add(Destinations.Debug to Icons.Outlined.BugReport)
-    }
+    listOf(
+        Destinations.Albums to Icons.Outlined.PhotoLibrary,
+        Destinations.Home to Icons.Outlined.MusicNote,
+        Destinations.Files to Icons.Outlined.Folder,
+        Destinations.Settings to Icons.Outlined.Settings
+    )

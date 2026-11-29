@@ -482,6 +482,16 @@ fun HomeScreen(
                     .padding(horizontal = pageHorizontalPadding + gridContentPadding)
             )
 
+            com.dsh.unzip.ui.HomeSearchEntry(
+                modifier = Modifier
+                    .widthIn(max = 1240.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .padding(
+                        horizontal = pageHorizontalPadding + gridContentPadding,
+                        vertical = 6.dp
+                    )
+            )
+
             Box(
                 modifier = Modifier
                     .padding(horizontal = pageHorizontalPadding, vertical = 4.dp)
