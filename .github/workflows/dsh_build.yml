@@ -26,10 +26,10 @@ jobs:
           java-version: 21
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
-      - name: Assemble debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+      - name: Assemble release APK
+        run: ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --no-daemon --stacktrace
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: neri-unzip-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: neri-unzip-release
+          path: app/build/outputs/apk/release/*.apk
