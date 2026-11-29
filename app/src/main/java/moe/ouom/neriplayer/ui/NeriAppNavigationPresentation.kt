@@ -57,10 +57,20 @@ internal fun resolveAppNavigationVisibility(
     return AppNavigationVisibility(destination, currentRoute, routes, owners)
 }
 
-internal fun appMainTabItems(showHomeTab: Boolean, devModeEnabled: Boolean): List<Pair<Destinations, ImageVector>> =
-    listOf(
+internal fun appMainTabItems(
+    showHomeTab: Boolean,
+    devModeEnabled: Boolean,
+    currentRoute: String? = null
+): List<Pair<Destinations, ImageVector>> {
+    val musicEntry = if (currentRoute == Destinations.Library.route) {
+        Destinations.Library to Icons.Outlined.LibraryMusic
+    } else {
+        Destinations.Home to Icons.Outlined.MusicNote
+    }
+    return listOf(
         Destinations.Albums to Icons.Outlined.PhotoLibrary,
-        Destinations.Home to Icons.Outlined.MusicNote,
+        musicEntry,
         Destinations.Files to Icons.Outlined.Folder,
         Destinations.Settings to Icons.Outlined.Settings
     )
+}

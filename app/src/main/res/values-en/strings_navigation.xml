@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Bottom Navigation -->
-    <string name="nav_home">Home</string>
+    <string name="nav_home">Music</string>
     <string name="nav_explore">Explore</string>
     <string name="nav_library">Library</string>
     <string name="nav_settings">Settings</string>

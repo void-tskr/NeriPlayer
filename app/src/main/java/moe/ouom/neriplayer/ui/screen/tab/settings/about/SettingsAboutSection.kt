@@ -111,36 +111,6 @@ internal fun LazyListScope.settingsAboutPageItems(
     onShowMessage: (String) -> Unit,
     highlight: SettingsAboutHighlight
 ) {
-    miuixSettingsSectionCardItem("About:tools") {
-        val ctx = LocalContext.current
-        AboutRow(
-            glyphKey = "unzip-assistant",
-            icon = Icons.Outlined.Folder,
-            title = "解压助手",
-            supporting = "压缩包、相册、桌面宠物",
-            onClick = {
-                ctx.startActivity(android.content.Intent(ctx, com.dsh.unzip.MainActivity::class.java))
-            }
-        )
-    }
-    miuixSettingsSectionCardItem("About:credits") {
-        AboutRow(
-            glyphKey = "credits-developer",
-            icon = Icons.Outlined.Person,
-            title = "开发者",
-            supporting = "void",
-            onClick = {}
-        )
-    }
-    miuixSettingsSectionCardItem("About:participants") {
-        AboutRow(
-            glyphKey = "credits-participant",
-            icon = Icons.Outlined.Favorite,
-            title = "参与创作",
-            supporting = "大肥鱼 · 早期功能构思与宠物模块协助",
-            onClick = { onShowMessage("感谢大肥鱼的参与") }
-        )
-    }
     miuixSettingsSectionCardItem("About:player") {
         AboutRow(
             glyphKey = "credits-player",
@@ -153,6 +123,14 @@ internal fun LazyListScope.settingsAboutPageItems(
                         "源码：github.com/cwuom/NeriPlayer"
                 )
             }
+        )
+    }
+    item(key = "About:version") {
+        Text(
+            text = "版本 ${BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.padding(start = 20.dp, top = 4.dp, bottom = 8.dp)
         )
     }
     item(key = "About:hero") {

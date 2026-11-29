@@ -330,6 +330,9 @@ internal fun SettingsScreen(
         }
     }
     val settingsHomeContent: LazyListScope.() -> Unit = {
+        item(key = "prologue:hero") {
+            com.dsh.unzip.ui.PrologueSettingsHero()
+        }
         settingsHomePageItems(navigation)
     }
 

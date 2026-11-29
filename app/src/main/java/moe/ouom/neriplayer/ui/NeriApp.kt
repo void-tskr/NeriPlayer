@@ -1345,6 +1345,16 @@ private fun NeriAppContent(
             val mainTabReselectDispatcher = remember { MainTabReselectDispatcher() }
             // 只有底栏/侧栏点击才区分重复点击，快捷方式等程序化跳转保持原有切换语义
             fun onMainTabClicked(route: String) {
+                if (route == Destinations.Home.route || route == Destinations.Library.route) {
+                    val target = if (currentRoute == route) {
+                        if (route == Destinations.Home.route) Destinations.Library.route
+                        else Destinations.Home.route
+                    } else {
+                        route
+                    }
+                    navigateToMainTab(target)
+                    return
+                }
                 if (
                     isMainTabReselect(
                         selectedRoute = selectedMainTabRoute,
@@ -1470,8 +1480,8 @@ private fun NeriAppContent(
                     showNowPlaying = true
                 }
             }
-            val bottomBarItems = remember(showHomeTab, devModeEnabled) {
-                appMainTabItems(showHomeTab, devModeEnabled)
+            val bottomBarItems = remember(showHomeTab, devModeEnabled, currentRoute) {
+                appMainTabItems(showHomeTab, devModeEnabled, currentRoute)
             }
 
             val snackbarHostState = remember { SnackbarHostState() }

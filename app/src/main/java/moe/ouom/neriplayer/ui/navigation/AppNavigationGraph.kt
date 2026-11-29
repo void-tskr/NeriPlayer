@@ -238,11 +238,23 @@ private fun NavGraphBuilder.registerHomeTabRoutes(
         }
     ) {}
 
-    composable(Destinations.Albums.route) {
+    composable(
+        Destinations.Albums.route,
+        enterTransition = { mainTabEnterTransition(coherentFeedbackEnabled) },
+        exitTransition = { mainTabExitTransition(coherentFeedbackEnabled) },
+        popEnterTransition = { mainTabEnterTransition(coherentFeedbackEnabled) },
+        popExitTransition = { mainTabExitTransition(coherentFeedbackEnabled) }
+    ) {
         com.dsh.unzip.ui.PrologueAlbumsScreen()
     }
 
-    composable(Destinations.Files.route) {
+    composable(
+        Destinations.Files.route,
+        enterTransition = { mainTabEnterTransition(coherentFeedbackEnabled) },
+        exitTransition = { mainTabExitTransition(coherentFeedbackEnabled) },
+        popEnterTransition = { mainTabEnterTransition(coherentFeedbackEnabled) },
+        popExitTransition = { mainTabExitTransition(coherentFeedbackEnabled) }
+    ) {
         com.dsh.unzip.ui.PrologueFilesScreen()
     }
 
