@@ -244,9 +244,7 @@ private fun NavGraphBuilder.registerHomeTabRoutes(
         exitTransition = { mainTabExitTransition(coherentFeedbackEnabled) },
         popEnterTransition = { mainTabEnterTransition(coherentFeedbackEnabled) },
         popExitTransition = { mainTabExitTransition(coherentFeedbackEnabled) }
-    ) {
-        com.dsh.unzip.ui.PrologueAlbumsScreen()
-    }
+    ) {}
 
     composable(
         Destinations.Files.route,
@@ -254,9 +252,7 @@ private fun NavGraphBuilder.registerHomeTabRoutes(
         exitTransition = { mainTabExitTransition(coherentFeedbackEnabled) },
         popEnterTransition = { mainTabEnterTransition(coherentFeedbackEnabled) },
         popExitTransition = { mainTabExitTransition(coherentFeedbackEnabled) }
-    ) {
-        com.dsh.unzip.ui.PrologueFilesScreen()
-    }
+    ) {}
 
 }
 

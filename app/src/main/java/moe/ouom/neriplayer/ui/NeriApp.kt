@@ -1666,14 +1666,38 @@ private fun NeriAppContent(
                             )
                         }
                 }
-                selectMainTabRouteContent(
-                    route = route,
-                    home = homeContent,
-                    explore = exploreContent,
-                    library = libraryContent,
-                    settings = settingsContent,
-                    debug = debugContent
-                )?.invoke()
+                val albumsContent: @Composable () -> Unit = {
+                    navigationSceneRenderer.RenderMainTabNavigationScene(
+                        revealTopFraction = 0f,
+                        contentTranslationYFraction = 0f,
+                        contentScale = 1f,
+                        sceneDepth = 0
+                    ) {
+                        com.dsh.unzip.ui.PrologueAlbumsScreen()
+                    }
+                }
+                val filesContent: @Composable () -> Unit = {
+                    navigationSceneRenderer.RenderMainTabNavigationScene(
+                        revealTopFraction = 0f,
+                        contentTranslationYFraction = 0f,
+                        contentScale = 1f,
+                        sceneDepth = 0
+                    ) {
+                        com.dsh.unzip.ui.PrologueFilesScreen()
+                    }
+                }
+                when (route) {
+                    Destinations.Albums.route -> albumsContent()
+                    Destinations.Files.route -> filesContent()
+                    else -> selectMainTabRouteContent(
+                        route = route,
+                        home = homeContent,
+                        explore = exploreContent,
+                        library = libraryContent,
+                        settings = settingsContent,
+                        debug = debugContent
+                    )?.invoke()
+                }
             }
 
             val backgroundMode = resolveNowPlayingBackgroundMode(
