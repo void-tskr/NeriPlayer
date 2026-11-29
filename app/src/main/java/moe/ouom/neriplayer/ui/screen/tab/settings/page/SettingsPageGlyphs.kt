@@ -17,6 +17,9 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Pets
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
@@ -84,6 +87,10 @@ internal fun SettingsPage.cleanGlyph(): SettingsPageGlyph = when (this) {
     SettingsPage.ListenTogether -> SettingsPageGlyph(Icons.Rounded.Headphones, Pink)
     SettingsPage.AppUpdate -> SettingsPageGlyph(Icons.Rounded.SystemUpdate, Green)
     SettingsPage.About -> SettingsPageGlyph(Icons.Rounded.Info, Graphite)
+    SettingsPage.MusicHub -> SettingsPageGlyph(Icons.Rounded.LibraryMusic, Red)
+    SettingsPage.AlbumFiles -> SettingsPageGlyph(Icons.Rounded.PhotoLibrary, Teal)
+    SettingsPage.Pet -> SettingsPageGlyph(Icons.Rounded.Pets, Orange)
+    SettingsPage.Appearance -> SettingsPageGlyph(Icons.Rounded.Palette, Purple)
 }
 
 @Composable
