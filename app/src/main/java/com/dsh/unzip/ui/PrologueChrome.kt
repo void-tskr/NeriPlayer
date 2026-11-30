@@ -25,7 +25,7 @@ object PrologueChrome {
 }
 
 @androidx.compose.runtime.Composable
-fun PrologueGlassPanel(
+internal fun PrologueGlassPanel(
     modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier,
     shape: androidx.compose.ui.graphics.Shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
     role: moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole = moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole.SettingsSection,
