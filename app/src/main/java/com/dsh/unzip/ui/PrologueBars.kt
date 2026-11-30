@@ -34,13 +34,10 @@ fun PrologueActionBar(
     modifier: Modifier = Modifier,
     dangerIndex: Int = -1
 ) {
-    Surface(
+    moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassSurface(
+        role = moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole.BottomNavigation,
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-        border = BorderStroke(
-            0.5.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-        ),
+        fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
         modifier = modifier.clip(RoundedCornerShape(24.dp))
     ) {
         LazyRow(
