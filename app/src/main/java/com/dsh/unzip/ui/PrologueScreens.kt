@@ -980,7 +980,7 @@ private fun AlbumDetailScreen(
                 },
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = 96.dp, start = 16.dp, end = 16.dp)
+                    .padding(bottom = 168.dp, start = 16.dp, end = 16.dp)
                     .fillMaxWidth()
             )
         }
@@ -1064,7 +1064,12 @@ private fun AlbumDetailScreen(
                                 while (out.exists()) {
                                     out = File(dir, "${f.nameWithoutExtension}_${i++}.${f.extension}")
                                 }
-                                f.copyTo(out, overwrite = false)
+                                if (!f.renameTo(out)) {
+                                    runCatching {
+                                        f.copyTo(out, overwrite = false)
+                                        f.delete()
+                                    }
+                                }
                             }
                         }
                         createAlbumFromSelection = false
@@ -1705,7 +1710,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 },
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = 96.dp, start = 16.dp, end = 16.dp)
+                    .padding(bottom = 168.dp, start = 16.dp, end = 16.dp)
                     .fillMaxWidth()
             )
         }
