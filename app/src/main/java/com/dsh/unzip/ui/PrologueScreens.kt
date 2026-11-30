@@ -522,16 +522,12 @@ private fun AlbumCard(
                 .clip(RoundedCornerShape(20.dp))
                 .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true })
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp)
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(0.92f)
-                        .clip(RoundedCornerShape(14.dp))
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center
                 ) {
@@ -568,7 +564,7 @@ private fun AlbumCard(
                         )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Text(
                     text = info.name,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -585,7 +581,8 @@ private fun AlbumCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(2.dp))
+                }
             }
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
