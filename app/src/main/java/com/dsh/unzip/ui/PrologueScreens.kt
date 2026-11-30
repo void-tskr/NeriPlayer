@@ -422,7 +422,10 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     if (album != null) {
         AlbumDetailScreen(
             album = album,
-            onBack = { openAlbum = null },
+            onBack = {
+                openAlbum = null
+                scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
+            },
             onAlbumsChanged = { scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } } }
         )
         return
@@ -454,24 +457,45 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         AlertDialog(
             onDismissRequest = { deleteAlbum = null },
             title = { Text("删除相册") },
-            text = { Text("删除「${deleteTarget.name}」及其中的 ${deleteTarget.photos.size} 张照片？") },
+            text = {
+                Text(
+                    "删除「${deleteTarget.name}」？\n\n仅删相册：照片移回全部照片\n连照片删除：照片一起删除"
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     runCatching {
                         deleteTarget.dir.listFiles()?.forEach { f ->
-                            var out = File(albumsRoot(ctx), f.name)
-                            var i = 1
-                            while (out.exists()) {
-                                out = File(albumsRoot(ctx), "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                            val same = File(albumsRoot(ctx), f.name)
+                            if (same.exists() && same.length() == f.length()) {
+                                f.delete()
+                            } else {
+                                var out = same
+                                var i = 1
+                                while (out.exists()) {
+                                    out = File(albumsRoot(ctx), "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                                }
+                                if (!f.renameTo(out)) {
+                                    runCatching { f.copyTo(out, overwrite = false); f.delete() }
+                                }
                             }
-                            f.renameTo(out)
                         }
                     }
                     deleteTarget.dir.deleteRecursively()
                     deleteAlbum = null
                     scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }) { Text("仅删相册") }
             },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { deleteAlbum = null }) { Text("取消") }
+                    TextButton(onClick = {
+                        deleteTarget.dir.deleteRecursively()
+                        deleteAlbum = null
+                        scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
+                    }) { Text("连照片删除", color = MaterialTheme.colorScheme.error) }
+                }
+            }
             dismissButton = { TextButton(onClick = { deleteAlbum = null }) { Text("取消") } }
         )
     }
@@ -767,6 +791,9 @@ private fun AlbumDetailScreen(
     onBack: () -> Unit,
     onAlbumsChanged: () -> Unit = {}
 ) {
+    val photos = remember(album) {
+        androidx.compose.runtime.mutableStateListOf<File>().apply { addAll(album.photos) }
+    }
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -820,8 +847,8 @@ private fun AlbumDetailScreen(
             )
             if (selecting) {
                 TextButton(onClick = {
-                    selected = if (selected.size == album.photos.size) emptySet()
-                    else album.photos.map { it.absolutePath }.toSet()
+                    selected = if (selected.size == photos.size) emptySet()
+                    else photos.map { it.absolutePath }.toSet()
                 }) { Text("全选") }
             } else {
                 TextButton(onClick = {
@@ -831,7 +858,7 @@ private fun AlbumDetailScreen(
             }
         }
 
-        if (album.photos.isEmpty()) {
+        if (photos.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     if (album.name == "视频") "还没有视频"
@@ -848,7 +875,7 @@ private fun AlbumDetailScreen(
             contentPadding = PaddingValues(bottom = 140.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            gridItems(album.photos, key = { it.absolutePath }) { photo ->
+            gridItems(photos, key = { it.absolutePath }) { photo ->
                 val isVideo = kindOf(photo) == FileKind.Video
                 val isSelected = selected.contains(photo.absolutePath)
                 Box(
@@ -861,7 +888,7 @@ private fun AlbumDetailScreen(
                                     selected = if (isSelected) selected - photo.absolutePath
                                     else selected + photo.absolutePath
                                 } else {
-                                    viewerIndex = album.photos.indexOf(photo)
+                                    viewerIndex = photos.indexOf(photo)
                                 }
                             },
                             onLongClick = {
@@ -925,7 +952,7 @@ private fun AlbumDetailScreen(
                 ),
                 dangerIndex = 0,
                 onAction = { index ->
-                    val picked = album.photos.filter { selected.contains(it.absolutePath) }
+                    val picked = photos.filter { selected.contains(it.absolutePath) }
                     when (index) {
                         0 -> {
                             picked.forEach { it.delete() }
@@ -980,7 +1007,11 @@ private fun AlbumDetailScreen(
                 },
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = 168.dp, start = 16.dp, end = 16.dp)
+                    .padding(
+                        bottom = 96.dp + moe.ouom.neriplayer.ui.navigation.LocalMiniPlayerHeight.current,
+                        start = 16.dp,
+                        end = 16.dp
+                    )
                     .fillMaxWidth()
             )
         }
@@ -1087,12 +1118,28 @@ private fun AlbumDetailScreen(
 
     val index = viewerIndex
     if (index != null) {
-        PhotoViewerDialog(album.photos, index, onDismiss = { viewerIndex = null })
+        PhotoViewerDialog(
+            photos = photos,
+            start = index,
+            onDismiss = { viewerIndex = null },
+            onDeleted = { f ->
+                photos.remove(f)
+                if (photos.isEmpty()) {
+                    onAlbumsChanged()
+                    onBack()
+                }
+            }
+        )
     }
 }
 
 @Composable
-private fun PhotoViewerDialog(photos: List<File>, start: Int, onDismiss: () -> Unit) {
+private fun PhotoViewerDialog(
+    photos: List<File>,
+    start: Int,
+    onDismiss: () -> Unit,
+    onDeleted: (File) -> Unit = {}
+) {
     val pagerState = rememberPagerState(initialPage = start) { photos.size }
     var zoomed by remember { mutableStateOf(false) }
     var showChrome by remember { mutableStateOf(true) }
@@ -1169,7 +1216,8 @@ private fun PhotoViewerDialog(photos: List<File>, start: Int, onDismiss: () -> U
                                 3 -> current?.let { f ->
                                     f.delete()
                                     Toast.makeText(ctx, "已删除", Toast.LENGTH_SHORT).show()
-                                    onDismiss()
+                                    onDeleted(f)
+                                    if (photos.size <= 1) onDismiss()
                                 }
                                 else -> showMore = true
                             }
@@ -1710,7 +1758,11 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 },
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = 168.dp, start = 16.dp, end = 16.dp)
+                    .padding(
+                        bottom = 96.dp + moe.ouom.neriplayer.ui.navigation.LocalMiniPlayerHeight.current,
+                        start = 16.dp,
+                        end = 16.dp
+                    )
                     .fillMaxWidth()
             )
         }
