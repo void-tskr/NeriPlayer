@@ -515,17 +515,11 @@ private fun AlbumCard(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Box {
-    Surface(
+    moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true }),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f),
-        border = androidx.compose.foundation.BorderStroke(
-            0.5.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-        )
+            .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true })
     ) {
         Box {
             if (info.photos.isEmpty()) {
@@ -1745,17 +1739,22 @@ private fun FileRow(
     onLongClick: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
             .background(
-                if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
                 else Color.Transparent
             )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(vertical = 10.dp, horizontal = 4.dp)
+            .padding(vertical = 8.dp, horizontal = 12.dp)
     ) {
         Box(
             modifier = Modifier
@@ -1826,8 +1825,5 @@ private fun FileRow(
             }
         }
     }
-    HorizontalDivider(
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-        modifier = Modifier.padding(start = 60.dp)
-    )
+    }
 }
