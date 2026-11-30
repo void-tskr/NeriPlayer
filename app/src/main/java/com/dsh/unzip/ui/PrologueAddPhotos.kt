@@ -102,11 +102,11 @@ fun PrologueAddPhotosSheet(
     ) {
         Column(Modifier.fillMaxWidth()) {
             Spacer(Modifier.height(80.dp))
-            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
+            PrologueGlassPanel(
+                shape = RoundedCornerShape(28.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
-                    .clip(RoundedCornerShape(28.dp))
             ) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 18.dp)) {
                     Box(

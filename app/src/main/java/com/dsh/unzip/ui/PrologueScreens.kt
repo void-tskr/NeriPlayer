@@ -1262,10 +1262,7 @@ private fun PhotoViewerDialog(
     val moreFile = if (showMore) current else null
     if (moreFile != null) {
         Dialog(onDismissRequest = { showMore = false }) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f)
-            ) {
+            PrologueGlassPanel(shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.padding(vertical = 8.dp)) {
                     MoreItem("添加到相册") { showMore = false; addToAlbumFor = moreFile }
                     MoreItem("设为背景图") {
@@ -1931,7 +1928,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var deleteAfter by remember { mutableStateOf(pPrefs.getBoolean("delete", false)) }
         var splitMb by remember { mutableStateOf(pPrefs.getString("split", "") ?: "") }
         Dialog(onDismissRequest = { showCompressSettings = false }) {
-            Surface(shape = RoundedCornerShape(22.dp)) {
+            PrologueGlassPanel(
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.padding(horizontal = 20.dp)
+            ) {
                 Column(Modifier.padding(20.dp)) {
                     Text("压缩设置", fontSize = 16.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(12.dp))
@@ -1993,13 +1993,8 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 
     if (showCreate) {
         Dialog(onDismissRequest = { showCreate = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(
+            PrologueGlassPanel(
                 shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                border = androidx.compose.foundation.BorderStroke(
-                    0.5.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                ),
                 modifier = Modifier.padding(horizontal = 16.dp)
             ) {
                 Column(Modifier.padding(vertical = 8.dp)) {
