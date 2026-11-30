@@ -496,12 +496,14 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxSize()
         ) {
             gridItems(albums, key = { it.name + "|" + it.dir.absolutePath }) { info ->
-                AlbumCard(
-                    info = info,
-                    onClick = { openAlbum = info },
-                    onRename = { renameAlbum = info },
-                    onDelete = { deleteAlbum = info }
-                )
+                Box(Modifier.animateItem()) {
+                    AlbumCard(
+                        info = info,
+                        onClick = { openAlbum = info },
+                        onRename = { renameAlbum = info },
+                        onDelete = { deleteAlbum = info }
+                    )
+                }
             }
         }
     }
@@ -1251,6 +1253,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxSize()
         ) {
             items(entries, key = { it.absolutePath }) { f ->
+                Box(Modifier.animateItem()) {
                 FileRow(
                     file = f,
                     selected = selected.contains(f.absolutePath),
@@ -1307,6 +1310,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                         else selected + f.absolutePath
                     }
                 )
+                }
             }
         }
     }
