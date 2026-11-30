@@ -24,7 +24,8 @@ import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Flip
@@ -256,21 +257,29 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
                         Modifier
                             .fillMaxSize()
                             .then(
-                                if (drawing) Modifier.pointerInput(Unit) {
-                                    androidx.compose.foundation.gestures.detectDragGestures(
-                                        onDragStart = { liveStroke = listOf(it) },
-                                        onDragEnd = {
-                                            if (liveStroke.size > 1) strokes.add(liveStroke)
-                                            liveStroke = emptyList()
-                                        },
-                                        onDragCancel = { liveStroke = emptyList() }
-                                    ) { change, _ ->
+                                if (drawing) Modifier.pointerInput(drawing) {
+                                    androidx.compose.foundation.gestures.awaitEachGesture {
+                                        val down = awaitFirstDown()
                                         val w = size.width.toFloat().coerceAtLeast(1f)
                                         val h = size.height.toFloat().coerceAtLeast(1f)
-                                        liveStroke = liveStroke + androidx.compose.ui.geometry.Offset(
-                                            change.position.x / w,
-                                            change.position.y / h
+                                        liveStroke = listOf(
+                                            androidx.compose.ui.geometry.Offset(
+                                                down.position.x / w,
+                                                down.position.y / h
+                                            )
                                         )
+                                        var change = down
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            change = event.changes.first()
+                                            liveStroke = liveStroke + androidx.compose.ui.geometry.Offset(
+                                                change.position.x / w,
+                                                change.position.y / h
+                                            )
+                                            change.consume()
+                                        } while (change.pressed)
+                                        if (liveStroke.size > 1) strokes.add(liveStroke)
+                                        liveStroke = emptyList()
                                     }
                                 } else Modifier
                             )
