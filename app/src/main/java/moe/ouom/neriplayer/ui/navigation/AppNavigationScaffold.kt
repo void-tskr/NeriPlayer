@@ -2,6 +2,7 @@ package moe.ouom.neriplayer.ui.navigation
 
 import moe.ouom.neriplayer.ui.theme.NeriDesign
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.ui.layout.boundsInWindow
 import android.content.res.Resources
@@ -203,7 +204,7 @@ internal fun AppNavigationScaffold(
                             dangerIndex = 0,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
+                                .windowInsetsPadding(WindowInsets.navigationBars)
                                 .padding(horizontal = 16.dp, vertical = 10.dp)
                         )
                     } else if (!useNavigationRail) {
@@ -256,7 +257,7 @@ internal fun AppNavigationScaffold(
                     ) {
                         AppManagedProcessingLayer(
                             layoutInsets = layoutInsets,
-                            miniPlayer = if (selectionMode) miniPlayer.copy(hasSong = false) else miniPlayer,
+                            miniPlayer = if (selectionMode) miniPlayer.copy(song = null) else miniPlayer,
                             showNowPlaying = bottomBar.showNowPlaying,
                             offlineMode = bottomBar.offlineMode,
                             onExpandNowPlaying = onExpandNowPlaying,
