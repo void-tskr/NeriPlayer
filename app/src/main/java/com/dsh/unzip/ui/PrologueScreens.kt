@@ -105,6 +105,7 @@ import java.util.Locale
 
 object PrologueNav {
     var openExplore: (() -> Unit)? = null
+    var requestExit: (() -> Unit)? = null
 }
 
 /** 应用内部剪贴板（复制/剪切）。 */
@@ -311,11 +312,17 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     var pendingUris by remember { mutableStateOf<List<Uri>?>(null) }
     var showPicker by remember { mutableStateOf(false) }
     if (showPicker) {
-        ProloguePhotoPicker(onClose = { showPicker = false }, onPicked = {
-            pendingUris = it
-            showPicker = false
-        })
-        return
+        Dialog(
+            onDismissRequest = { showPicker = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                ProloguePhotoPicker(onClose = { showPicker = false }, onPicked = {
+                    pendingUris = it
+                    showPicker = false
+                })
+            }
+        }
     }
     var menuAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
     var renameAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
@@ -337,6 +344,10 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             loadAlbums(ctx)
         }
         loaded = true
+    }
+
+    BackHandler(enabled = !showPicker && pendingUris == null) {
+        PrologueNav.requestExit?.invoke()
     }
 
     val album = openAlbum
@@ -502,7 +513,11 @@ private fun AlbumCard(
             .clip(RoundedCornerShape(20.dp))
             .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true }),
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f),
+        border = androidx.compose.foundation.BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+        )
     ) {
         Box {
             if (info.photos.isEmpty()) {
@@ -987,6 +1002,9 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
     BackHandler(enabled = selected.isEmpty() && cwd != root) {
         cwd = cwd.parentFile ?: root
+    }
+    BackHandler(enabled = selected.isEmpty() && cwd == root) {
+        PrologueNav.requestExit?.invoke()
     }
 
     Column(

@@ -548,6 +548,22 @@ private fun NeriAppContent(
     var themeRevealCaptureToken by remember { mutableIntStateOf(0) }
     var themeModeWriteInFlight by remember { mutableStateOf(false) }
     var pendingBackgroundImageAlpha by remember { mutableStateOf<Float?>(null) }
+    var exitArmed by remember { mutableStateOf(false) }
+    val exitScope = rememberCoroutineScope()
+    com.dsh.unzip.ui.PrologueNav.requestExit = {
+        if (exitArmed) {
+            (context as? android.app.Activity)?.finish()
+        } else {
+            exitArmed = true
+            android.widget.Toast.makeText(
+                context, "再滑一次退出", android.widget.Toast.LENGTH_SHORT
+            ).show()
+            exitScope.launch {
+                kotlinx.coroutines.delay(2000)
+                exitArmed = false
+            }
+        }
+    }
     var coverArtRefreshToken by rememberSaveable { mutableIntStateOf(0) }
     var showUsbExclusiveBackgroundPermissionDialog by rememberSaveable { mutableStateOf(false) }
     var usbExclusiveBackgroundPermissionPromptHandled by remember { mutableStateOf(false) }

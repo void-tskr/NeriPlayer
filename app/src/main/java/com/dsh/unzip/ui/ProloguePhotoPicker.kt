@@ -98,6 +98,7 @@ fun ProloguePhotoPicker(
     onPicked: (List<Uri>) -> Unit
 ) {
     val ctx = LocalContext.current
+    androidx.activity.compose.BackHandler(onBack = onClose)
     var granted by remember { mutableStateOf(hasImagePermission(ctx)) }
     var photos by remember { mutableStateOf<List<DevicePhoto>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
