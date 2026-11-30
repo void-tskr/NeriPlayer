@@ -1142,36 +1142,38 @@ private fun PhotoViewerDialog(photos: List<File>, start: Int, onDismiss: () -> U
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
+                    PrologueActionBar(
+                        actions = listOf(
+                            "发送" to Icons.Outlined.Share,
+                            "编辑" to Icons.Outlined.Edit,
+                            "收藏" to Icons.Outlined.Star,
+                            "删除" to Icons.Outlined.Delete,
+                            "更多" to Icons.Outlined.MoreVert
+                        ),
+                        dangerIndex = 3,
+                        onAction = { index ->
+                            when (index) {
+                                0 -> current?.let { shareFile(ctx, it) }
+                                1 -> editing = current
+                                2 -> current?.let { f ->
+                                    val prefs = ctx.getSharedPreferences("prologue_fav_files", Context.MODE_PRIVATE)
+                                    val set = (prefs.getStringSet("set", emptySet()) ?: emptySet()).toMutableSet()
+                                    if (!set.remove(f.absolutePath)) set.add(f.absolutePath)
+                                    prefs.edit().putStringSet("set", set).apply()
+                                }
+                                3 -> current?.let { f ->
+                                    f.delete()
+                                    Toast.makeText(ctx, "已删除", Toast.LENGTH_SHORT).show()
+                                    onDismiss()
+                                }
+                                else -> showMore = true
+                            }
+                        },
                         modifier = Modifier
                             .windowInsetsPadding(WindowInsets.navigationBars)
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Color(0xCC1C1B20))
-                            .padding(vertical = 8.dp)
-                    ) {
-                        ViewerAction("发送", Icons.Outlined.Share) { current?.let { shareFile(ctx, it) } }
-                        ViewerAction("编辑", Icons.Outlined.Edit) { editing = current }
-                        ViewerAction("收藏", Icons.Outlined.Star) {
-                            current?.let { f ->
-                                val prefs = ctx.getSharedPreferences("prologue_fav_files", Context.MODE_PRIVATE)
-                                val set = (prefs.getStringSet("set", emptySet()) ?: emptySet()).toMutableSet()
-                                if (!set.remove(f.absolutePath)) set.add(f.absolutePath)
-                                prefs.edit().putStringSet("set", set).apply()
-                            }
-                        }
-                        ViewerAction("删除", Icons.Outlined.Delete) {
-                            current?.let { f ->
-                                f.delete()
-                                Toast.makeText(ctx, "已删除", Toast.LENGTH_SHORT).show()
-                                onDismiss()
-                            }
-                        }
-                        ViewerAction("更多", Icons.Outlined.MoreVert) { showMore = true }
-                    }
+                    )
                 }
             }
         }
