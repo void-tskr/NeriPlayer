@@ -1151,7 +1151,7 @@ private fun PhotoViewerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             HorizontalPager(
                 state = pagerState,
                 userScrollEnabled = !zoomed,
@@ -1419,6 +1419,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     var busy by remember { mutableStateOf<String?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var showCompressSettings by remember { mutableStateOf(false) }
+    var showAlbumImport by remember { mutableStateOf(false) }
     var compressFor by remember { mutableStateOf<List<File>?>(null) }
     var extractTarget by remember { mutableStateOf<File?>(null) }
     var pendingAlbumSource by remember { mutableStateOf<File?>(null) }
@@ -1634,6 +1635,9 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { showAlbumImport = true }) {
+                Text("从相册导入", fontSize = 12.sp)
+            }
             TextButton(onClick = { showCompressSettings = true }) {
                 Text("压缩 / 解压设置", fontSize = 12.sp)
             }
@@ -1765,6 +1769,51 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     .fillMaxWidth()
             )
         }
+    }
+
+    if (showAlbumImport) {
+        AlertDialog(
+            onDismissRequest = { showAlbumImport = false },
+            title = { Text("从相册导入") },
+            text = {
+                Column {
+                    Text("选择相册，复制其中的图片到当前文件夹", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    albums.filter { !it.builtin }.take(8).forEach { al ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable {
+                                    scope.launch {
+                                        val n = withContext(Dispatchers.IO) {
+                                            al.photos.forEach { f ->
+                                                var out = File(cwd, f.name)
+                                                var i = 1
+                                                while (out.exists()) {
+                                                    out = File(cwd, "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                                                }
+                                                runCatching { f.copyTo(out, overwrite = false) }
+                                            }
+                                            al.photos.size
+                                        }
+                                        showAlbumImport = false
+                                        refresh++
+                                        Toast.makeText(ctx, "已从「${al.name}」导入 $n 张", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                .padding(vertical = 8.dp)
+                        ) {
+                            Text(al.name, fontSize = 14.sp)
+                            Spacer(Modifier.weight(1f))
+                            Text("${al.photos.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (albums.none { !it.builtin }) {
+                        Text("还没有相册", fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAlbumImport = false }) { Text("关闭") } }
+        )
     }
 
     if (showCompressSettings) {
@@ -2226,11 +2275,12 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 private fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(50),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
-        else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f)
+        else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
         border = androidx.compose.foundation.BorderStroke(
-            0.5.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
         ),
         modifier = Modifier
             .clip(RoundedCornerShape(50))
