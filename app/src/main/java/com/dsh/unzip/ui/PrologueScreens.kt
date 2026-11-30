@@ -80,6 +80,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -963,82 +964,81 @@ private fun AlbumDetailScreen(
         }
     }
 
-    if (selecting && selected.isNotEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            PrologueActionBar(
-                actions = listOf(
-                    "删除" to Icons.Outlined.Delete,
-                    "压缩" to Icons.Outlined.Archive,
-                    "分享" to Icons.Outlined.Share,
-                    "新建相册" to Icons.Outlined.Add,
-                    "移动" to Icons.Outlined.Folder,
-                    "导出" to Icons.Outlined.InsertDriveFile
-                ),
-                dangerIndex = 0,
-                onAction = { index ->
-                    val picked = photos.filter { selected.contains(it.absolutePath) }
-                    when (index) {
-                        0 -> {
-                            picked.forEach { it.delete() }
-                            selected = emptySet()
-                            selecting = false
-                            onBack()
+    val albumActions = listOf(
+        "删除" to Icons.Outlined.Delete,
+        "压缩" to Icons.Outlined.Archive,
+        "分享" to Icons.Outlined.Share,
+        "新建相册" to Icons.Outlined.Add,
+        "移动" to Icons.Outlined.Folder,
+        "导出" to Icons.Outlined.InsertDriveFile
+    )
+    val albumActionHandler: (Int) -> Unit = { index ->
+        val picked = photos.filter { selected.contains(it.absolutePath) }
+        when (index) {
+            0 -> {
+                picked.forEach { f ->
+                    f.delete()
+                    photos.remove(f)
+                }
+                selected = emptySet()
+                selecting = false
+                onAlbumsChanged()
+                if (photos.isEmpty()) onBack()
+            }
+            1 -> {
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                scope.launch {
+                    try {
+                        val out = File(workspaceRoot(ctx), "相册_${album.name}_$stamp.zip")
+                        withContext(Dispatchers.IO) {
+                            Engine.compress(picked, out, Engine.FMT_ZIP, 5, null)
                         }
-                        1 -> {
-                            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                            scope.launch {
-                                try {
-                                    val out = File(workspaceRoot(ctx), "相册_${album.name}_$stamp.zip")
-                                    withContext(Dispatchers.IO) {
-                                        Engine.compress(picked, out, Engine.FMT_ZIP, 5, null)
-                                    }
-                                    Toast.makeText(ctx, "已压缩：${out.name}", Toast.LENGTH_SHORT).show()
-                                } catch (e: Exception) {
-                                    Toast.makeText(ctx, "压缩失败：${e.message}", Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        }
-                        2 -> picked.forEach { shareFile(ctx, it) }
-                        3 -> createAlbumFromSelection = true
-                        4 -> moveDialog = true
-                        else -> {
-                            val stamp = java.text.SimpleDateFormat("MMdd_HHmmss", Locale.US).format(Date())
-                            scope.launch {
-                                try {
-                                    val dir = withContext(Dispatchers.IO) {
-                                        var d = File(workspaceRoot(ctx), "相册导出 $stamp")
-                                        var i = 1
-                                        while (d.exists()) d = File(workspaceRoot(ctx), "相册导出 $stamp-$i")
-                                        d.mkdirs()
-                                        picked.forEach { f ->
-                                            var out = File(d, f.name)
-                                            var n = 1
-                                            while (out.exists()) {
-                                                out = File(d, "${f.nameWithoutExtension}_$n.${f.extension}")
-                                                n++
-                                            }
-                                            runCatching { f.copyTo(out, overwrite = false) }
-                                        }
-                                        d
-                                    }
-                                    Toast.makeText(ctx, "已导出到：${dir.name}", Toast.LENGTH_SHORT).show()
-                                } catch (e: Exception) {
-                                    Toast.makeText(ctx, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        }
+                        Toast.makeText(ctx, "已压缩：${out.name}", Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(ctx, "压缩失败：${e.message}", Toast.LENGTH_LONG).show()
                     }
-                },
-                modifier = Modifier
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(
-                        bottom = 96.dp + moe.ouom.neriplayer.ui.navigation.LocalMiniPlayerHeight.current,
-                        start = 16.dp,
-                        end = 16.dp
-                    )
-                    .fillMaxWidth()
-            )
+                }
+            }
+            2 -> picked.forEach { shareFile(ctx, it) }
+            3 -> createAlbumFromSelection = true
+            4 -> moveDialog = true
+            else -> {
+                val stamp = java.text.SimpleDateFormat("MMdd_HHmmss", Locale.US).format(Date())
+                scope.launch {
+                    try {
+                        val dir = withContext(Dispatchers.IO) {
+                            var d = File(workspaceRoot(ctx), "相册导出 $stamp")
+                            var i = 1
+                            while (d.exists()) d = File(workspaceRoot(ctx), "相册导出 $stamp-$i")
+                            d.mkdirs()
+                            picked.forEach { f ->
+                                var out = File(d, f.name)
+                                var n = 1
+                                while (out.exists()) {
+                                    out = File(d, "${f.nameWithoutExtension}_$n.${f.extension}")
+                                    n++
+                                }
+                                runCatching { f.copyTo(out, overwrite = false) }
+                            }
+                            d
+                        }
+                        Toast.makeText(ctx, "已导出到：${dir.name}", Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(ctx, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
         }
+    }
+    LaunchedEffect(selecting, selected.size) {
+        if (selecting && selected.isNotEmpty()) {
+            PrologueChrome.enter(albumActions, albumActionHandler)
+        } else {
+            PrologueChrome.exit()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { PrologueChrome.exit() }
     }
 
     if (moveDialog) {

@@ -171,7 +171,9 @@ internal fun AppNavigationScaffold(
     val configuration = LocalConfiguration.current
     val dragBoundsOwner = remember { AppDragBoundsOwner() }
     val yieldsToIme = cleanFloatingChromeYieldsToIme()
-    val miniPlayerReservesSpace = miniPlayer.hasSong && !yieldsToIme
+    val selectionChrome = com.dsh.unzip.ui.PrologueChrome
+    val selectionMode = selectionChrome.active
+    val miniPlayerReservesSpace = miniPlayer.hasSong && !yieldsToIme && !selectionMode
     val reservedMiniPlayerHeight = reservedMiniPlayerHeight(
         miniPlayerReservesSpace,
         bottomBar.showNowPlaying,
@@ -194,7 +196,17 @@ internal fun AppNavigationScaffold(
                     )
                 },
                 bottomBar = {
-                    if (!useNavigationRail) {
+                    if (!useNavigationRail && selectionMode) {
+                        com.dsh.unzip.ui.PrologueActionBar(
+                            actions = selectionChrome.selectionActions,
+                            onAction = { selectionChrome.selectionHandler?.invoke(it) },
+                            dangerIndex = 0,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
+                    } else if (!useNavigationRail) {
                         Column {
                             com.dsh.unzip.ui.PrologueLibraryHint(
                                 route = bottomBar.currentDestination?.route,
@@ -244,7 +256,7 @@ internal fun AppNavigationScaffold(
                     ) {
                         AppManagedProcessingLayer(
                             layoutInsets = layoutInsets,
-                            miniPlayer = miniPlayer,
+                            miniPlayer = if (selectionMode) miniPlayer.copy(hasSong = false) else miniPlayer,
                             showNowPlaying = bottomBar.showNowPlaying,
                             offlineMode = bottomBar.offlineMode,
                             onExpandNowPlaying = onExpandNowPlaying,
