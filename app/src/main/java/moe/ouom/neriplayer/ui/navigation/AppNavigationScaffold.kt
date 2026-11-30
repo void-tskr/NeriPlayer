@@ -195,24 +195,7 @@ internal fun AppNavigationScaffold(
                 },
                 bottomBar = {
                     if (!useNavigationRail) {
-                        Column(
-                            modifier = Modifier.pointerInput(Unit) {
-                                var acc = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = { acc = 0f },
-                                    onHorizontalDrag = { _, dx ->
-                                        acc += dx
-                                        com.dsh.unzip.ui.PrologueDock.onDrag?.invoke(acc)
-                                    },
-                                    onDragEnd = {
-                                        com.dsh.unzip.ui.PrologueDock.onRelease?.invoke(acc)
-                                    },
-                                    onDragCancel = {
-                                        com.dsh.unzip.ui.PrologueDock.onRelease?.invoke(0f)
-                                    }
-                                )
-                            }
-                        ) {
+                        Column {
                             com.dsh.unzip.ui.PrologueLibraryHint(
                                 route = bottomBar.currentDestination?.route,
                                 modifier = Modifier.fillMaxWidth()
