@@ -105,3 +105,26 @@ object PrologueDock {
     var onDrag: ((Float) -> Unit)? = null
     var onRelease: ((Float) -> Unit)? = null
 }
+
+fun prologueGlassToast(ctx: android.content.Context, message: String) {
+    try {
+        val tv = android.widget.TextView(ctx).apply {
+            text = message
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 13f
+            val pad = (ctx.resources.displayMetrics.density * 16).toInt()
+            val padV = (ctx.resources.displayMetrics.density * 10).toInt()
+            setPadding(pad, padV, pad, padV)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 22f * ctx.resources.displayMetrics.density
+                setColor(0xE61C1B20.toInt())
+                setStroke((ctx.resources.displayMetrics.density).toInt(), 0x33FFFFFF)
+            }
+        }
+        android.widget.Toast(ctx).apply {
+            duration = android.widget.Toast.LENGTH_SHORT
+            view = tv
+        }.show()
+    } catch (_: Exception) {
+    }
+}

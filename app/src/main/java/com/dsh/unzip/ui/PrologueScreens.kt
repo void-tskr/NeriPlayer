@@ -638,6 +638,10 @@ private fun AlbumDetailScreen(
     var moveDialog by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val enterX = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(Unit) {
+        enterX.animateTo(0f, androidx.compose.animation.core.tween(260))
+    }
 
     BackHandler(enabled = selecting) {
         selecting = false
@@ -649,6 +653,10 @@ private fun AlbumDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.statusBars)
+            .graphicsLayer {
+                translationX = enterX.value * 60f
+                alpha = 1f - enterX.value
+            }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -759,12 +767,11 @@ private fun AlbumDetailScreen(
 
     if (selecting && selected.isNotEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
+            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(bottom = 96.dp, start = 20.dp, end = 20.dp)
+                    .clip(RoundedCornerShape(24.dp))
             ) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                     TextButton(onClick = {
@@ -1310,12 +1317,11 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         exit = slideOutVertically { it / 2 } + fadeOut()
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(24.dp),
+            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(bottom = 96.dp, start = 20.dp, end = 20.dp)
+                    .clip(RoundedCornerShape(24.dp))
             ) {
                 Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                     TextButton(onClick = {
@@ -1738,14 +1744,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 
 @Composable
 private fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
-        else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
-        border = androidx.compose.foundation.BorderStroke(
-            0.5.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-        ),
+    moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .clickable { onClick() }

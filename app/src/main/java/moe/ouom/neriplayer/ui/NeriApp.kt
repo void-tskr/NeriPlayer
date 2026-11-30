@@ -555,9 +555,7 @@ private fun NeriAppContent(
             (context as? android.app.Activity)?.finish()
         } else {
             exitArmed = true
-            android.widget.Toast.makeText(
-                context, "再滑一次退出", android.widget.Toast.LENGTH_SHORT
-            ).show()
+            com.dsh.unzip.ui.prologueGlassToast(context, "再滑一次退出")
             exitScope.launch {
                 kotlinx.coroutines.delay(2000)
                 exitArmed = false
