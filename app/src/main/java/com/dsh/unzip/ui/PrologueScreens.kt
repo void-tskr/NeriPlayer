@@ -1144,6 +1144,9 @@ private fun PhotoViewerDialog(
     var showChrome by remember { mutableStateOf(true) }
     var showMore by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<File?>(null) }
+    var addToAlbumFor by remember { mutableStateOf<File?>(null) }
+    var renameFor by remember { mutableStateOf<File?>(null) }
+    var renameText by remember { mutableStateOf("") }
     val ctx = LocalContext.current
     val current = photos.getOrNull(pagerState.currentPage)
 
@@ -1239,8 +1242,18 @@ private fun PhotoViewerDialog(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f)
             ) {
                 Column(Modifier.padding(vertical = 8.dp)) {
-                    MoreItem("添加到相册") { showMore = false }
-                    MoreItem("设为背景图") { showMore = false }
+                    MoreItem("添加到相册") { showMore = false; addToAlbumFor = moreFile }
+                    MoreItem("设为背景图") {
+                        showMore = false
+                        runCatching {
+                            val wm = ctx.getSystemService(Context.WALLPAPER_SERVICE) as android.app.WallpaperManager
+                            val bmp = android.graphics.BitmapFactory.decodeFile(moreFile.absolutePath)
+                            wm.setBitmap(bmp)
+                            Toast.makeText(ctx, "已设为背景图", Toast.LENGTH_SHORT).show()
+                        }.onFailure {
+                            Toast.makeText(ctx, "设置失败：没有壁纸权限", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                     MoreItem("详情") { showMore = false; showPhotoInfo(ctx, moreFile) }
                     MoreItem("复制到剪贴板") {
                         showMore = false
@@ -1248,10 +1261,77 @@ private fun PhotoViewerDialog(
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("path", moreFile.absolutePath))
                         Toast.makeText(ctx, "路径已复制", Toast.LENGTH_SHORT).show()
                     }
-                    MoreItem("重命名") { showMore = false }
+                    MoreItem("重命名") {
+                        showMore = false
+                        renameFor = moreFile
+                        renameText = moreFile.nameWithoutExtension
+                    }
                 }
             }
         }
+    }
+
+    val addFile = addToAlbumFor
+    if (addFile != null) {
+        val albumList = remember(addFile) { loadAlbums(ctx).filter { !it.builtin } }
+        AlertDialog(
+            onDismissRequest = { addToAlbumFor = null },
+            title = { Text("添加到相册") },
+            text = {
+                Column {
+                    albumList.take(8).forEach { al ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable {
+                                    runCatching {
+                                        var out = File(al.dir, addFile.name)
+                                        var i = 1
+                                        while (out.exists()) {
+                                            out = File(al.dir, "${addFile.nameWithoutExtension}_${i++}.${addFile.extension}")
+                                        }
+                                        addFile.copyTo(out, overwrite = false)
+                                    }
+                                    Toast.makeText(ctx, "已添加到「${al.name}」", Toast.LENGTH_SHORT).show()
+                                    addToAlbumFor = null
+                                }
+                                .padding(vertical = 8.dp)
+                        ) { Text(al.name, fontSize = 14.sp) }
+                    }
+                    if (albumList.isEmpty()) Text("请先在相册页新建相册", fontSize = 12.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { addToAlbumFor = null }) { Text("关闭") } }
+        )
+    }
+
+    val ren = renameFor
+    if (ren != null) {
+        AlertDialog(
+            onDismissRequest = { renameFor = null },
+            title = { Text("重命名") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ext = ren.extension
+                    val name = renameText.ifBlank { ren.nameWithoutExtension }
+                    val target = File(ren.parentFile, if (ext.isBlank()) name else "$name.$ext")
+                    if (target.absolutePath != ren.absolutePath && !target.exists()) {
+                        ren.renameTo(target)
+                        Toast.makeText(ctx, "已重命名", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(ctx, "名称无效或已存在", Toast.LENGTH_SHORT).show()
+                    }
+                    renameFor = null
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { renameFor = null }) { Text("取消") } }
+        )
     }
 
     val editFile = editing
