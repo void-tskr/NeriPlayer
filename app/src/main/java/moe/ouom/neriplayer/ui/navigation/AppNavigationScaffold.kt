@@ -40,6 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clipToBounds
@@ -197,20 +200,30 @@ internal fun AppNavigationScaffold(
                     if (!useNavigationRail) {
                         Column(
                             modifier = Modifier.pointerInput(Unit) {
-                                var acc = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = { acc = 0f },
-                                    onHorizontalDrag = { _, dx ->
-                                        acc += dx
-                                        com.dsh.unzip.ui.PrologueDock.onDrag?.invoke(acc)
-                                    },
-                                    onDragEnd = {
-                                        com.dsh.unzip.ui.PrologueDock.onRelease?.invoke(acc)
-                                    },
-                                    onDragCancel = {
-                                        com.dsh.unzip.ui.PrologueDock.onRelease?.invoke(0f)
+                                val slop = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    var acc = 0f
+                                    var dragged = false
+                                    val startX = down.position.x
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) break
+                                        val dx = change.position.x - startX
+                                        if (!dragged && kotlin.math.abs(dx) > slop) {
+                                            dragged = true
+                                        }
+                                        if (dragged) {
+                                            acc = dx
+                                            com.dsh.unzip.ui.PrologueDock.onDrag?.invoke(acc)
+                                            change.consume()
+                                        }
                                     }
-                                )
+                                    if (dragged) {
+                                        com.dsh.unzip.ui.PrologueDock.onRelease?.invoke(acc)
+                                    }
+                                }
                             }
                         ) {
                             com.dsh.unzip.ui.PrologueLibraryHint(

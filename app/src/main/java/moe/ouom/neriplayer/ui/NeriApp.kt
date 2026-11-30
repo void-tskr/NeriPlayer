@@ -1378,8 +1378,12 @@ private fun NeriAppContent(
                     restoreState = true
                 }
             }
-            var dockDragOffset by remember { mutableStateOf(0f) }
-            com.dsh.unzip.ui.PrologueDock.onDrag = { dx -> dockDragOffset = dx }
+            var dockDragRaw by remember { mutableStateOf(0f) }
+            var dockDragging by remember { mutableStateOf(false) }
+            com.dsh.unzip.ui.PrologueDock.onDrag = { dx ->
+                dockDragging = true
+                dockDragRaw = dx
+            }
             com.dsh.unzip.ui.PrologueDock.onRelease = { dx ->
                 val order = listOf("albums", "home", "files", "settings")
                 val idx = order.indexOf(selectedMainTabRoute)
@@ -1389,8 +1393,14 @@ private fun NeriAppContent(
                         navigateToMainTab(order[target])
                     }
                 }
-                dockDragOffset = 0f
+                dockDragging = false
+                dockDragRaw = 0f
             }
+            val dockDragOffset by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (dockDragging) dockDragRaw else 0f,
+                animationSpec = androidx.compose.animation.core.tween(if (dockDragging) 0 else 160),
+                label = "dockDrag"
+            )
 
             val mainTabReselectDispatcher = remember { MainTabReselectDispatcher() }
             // 只有底栏/侧栏点击才区分重复点击，快捷方式等程序化跳转保持原有切换语义
