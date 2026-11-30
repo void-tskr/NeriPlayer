@@ -94,6 +94,7 @@ private fun hasImagePermission(ctx: Context): Boolean {
 
 @Composable
 fun ProloguePhotoPicker(
+    initialBucket: String? = null,
     onClose: () -> Unit,
     onPicked: (List<Uri>) -> Unit
 ) {
@@ -103,7 +104,7 @@ fun ProloguePhotoPicker(
     var photos by remember { mutableStateOf<List<DevicePhoto>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var bucket by remember { mutableStateOf("全部") }
+    var bucket by remember { mutableStateOf(initialBucket ?: "全部") }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()

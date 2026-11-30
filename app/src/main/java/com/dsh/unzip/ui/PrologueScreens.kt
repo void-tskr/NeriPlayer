@@ -342,17 +342,63 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     var loaded by remember { mutableStateOf(false) }
     var openAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
     var pendingUris by remember { mutableStateOf<List<Uri>?>(null) }
+    var showAddSheet by remember { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
+    var pickerBucket by remember { mutableStateOf<String?>(null) }
+    if (showAddSheet) {
+        PrologueAddPhotosSheet(
+            onDismiss = { showAddSheet = false },
+            onNewAlbum = {
+                showAddSheet = false
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        var i = 1
+                        var dir = File(albumsRoot(ctx), "新建相册")
+                        while (dir.exists()) dir = File(albumsRoot(ctx), "新建相册 ${i++}")
+                        dir.mkdirs()
+                    }
+                    albums = withContext(Dispatchers.IO) { loadAlbums(ctx) }
+                }
+            },
+            onPickSource = { name ->
+                pickerBucket = name
+                showAddSheet = false
+                showPicker = true
+            }
+        )
+    }
+
     if (showPicker) {
         Dialog(
             onDismissRequest = { showPicker = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                ProloguePhotoPicker(onClose = { showPicker = false }, onPicked = {
-                    pendingUris = it
-                    showPicker = false
-                })
+                ProloguePhotoPicker(
+                    initialBucket = pickerBucket,
+                    onClose = { showPicker = false },
+                    onPicked = { uris ->
+                        val target = pickerBucket ?: "导入"
+                        showPicker = false
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val dir = File(albumsRoot(ctx), target).apply { mkdirs() }
+                                    uris.forEach { uri ->
+                                        val n = displayNameOf(ctx, uri)
+                                        ctx.contentResolver.openInputStream(uri)?.use { input ->
+                                            File(dir, n).outputStream().use { out -> input.copyTo(out) }
+                                        }
+                                    }
+                                }
+                                albums = withContext(Dispatchers.IO) { loadAlbums(ctx) }
+                                Toast.makeText(ctx, "已导入 ${uris.size} 张到「$target」", Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                Toast.makeText(ctx, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                )
             }
         }
     }
@@ -490,7 +536,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("相册", fontSize = 28.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            IconButton(onClick = { showPicker = true }) {
+            IconButton(onClick = { showAddSheet = true }) {
                 Icon(Icons.Outlined.Add, contentDescription = "导入图片")
             }
         }
