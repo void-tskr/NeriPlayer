@@ -215,6 +215,27 @@ private fun legacyAlbumsRoot(ctx: Context) = File(ctx.filesDir, "albums")
 private fun workspaceRoot(ctx: Context): File =
     File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "工作区").apply { mkdirs() }
 
+
+private fun displayNameOf(ctx: Context, uri: Uri): String {
+    try {
+        ctx.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null, null, null
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = c.getString(idx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+    } catch (_: Exception) {
+    }
+    return "image_" + System.currentTimeMillis() + ".jpg"
+}
+
 private fun isImageName(name: String): Boolean {
     val n = name.lowercase(Locale.US)
     return n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") ||
@@ -440,7 +461,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
                             withContext(Dispatchers.IO) {
                                 val dir = File(albumsRoot(ctx), name).apply { mkdirs() }
                                 uris.forEachIndexed { index, uri ->
-                                    val n = uri.lastPathSegment?.substringAfterLast('/') ?: "image_$index.jpg"
+                                    val n = displayNameOf(ctx, uri)
                                     ctx.contentResolver.openInputStream(uri)?.use { input ->
                                         File(dir, n).outputStream().use { out -> input.copyTo(out) }
                                     }
@@ -1130,7 +1151,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         runTask("正在导入…") {
             withContext(Dispatchers.IO) {
                 uris.forEach { uri ->
-                    val name = uri.lastPathSegment?.substringAfterLast('/') ?: "文件"
+                    val name = displayNameOf(ctx, uri)
                     ctx.contentResolver.openInputStream(uri)?.use { input ->
                         File(cwd, name).outputStream().use { out -> input.copyTo(out) }
                     }
