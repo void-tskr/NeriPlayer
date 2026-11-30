@@ -328,7 +328,9 @@ private fun loadAlbums(ctx: Context): List<AlbumInfo> {
             .toList()
         AlbumInfo(dir, dir.name, photos)
     }.filter { it.photos.isNotEmpty() }.sortedByDescending { it.photos.first().lastModified() }
-    val all = albums.flatMap { it.photos }.sortedByDescending { it.lastModified() }
+    val rootPhotos = (albumsRoot(ctx).listFiles { f -> f.isFile && isImageName(f.name) } ?: emptyArray())
+        .sortedByDescending { it.lastModified() }
+    val all = (rootPhotos + albums.flatMap { it.photos }).sortedByDescending { it.lastModified() }
     val videos = (workspaceRoot(ctx).listFiles() ?: emptyArray())
         .filter { it.isFile && kindOf(it) == FileKind.Video }
         .sortedByDescending { it.lastModified() }
@@ -350,6 +352,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     var showAddSheet by remember { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
     var pickerBucket by remember { mutableStateOf<String?>(null) }
+    var pendingImportUris by remember { mutableStateOf<List<Uri>?>(null) }
     if (showAddSheet) {
         PrologueAddPhotosSheet(
             onDismiss = { showAddSheet = false },
@@ -383,26 +386,8 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
                     initialBucket = pickerBucket,
                     onClose = { showPicker = false },
                     onPicked = { uris ->
-                        val raw = pickerBucket ?: "导入"
-                        val target = if (raw == "全部" || raw == "全部照片" || raw == "视频") "导入" else raw
                         showPicker = false
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    val dir = File(albumsRoot(ctx), target).apply { mkdirs() }
-                                    uris.forEach { uri ->
-                                        val n = displayNameOf(ctx, uri)
-                                        ctx.contentResolver.openInputStream(uri)?.use { input ->
-                                            File(dir, n).outputStream().use { out -> input.copyTo(out) }
-                                        }
-                                    }
-                                }
-                                albums = withContext(Dispatchers.IO) { loadAlbums(ctx) }
-                                Toast.makeText(ctx, "已导入 ${uris.size} 张到「$target」", Toast.LENGTH_SHORT).show()
-                            } catch (e: Exception) {
-                                Toast.makeText(ctx, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
-                            }
-                        }
+                        pendingImportUris = uris
                     }
                 )
             }
@@ -472,12 +457,87 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             text = { Text("删除「${deleteTarget.name}」及其中的 ${deleteTarget.photos.size} 张照片？") },
             confirmButton = {
                 TextButton(onClick = {
+                    runCatching {
+                        deleteTarget.dir.listFiles()?.forEach { f ->
+                            var out = File(albumsRoot(ctx), f.name)
+                            var i = 1
+                            while (out.exists()) {
+                                out = File(albumsRoot(ctx), "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                            }
+                            f.renameTo(out)
+                        }
+                    }
                     deleteTarget.dir.deleteRecursively()
                     deleteAlbum = null
                     scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { deleteAlbum = null }) { Text("取消") } }
+        )
+    }
+
+    val importUris = pendingImportUris
+    if (importUris != null) {
+        val targets = remember(albums) { listOf("全部照片") + albums.filter { !it.builtin }.map { it.name } }
+        var chosen by remember(importUris) { mutableStateOf("全部照片") }
+        var newName by remember(importUris) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { pendingImportUris = null },
+            title = { Text("导入到") },
+            text = {
+                Column {
+                    Text("${importUris.size} 张照片", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    targets.take(5).forEach { name ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { chosen = name }
+                                .padding(vertical = 6.dp)
+                        ) {
+                            Text((if (chosen == name) "● " else "○ ") + name, fontSize = 14.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("新建相册名（可空）") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = newName.ifBlank { chosen }
+                    val uris2 = importUris
+                    pendingImportUris = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                val dir = if (target == "全部照片") albumsRoot(ctx)
+                                else File(albumsRoot(ctx), target).apply { mkdirs() }
+                                uris2.forEach { uri ->
+                                    val n = displayNameOf(ctx, uri)
+                                    ctx.contentResolver.openInputStream(uri)?.use { input ->
+                                        var out = File(dir, n)
+                                        var i = 1
+                                        while (out.exists()) {
+                                            out = File(dir, "${n.substringBeforeLast('.')}_${i++}.${n.substringAfterLast('.', "jpg")}")
+                                        }
+                                        out.outputStream().use { o -> input.copyTo(o) }
+                                    }
+                                }
+                            }
+                            albums = withContext(Dispatchers.IO) { loadAlbums(ctx) }
+                            Toast.makeText(ctx, "已导入到「$target」", Toast.LENGTH_SHORT).show()
+                        } catch (e: Exception) {
+                            Toast.makeText(ctx, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }) { Text("导入") }
+            },
+            dismissButton = { TextButton(onClick = { pendingImportUris = null }) { Text("取消") } }
         )
     }
 
@@ -1032,6 +1092,12 @@ private fun AlbumDetailScreen(
 private fun PhotoViewerDialog(photos: List<File>, start: Int, onDismiss: () -> Unit) {
     val pagerState = rememberPagerState(initialPage = start) { photos.size }
     var zoomed by remember { mutableStateOf(false) }
+    var showChrome by remember { mutableStateOf(true) }
+    var showMore by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<File?>(null) }
+    val ctx = LocalContext.current
+    val current = photos.getOrNull(pagerState.currentPage)
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1042,27 +1108,148 @@ private fun PhotoViewerDialog(photos: List<File>, start: Int, onDismiss: () -> U
                 userScrollEnabled = !zoomed,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
-                ZoomableImage(photos[page]) { zoomed = it }
+                ZoomableImage(photos[page], { zoomed = it }, onTap = { showChrome = !showChrome })
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 8.dp)
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showChrome,
+                enter = androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.fadeOut()
             ) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "关闭", tint = Color.White)
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = Color.White)
+                        }
+                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                            Text(
+                                SimpleDateFormat("yyyy年M月d日", Locale.CHINA).format(Date(current?.lastModified() ?: System.currentTimeMillis())),
+                                color = Color.White,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(current?.lastModified() ?: System.currentTimeMillis())),
+                                color = Color.White.copy(alpha = 0.7f),
+                                fontSize = 12.sp
+                            )
+                        }
+                        IconButton(onClick = { current?.let { shareFile(ctx, it) } }) {
+                            Icon(Icons.Outlined.Share, contentDescription = "分享", tint = Color.White)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color(0xCC1C1B20))
+                            .padding(vertical = 8.dp)
+                    ) {
+                        ViewerAction("发送", Icons.Outlined.Share) { current?.let { shareFile(ctx, it) } }
+                        ViewerAction("编辑", Icons.Outlined.Edit) { editing = current }
+                        ViewerAction("收藏", Icons.Outlined.Star) {
+                            current?.let { f ->
+                                val prefs = ctx.getSharedPreferences("prologue_fav_files", Context.MODE_PRIVATE)
+                                val set = (prefs.getStringSet("set", emptySet()) ?: emptySet()).toMutableSet()
+                                if (!set.remove(f.absolutePath)) set.add(f.absolutePath)
+                                prefs.edit().putStringSet("set", set).apply()
+                            }
+                        }
+                        ViewerAction("删除", Icons.Outlined.Delete) {
+                            current?.let { f ->
+                                f.delete()
+                                Toast.makeText(ctx, "已删除", Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }
+                        }
+                        ViewerAction("更多", Icons.Outlined.MoreVert) { showMore = true }
+                    }
                 }
-                Spacer(Modifier.weight(1f))
-                Text("${pagerState.currentPage + 1} / ${photos.size}", color = Color.White, fontSize = 14.sp)
             }
         }
+    }
+
+    val moreFile = if (showMore) current else null
+    if (moreFile != null) {
+        Dialog(onDismissRequest = { showMore = false }) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f)
+            ) {
+                Column(Modifier.padding(vertical = 8.dp)) {
+                    MoreItem("添加到相册") { showMore = false }
+                    MoreItem("设为背景图") { showMore = false }
+                    MoreItem("详情") { showMore = false; showPhotoInfo(ctx, moreFile) }
+                    MoreItem("复制到剪贴板") {
+                        showMore = false
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("path", moreFile.absolutePath))
+                        Toast.makeText(ctx, "路径已复制", Toast.LENGTH_SHORT).show()
+                    }
+                    MoreItem("重命名") { showMore = false }
+                }
+            }
+        }
+    }
+
+    val editFile = editing
+    if (editFile != null) {
+        ImageEditorDialog(
+            file = editFile,
+            onClose = { editing = null },
+            onSaved = {}
+        )
     }
 }
 
 @Composable
-private fun ZoomableImage(file: File, onZoomChange: (Boolean) -> Unit) {
+private fun ViewerAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(4.dp))
+        Text(label, color = Color.White, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun MoreItem(label: String, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 20.dp, vertical = 13.dp)
+    ) {
+        Text(label, fontSize = 15.sp)
+    }
+}
+
+private fun showPhotoInfo(ctx: Context, f: File) {
+    val size = if (f.length() > 1024 * 1024) "${f.length() / 1024 / 1024} MB" else "${f.length() / 1024} KB"
+    android.app.AlertDialog.Builder(ctx)
+        .setTitle(f.name)
+        .setMessage("大小：$size\n时间：${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(f.lastModified()))}\n路径：${f.parentFile?.name}")
+        .setPositiveButton("关闭", null)
+        .show()
+}
+
+@Composable
+private fun ZoomableImage(file: File, onZoomChange: (Boolean) -> Unit, onTap: () -> Unit = {}) {
     var scale by remember(file) { mutableStateOf(1f) }
     var offsetX by remember(file) { mutableStateOf(0f) }
     var offsetY by remember(file) { mutableStateOf(0f) }
@@ -1089,6 +1276,7 @@ private fun ZoomableImage(file: File, onZoomChange: (Boolean) -> Unit) {
                 }
                 .pointerInput(file) {
                     detectTapGestures(
+                        onTap = { onTap() },
                         onDoubleTap = {
                             if (scale > 1.5f) {
                                 scale = 1f
@@ -1586,10 +1774,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 
     if (showCreate) {
         Dialog(onDismissRequest = { showCreate = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
-                modifier = Modifier
-                    .padding(horizontal = 16.dp)
-                    .clip(RoundedCornerShape(22.dp))
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f),
+                modifier = Modifier.padding(horizontal = 16.dp)
             ) {
                 Column(Modifier.padding(vertical = 8.dp)) {
                     Text(
