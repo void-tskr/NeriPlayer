@@ -342,6 +342,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     var loaded by remember { mutableStateOf(false) }
     var openAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
     var pendingUris by remember { mutableStateOf<List<Uri>?>(null) }
+    val scope = rememberCoroutineScope()
     var showAddSheet by remember { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
     var pickerBucket by remember { mutableStateOf<String?>(null) }
@@ -405,7 +406,6 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     var menuAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
     var renameAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
     var deleteAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
-    val scope = rememberCoroutineScope()
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris -> if (uris.isNotEmpty()) pendingUris = uris }
