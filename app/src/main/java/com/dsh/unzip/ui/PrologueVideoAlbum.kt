@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -92,7 +93,7 @@ fun VideoAlbumScreen(onBack: () -> Unit) {
                             v.uri.toString(), MediaStore.Images.Thumbnails.MINI_KIND
                         )
                     }
-                    v.uri.toString() to bmp
+                    bmp?.let { v.uri.toString() to it }
                 }.getOrNull()
             }.toMap()
         }
