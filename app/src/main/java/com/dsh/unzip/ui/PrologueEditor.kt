@@ -258,12 +258,12 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
                             .fillMaxSize()
                             .then(
                                 if (drawing) Modifier.pointerInput(drawing) {
-                                    androidx.compose.foundation.gestures.awaitEachGesture {
+                                    awaitEachGesture {
                                         val down = awaitFirstDown()
                                         val w = size.width.toFloat().coerceAtLeast(1f)
                                         val h = size.height.toFloat().coerceAtLeast(1f)
                                         liveStroke = listOf(
-                                            androidx.compose.ui.geometry.Offset(
+                                            Offset(
                                                 down.position.x / w,
                                                 down.position.y / h
                                             )
@@ -272,7 +272,7 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
                                         do {
                                             val event = awaitPointerEvent()
                                             change = event.changes.first()
-                                            liveStroke = liveStroke + androidx.compose.ui.geometry.Offset(
+                                            liveStroke = liveStroke + Offset(
                                                 change.position.x / w,
                                                 change.position.y / h
                                             )
