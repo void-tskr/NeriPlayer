@@ -107,6 +107,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -515,60 +516,78 @@ private fun AlbumCard(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Box {
-    moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true })
-    ) {
-        Box {
-            if (info.photos.isEmpty()) {
+        moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true })
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(0.92f)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        Icons.Outlined.Image,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.size(36.dp)
-                    )
+                    val cover = info.photos.firstOrNull()
+                    if (cover != null) {
+                        AsyncImage(
+                            model = cover,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            Icons.Outlined.Image,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp),
+                        shape = RoundedCornerShape(50),
+                        color = Color.White.copy(alpha = 0.88f)
+                    ) {
+                        Text(
+                            text = if (info.builtin) "内置" else "本地",
+                            color = Color(0xFF1F1F1F),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
-            } else {
-                AsyncImage(
-                    model = info.photos.first(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.92f)
-                )
-            }
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
-            )
-            Column(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    info.name,
-                    color = Color.White,
+                    text = info.name,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Spacer(Modifier.height(3.dp))
                 Text(
-                    if (info.photos.isEmpty()) "空相册" else "${info.photos.size} 张",
-                    color = Color.White.copy(alpha = 0.7f),
-                    fontSize = 12.sp
+                    text = albumSubtitle(info),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Spacer(Modifier.height(4.dp))
             }
         }
-    }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             DropdownMenuItem(
                 text = { Text("重命名") },
@@ -579,6 +598,30 @@ private fun AlbumCard(
                 onClick = { menuOpen = false; onDelete() }
             )
         }
+    }
+}
+
+/** 卡片副标题：「24 张 · 今天」 */
+private fun albumSubtitle(info: AlbumInfo): String {
+    val cover = info.photos.firstOrNull() ?: return "0 张"
+    return "${info.photos.size} 张 · ${relativeDayLabel(cover.lastModified())}"
+}
+
+/** 按自然日算相对时间：今天 / 昨天 / N 天前 / 日期 */
+private fun relativeDayLabel(ts: Long): String {
+    val dayMs = 24L * 60 * 60 * 1000
+    val todayStart = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val days = Math.floorDiv(ts - todayStart, dayMs).toInt()
+    return when {
+        days == 0 -> "今天"
+        days == -1 -> "昨天"
+        days > -7 -> "${-days} 天前"
+        else -> SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ts))
     }
 }
 
