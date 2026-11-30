@@ -118,7 +118,7 @@ fun PrologueAddPhotosSheet(
                     )
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Tile("新建相册", Icons.Outlined.Add, Modifier.weight(1f)) { onNewAlbum() }
+                        Tile("全部照片", Icons.Outlined.Add, Modifier.weight(1f)) { onPickSource("全部") }
                         Tile("私密相册", Icons.Outlined.Lock, Modifier.weight(1f)) {}
                     }
                     Spacer(Modifier.height(16.dp))
@@ -128,6 +128,13 @@ fun PrologueAddPhotosSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
+                    if (sources.isEmpty()) {
+                        Text(
+                            "没有读取到相册，请检查照片访问权限",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),

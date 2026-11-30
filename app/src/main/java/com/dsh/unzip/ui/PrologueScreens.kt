@@ -1145,6 +1145,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     var kind by remember { mutableStateOf(FileKind.All) }
     var busy by remember { mutableStateOf<String?>(null) }
     var showCreate by remember { mutableStateOf(false) }
+    var showCompressSettings by remember { mutableStateOf(false) }
     var compressFor by remember { mutableStateOf<List<File>?>(null) }
     var extractTarget by remember { mutableStateOf<File?>(null) }
     var pendingAlbumSource by remember { mutableStateOf<File?>(null) }
@@ -1359,7 +1360,11 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 SortChip(k.label, kind == k) { kind = k }
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { showCompressSettings = true }) {
+                Text("压缩 / 解压设置", fontSize = 12.sp)
+            }
+        }
 
         LazyColumn(
             contentPadding = PaddingValues(bottom = 160.dp),
@@ -1477,9 +1482,82 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    if (showCreate) {
-        Dialog(onDismissRequest = { showCreate = false }) {
+    if (showCompressSettings) {
+        val pPrefs = remember { ctx.getSharedPreferences("prologue_compress", Context.MODE_PRIVATE) }
+        var fmt by remember { mutableStateOf(Fmt.values()[pPrefs.getInt("fmt", 0)]) }
+        var level by remember { mutableStateOf(pPrefs.getInt("level", 5)) }
+        var encoding by remember { mutableStateOf(pPrefs.getString("encoding", "UTF-8") ?: "UTF-8") }
+        var extractEnc by remember { mutableStateOf(pPrefs.getString("extract_encoding", "GBK") ?: "GBK") }
+        var deleteAfter by remember { mutableStateOf(pPrefs.getBoolean("delete", false)) }
+        var splitMb by remember { mutableStateOf(pPrefs.getString("split", "") ?: "") }
+        Dialog(onDismissRequest = { showCompressSettings = false }) {
             Surface(shape = RoundedCornerShape(22.dp)) {
+                Column(Modifier.padding(20.dp)) {
+                    Text("压缩设置", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(12.dp))
+                    Text("默认格式", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Fmt.values().forEach { f -> SortChip(f.label, fmt == f) { fmt = f } }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("压缩级别", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SortChip("存储", level == 0) { level = 0 }
+                        SortChip("标准", level == 5) { level = 5 }
+                        SortChip("最大", level == 9) { level = 9 }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("压缩编码", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SortChip("UTF-8", encoding == "UTF-8") { encoding = "UTF-8" }
+                        SortChip("GBK", encoding == "GBK") { encoding = "GBK" }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("解压编码", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SortChip("GBK", extractEnc == "GBK") { extractEnc = "GBK" }
+                        SortChip("UTF-8", extractEnc == "UTF-8") { extractEnc = "UTF-8" }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = splitMb,
+                        onValueChange = { splitMb = it.filter { c -> c.isDigit() } },
+                        label = { Text("默认分卷 MB（仅 ZIP，可空）") },
+                        singleLine = true
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(
+                            checked = deleteAfter,
+                            onCheckedChange = { deleteAfter = it }
+                        )
+                        Text("压缩后删除源文件", fontSize = 13.sp)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { showCompressSettings = false }) { Text("取消") }
+                        TextButton(onClick = {
+                            pPrefs.edit()
+                                .putInt("fmt", fmt.ordinal)
+                                .putInt("level", level)
+                                .putString("encoding", encoding)
+                                .putString("extract_encoding", extractEnc)
+                                .putString("split", splitMb)
+                                .putBoolean("delete", deleteAfter)
+                                .apply()
+                            showCompressSettings = false
+                        }) { Text("保存") }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreate) {
+        Dialog(onDismissRequest = { showCreate = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(22.dp))
+            ) {
                 Column(Modifier.padding(vertical = 8.dp)) {
                     Text(
                         "新建 / 导入",
@@ -1863,8 +1941,12 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 private fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(50),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer
-        else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+        else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
+        border = androidx.compose.foundation.BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+        ),
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .clickable { onClick() }
