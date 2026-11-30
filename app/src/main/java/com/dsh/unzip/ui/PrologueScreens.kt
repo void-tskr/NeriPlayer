@@ -1772,6 +1772,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
 
     if (showAlbumImport) {
+        val albumList = remember(showAlbumImport) { loadAlbums(ctx) }
         AlertDialog(
             onDismissRequest = { showAlbumImport = false },
             title = { Text("从相册导入") },
@@ -1779,7 +1780,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 Column {
                     Text("选择相册，复制其中的图片到当前文件夹", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
-                    albums.filter { !it.builtin }.take(8).forEach { al ->
+                    albumList.filter { !it.builtin }.take(8).forEach { al ->
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable {
@@ -1807,7 +1808,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                             Text("${al.photos.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    if (albums.none { !it.builtin }) {
+                    if (albumList.none { !it.builtin }) {
                         Text("还没有相册", fontSize = 12.sp)
                     }
                 }
