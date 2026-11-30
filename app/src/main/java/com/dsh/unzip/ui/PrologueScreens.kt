@@ -878,13 +878,29 @@ private fun AlbumDetailScreen(
                     TextButton(onClick = { moveDialog = true }) { Text("移动") }
                     TextButton(onClick = {
                         val picked = album.photos.filter { selected.contains(it.absolutePath) }
-                        val dir = File(workspaceRoot(ctx), "相册导出 " + java.text.SimpleDateFormat("MMdd_HHmm", Locale.US).format(Date()))
+                        val stamp = java.text.SimpleDateFormat("MMdd_HHmmss", Locale.US).format(Date())
                         scope.launch {
-                            withContext(Dispatchers.IO) {
-                                dir.mkdirs()
-                                picked.forEach { it.copyTo(File(dir, it.name), overwrite = false) }
+                            try {
+                                val dir = withContext(Dispatchers.IO) {
+                                    var d = File(workspaceRoot(ctx), "相册导出 $stamp")
+                                    var i = 1
+                                    while (d.exists()) d = File(workspaceRoot(ctx), "相册导出 $stamp-$i")
+                                    d.mkdirs()
+                                    picked.forEach { f ->
+                                        var out = File(d, f.name)
+                                        var n = 1
+                                        while (out.exists()) {
+                                            out = File(d, "${f.nameWithoutExtension}_$n.${f.extension}")
+                                            n++
+                                        }
+                                        runCatching { f.copyTo(out, overwrite = false) }
+                                    }
+                                    d
+                                }
+                                Toast.makeText(ctx, "已导出到文件管理：${dir.name}", Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                Toast.makeText(ctx, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
                             }
-                            Toast.makeText(ctx, "已导出 ${picked.size} 张到文件管理", Toast.LENGTH_SHORT).show()
                         }
                     }) { Text("导出") }
                     TextButton(onClick = {
