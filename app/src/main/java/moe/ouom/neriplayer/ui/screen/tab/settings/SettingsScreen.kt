@@ -1221,13 +1221,7 @@ internal fun SettingsScreen(
 
                         SettingsPage.AlbumFiles to {
                             miuixSettingsSectionCardItem("AlbumFiles:content") {
-                                com.dsh.unzip.ui.PrologueInfoRows(
-                                    listOf(
-                                        "相册目录" to "相册保存在应用内部，不占用系统相册",
-                                        "导入方式" to "相册页右上角 + ，或文件管理里导入",
-                                        "存储占用" to "在「存储与缓存」中查看"
-                                    )
-                                )
+                                com.dsh.unzip.ui.PrologueAlbumFileSettings()
                             }
                         },
 

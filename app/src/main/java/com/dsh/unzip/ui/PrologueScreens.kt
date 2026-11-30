@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.MoreVert
@@ -328,9 +329,12 @@ private fun loadAlbums(ctx: Context): List<AlbumInfo> {
         AlbumInfo(dir, dir.name, photos)
     }.filter { it.photos.isNotEmpty() }.sortedByDescending { it.photos.first().lastModified() }
     val all = albums.flatMap { it.photos }.sortedByDescending { it.lastModified() }
+    val videos = (workspaceRoot(ctx).listFiles() ?: emptyArray())
+        .filter { it.isFile && kindOf(it) == FileKind.Video }
+        .sortedByDescending { it.lastModified() }
     val builtin = listOf(
         AlbumInfo(albumsRoot(ctx), "全部照片", all, builtin = true),
-        AlbumInfo(albumsRoot(ctx), "视频", emptyList(), builtin = true)
+        AlbumInfo(albumsRoot(ctx), "视频", videos, builtin = true)
     )
     return builtin + albums
 }
@@ -379,7 +383,8 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
                     initialBucket = pickerBucket,
                     onClose = { showPicker = false },
                     onPicked = { uris ->
-                        val target = pickerBucket ?: "导入"
+                        val raw = pickerBucket ?: "导入"
+                        val target = if (raw == "全部" || raw == "全部照片" || raw == "视频") "导入" else raw
                         showPicker = false
                         scope.launch {
                             try {
@@ -804,12 +809,22 @@ private fun AlbumDetailScreen(
                             }
                         )
                 ) {
-                    AsyncImage(
-                        model = photo,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    if (isVideo) {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Outlined.Movie,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        AsyncImage(
+                            model = photo,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     if (selecting) {
                         Box(
                             Modifier
@@ -978,7 +993,8 @@ private fun AlbumDetailScreen(
             text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
             confirmButton = {
                 TextButton(onClick = {
-                    val target = name.ifBlank { "新相册" }
+                    var target = name.ifBlank { "新相册" }
+                    if (target == "全部照片" || target == "视频" || target == "全部") target = "新相册"
                     val picked = album.photos.filter { selected.contains(it.absolutePath) }
                     scope.launch {
                         withContext(Dispatchers.IO) {

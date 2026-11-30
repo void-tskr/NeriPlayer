@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
 
 @Composable
 fun PrologueInfoRows(items: List<Pair<String, String>>) {
@@ -126,5 +127,68 @@ fun prologueGlassToast(ctx: android.content.Context, message: String) {
             view = tv
         }.show()
     } catch (_: Exception) {
+    }
+}
+
+@Composable
+fun PrologueAlbumFileSettings() {
+    val ctx = LocalContext.current
+    var albumCount by remember { mutableStateOf(0) }
+    var photoCount by remember { mutableStateOf(0) }
+    var cacheText by remember { mutableStateOf("计算中…") }
+    var refresh by remember { mutableStateOf(0) }
+
+    LaunchedEffect(refresh) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val albums = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "albums")
+            val dirs = albums.listFiles { f -> f.isDirectory } ?: emptyArray()
+            var photos = 0
+            dirs.forEach { d -> photos += d.listFiles()?.count { it.isFile } ?: 0 }
+            albumCount = dirs.size
+            photoCount = photos
+            fun sizeOf(dir: File): Long {
+                var total = 0L
+                dir.walkTopDown().forEach { if (it.isFile) total += it.length() }
+                return total
+            }
+            val cache = sizeOf(ctx.cacheDir)
+            cacheText = if (cache > 1024 * 1024) "${cache / 1024 / 1024} MB" else "${cache / 1024} KB"
+        }
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        androidx.compose.foundation.layout.Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("相册", fontSize = 16.sp)
+                Text("$albumCount 个相册 · $photoCount 张图片", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+        androidx.compose.foundation.layout.Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("我的空间", fontSize = 16.sp)
+                Text("文件保存在应用内部，不占用系统相册", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+        androidx.compose.foundation.layout.Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("缓存", fontSize = 16.sp)
+                Text(cacheText, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            androidx.compose.material3.TextButton(onClick = {
+                ctx.cacheDir.deleteRecursively()
+                ctx.cacheDir.mkdirs()
+                refresh++
+            }) { Text("清理") }
+        }
     }
 }
