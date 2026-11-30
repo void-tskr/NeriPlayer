@@ -1660,46 +1660,54 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         exit = slideOutVertically { it / 2 } + fadeOut()
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
+            PrologueActionBar(
+                actions = listOf(
+                    "压缩" to Icons.Outlined.Archive,
+                    "复制" to Icons.Outlined.ContentCopy,
+                    "剪切" to Icons.Outlined.ContentCut,
+                    "分享" to Icons.Outlined.Share,
+                    "导入相册" to Icons.Outlined.Image,
+                    "删除" to Icons.Outlined.Delete
+                ),
+                dangerIndex = 5,
+                onAction = { index ->
+                    when (index) {
+                        0 -> compressFor = entries.filter { selected.contains(it.absolutePath) }
+                        1 -> {
+                            FileClip.files = entries.filter { selected.contains(it.absolutePath) }
+                            FileClip.cut = false
+                            Toast.makeText(ctx, "已复制 ${FileClip.files.size} 项", Toast.LENGTH_SHORT).show()
+                            selected = emptySet()
+                        }
+                        2 -> {
+                            FileClip.files = entries.filter { selected.contains(it.absolutePath) }
+                            FileClip.cut = true
+                            Toast.makeText(ctx, "已剪切 ${FileClip.files.size} 项", Toast.LENGTH_SHORT).show()
+                            selected = emptySet()
+                        }
+                        3 -> {
+                            entries.filter { selected.contains(it.absolutePath) }.take(1)
+                                .forEach { shareFile(ctx, it) }
+                            selected = emptySet()
+                        }
+                        4 -> {
+                            val items = entries.filter { selected.contains(it.absolutePath) }
+                            if (items.isNotEmpty()) importToAlbum(items.first().parentFile ?: cwd, "相册 " + items.size)
+                            selected = emptySet()
+                        }
+                        5 -> {
+                            entries.filter { selected.contains(it.absolutePath) }
+                                .forEach { it.deleteRecursively() }
+                            selected = emptySet()
+                            refresh++
+                        }
+                    }
+                },
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = 96.dp, start = 20.dp, end = 20.dp)
-                    .clip(RoundedCornerShape(24.dp))
-            ) {
-                Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                    TextButton(onClick = {
-                        compressFor = entries.filter { selected.contains(it.absolutePath) }
-                    }) { Text("压缩") }
-                    TextButton(onClick = {
-                        FileClip.files = entries.filter { selected.contains(it.absolutePath) }
-                        FileClip.cut = false
-                        Toast.makeText(ctx, "已复制 ${FileClip.files.size} 项，去目标目录粘贴", Toast.LENGTH_SHORT).show()
-                        selected = emptySet()
-                    }) { Text("复制") }
-                    TextButton(onClick = {
-                        FileClip.files = entries.filter { selected.contains(it.absolutePath) }
-                        FileClip.cut = true
-                        Toast.makeText(ctx, "已剪切 ${FileClip.files.size} 项", Toast.LENGTH_SHORT).show()
-                        selected = emptySet()
-                    }) { Text("剪切") }
-                    TextButton(onClick = {
-                        val items = entries.filter { selected.contains(it.absolutePath) }
-                        items.take(1).forEach { shareFile(ctx, it) }
-                        selected = emptySet()
-                    }) { Text("分享") }
-                    TextButton(onClick = {
-                        val items = entries.filter { selected.contains(it.absolutePath) }
-                        items.forEach { it.deleteRecursively() }
-                        selected = emptySet()
-                        refresh++
-                    }) { Text("删除", color = MaterialTheme.colorScheme.error) }
-                    TextButton(onClick = {
-                        val items = entries.filter { selected.contains(it.absolutePath) }
-                        if (items.isNotEmpty()) importToAlbum(items.first().parentFile ?: cwd, "相册 " + items.size)
-                        selected = emptySet()
-                    }) { Text("导入相册") }
-                }
-            }
+                    .padding(bottom = 96.dp, start = 16.dp, end = 16.dp)
+                    .fillMaxWidth()
+            )
         }
     }
 
