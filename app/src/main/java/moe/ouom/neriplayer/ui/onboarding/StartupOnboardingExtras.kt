@@ -132,10 +132,6 @@ internal fun StartupPermissionContent(
         granted = localMediaPermissionGranted,
         onRequest = onRequestLocalMediaPermission
     )
-    updateCheck?.let { option ->
-        Spacer(Modifier.height(12.dp))
-        StartupUpdateCheckItem(option)
-    }
     Spacer(Modifier.height(16.dp))
     Text(
         text = stringResource(AppR.string.onboarding_permissions_hint),

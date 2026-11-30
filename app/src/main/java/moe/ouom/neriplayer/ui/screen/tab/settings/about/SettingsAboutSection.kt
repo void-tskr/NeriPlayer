@@ -133,7 +133,6 @@ internal fun LazyListScope.settingsAboutPageItems(
             modifier = Modifier.padding(start = 20.dp, top = 4.dp, bottom = 8.dp)
         )
     }
-    miuixSettingsSectionCardItem("About:update") { SettingsAboutUpdateEntry() }
     item(key = "About:build-title") { MiuixSettingsSectionIntro(stringResource(R.string.about_section_build)) }
     miuixSettingsSectionCardItem("About:build") {
         val actions = rememberSettingsAboutActions(devModeEnabled, onDevModeChange, onInlineMessageChange, onShowMessage)

@@ -24,8 +24,8 @@
     <string name="disclaimer_agree_countdown">我已阅读并同意</string>
     <string name="disclaimer_read_countdown">请阅读（%d 秒）</string>
     <string name="onboarding_badge">初次设置</string>
-    <string name="onboarding_title">欢迎来到音理音理</string>
-    <string name="onboarding_subtitle">先选好语言、界面风格和动效，几步就能按你的习惯开始播放</string>
+    <string name="onboarding_title">欢迎来到序</string>
+    <string name="onboarding_subtitle">先选好语言、界面风格和动效，几步就能按你的习惯开始使用</string>
     <string name="onboarding_step_counter">第 %1$d 步 / 共 %2$d 步</string>
     <string name="onboarding_language_title">选择语言</string>
     <string name="onboarding_language_desc">后续页面会按这里的语言显示</string>
@@ -129,7 +129,7 @@
     <string name="onboarding_controls_preview_lyric_10">不如怜取眼前人</string>
     <string name="onboarding_controls_preview_lyric_11">人间何处问多情</string>
     <string name="onboarding_controls_preview_lyric_12">且把新词酌酒听</string>
-    <string name="onboarding_learning_title">快速了解音理音理</string>
+    <string name="onboarding_learning_title">快速了解序</string>
     <string name="onboarding_learning_desc">这些入口能帮助你更快找到常用功能，浏览后即可开始使用</string>
     <string name="onboarding_learning_now_playing_title">正在播放</string>
     <string name="onboarding_learning_now_playing_desc">点击迷你播放器进入 Now Playing，封面页和歌词页可以左右切换</string>
@@ -145,7 +145,7 @@
     <string name="onboarding_learning_listen_together_desc">在播放页或设置中创建房间，与朋友同步歌曲、进度和播放模式</string>
     <string name="onboarding_learning_queue_title">播放队列</string>
     <string name="onboarding_learning_queue_desc">在正在播放页打开队列可以查看、拖动调整顺序，并使用播放模式和定时停止</string>
-    <string name="onboarding_learning_enter_app">进入音理音理</string>
+    <string name="onboarding_learning_enter_app">进入序</string>
     <string name="disclaimer_section1_body">NeriPlayer 是本地优先的音视频播放器，用于整合和播放你主动访问的第三方平台内容、你配置的自建或局域网音乐服务，以及设备中的本地文件。应用不会托管、上传或分发音视频文件；在线播放、搜索、登录和下载会直接连接相应平台或你选择的服务。</string>
     <string name="disclaimer_section2_bullet1">可播放内容的版权及相关权益归原作者、权利人或对应平台所有。</string>
     <string name="disclaimer_section2_bullet2">你应确认访问、下载、分享或使用内容的来源合法，并具备必要的使用权限。</string>

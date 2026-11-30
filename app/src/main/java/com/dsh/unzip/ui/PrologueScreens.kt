@@ -10,6 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -1058,6 +1060,26 @@ private fun actionIcon(label: String): ImageVector = when {
     else -> Icons.Outlined.InsertDriveFile
 }
 
+private enum class FileKind(val label: String) {
+    All("全部"), Image("图片"), Video("视频"), Audio("音频"),
+    Apk("安装包"), Archive("压缩包"), Doc("文档"), Other("其他")
+}
+
+private fun kindOf(f: File): FileKind {
+    if (f.isDirectory) return FileKind.Other
+    val n = f.name.lowercase(Locale.US)
+    fun has(vararg exts: String) = exts.any { n.endsWith(it) }
+    return when {
+        has(".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif", ".tiff", ".tif", ".dng", ".raw", ".svg") -> FileKind.Image
+        has(".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".wmv", ".3gp", ".m4v", ".ts", ".rmvb", ".rm", ".mpg", ".mpeg") -> FileKind.Video
+        has(".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".oga", ".wma", ".amr", ".ape", ".alac", ".aiff", ".aif", ".m4b", ".mid", ".midi", ".caf", ".ac3", ".dts") -> FileKind.Audio
+        has(".apk", ".apks", ".apkm", ".xapk", ".aab", ".apk.1") -> FileKind.Apk
+        has(".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".iso", ".zipx", ".001", ".002") -> FileKind.Archive
+        has(".txt", ".md", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".epub", ".lrc", ".ini", ".json", ".xml", ".csv", ".log", ".html", ".htm") -> FileKind.Doc
+        else -> FileKind.Other
+    }
+}
+
 private enum class SortMode(val label: String) {
     Default("默认↑"), Name("名称"), Date("日期"), Type("类型")
 }
@@ -1074,6 +1096,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     var entries by remember { mutableStateOf<List<File>>(emptyList()) }
     var sort by remember { mutableStateOf(SortMode.Default) }
     var favoritesOnly by remember { mutableStateOf(false) }
+    var kind by remember { mutableStateOf(FileKind.All) }
     var busy by remember { mutableStateOf<String?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var compressFor by remember { mutableStateOf<List<File>?>(null) }
@@ -1103,10 +1126,14 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 SortMode.Default -> compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) }
             }
         )
-        entries = if (favoritesOnly) list.filter { favs.contains(it.absolutePath) } else list
+        var filtered = if (favoritesOnly) list.filter { favs.contains(it.absolutePath) } else list
+        if (kind != FileKind.All) {
+            filtered = filtered.filter { kindOf(it) == kind }
+        }
+        entries = filtered
     }
 
-    LaunchedEffect(cwd, sort, favoritesOnly, refresh, favs) { reload() }
+    LaunchedEffect(cwd, sort, favoritesOnly, kind, refresh, favs) { reload() }
 
     fun runTask(label: String, block: suspend () -> Unit) {
         busy = label
@@ -1181,12 +1208,19 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             Column(Modifier.weight(1f)) {
                 Text("文件管理", fontSize = 28.sp, fontWeight = FontWeight.Medium)
                 Text(
-                    "${entries.size} 项 · ${humanSize(entries.sumOf { if (it.isDirectory) 0L else it.length() })}",
+                    (if (favoritesOnly) "收藏 · ${entries.size} 项" else "${entries.size} 项 · ${humanSize(entries.sumOf { if (it.isDirectory) 0L else it.length() })}"),
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = { favoritesOnly = !favoritesOnly }) {
+            IconButton(onClick = {
+                favoritesOnly = !favoritesOnly
+                Toast.makeText(
+                    ctx,
+                    if (favoritesOnly) "仅显示收藏" else "显示全部文件",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }) {
                 Icon(
                     if (favoritesOnly) Icons.Outlined.Star else Icons.Outlined.StarBorder,
                     contentDescription = "收藏",
@@ -1242,18 +1276,19 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     SortMode.values().forEach { mode ->
                         SortChip(mode.label, mode == sort) { sort = mode }
                     }
                 }
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
-                    border = androidx.compose.foundation.BorderStroke(
-                        0.5.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    ),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
                     modifier = Modifier.clickable { showCreate = true }
                 ) {
                     Row(
@@ -1268,6 +1303,17 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             }
         }
         Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FileKind.values().forEach { k ->
+                SortChip(k.label, kind == k) { kind = k }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
 
         LazyColumn(
             contentPadding = PaddingValues(bottom = 160.dp),
@@ -1769,7 +1815,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 
 @Composable
 private fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer
+        else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .clickable { onClick() }

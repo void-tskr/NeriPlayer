@@ -24,7 +24,7 @@
     <string name="disclaimer_agree_countdown">I have read and agree</string>
     <string name="disclaimer_read_countdown">Please read (%d s)</string>
     <string name="onboarding_badge">First-time setup</string>
-    <string name="onboarding_title">Welcome to NeriPlayer</string>
+    <string name="onboarding_title">Welcome to Prologue</string>
     <string name="onboarding_subtitle">Pick a language, a look, and a motion profile. You will be playing your way in a few steps.</string>
     <string name="onboarding_step_counter">Step %1$d of %2$d</string>
     <string name="onboarding_language_title">Choose language</string>
