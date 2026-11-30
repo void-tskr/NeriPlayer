@@ -496,7 +496,6 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
                     }) { Text("连照片删除", color = MaterialTheme.colorScheme.error) }
                 }
             }
-            dismissButton = { TextButton(onClick = { deleteAlbum = null }) { Text("取消") } }
         )
     }
 
