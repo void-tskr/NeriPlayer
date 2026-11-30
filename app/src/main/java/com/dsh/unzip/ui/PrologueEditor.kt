@@ -20,6 +20,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.Undo
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Flip
@@ -96,6 +101,12 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
     var saturation by remember { mutableStateOf(1f) }
     var filter by remember { mutableStateOf(0) }
     var saving by remember { mutableStateOf(false) }
+    var drawing by remember { mutableStateOf(false) }
+    var showTextDialog by remember { mutableStateOf(false) }
+    var textInput by remember { mutableStateOf("") }
+    val strokes = remember { androidx.compose.runtime.mutableStateListOf<List<androidx.compose.ui.geometry.Offset>>() }
+    val texts = remember { androidx.compose.runtime.mutableStateListOf<Triple<String, Float, Float>>() }
+    var liveStroke by remember { mutableStateOf<List<androidx.compose.ui.geometry.Offset>>(emptyList()) }
 
     LaunchedEffect(file) {
         bitmap = withContext(Dispatchers.IO) { loadSampled(file) }
@@ -107,6 +118,29 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
         ) {
+            if (showTextDialog) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showTextDialog = false },
+                    title = { Text("添加文字") },
+                    text = {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = textInput,
+                            onValueChange = { textInput = it },
+                            singleLine = true
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            if (textInput.isNotBlank()) texts.add(Triple(textInput, 0.12f, 0.5f))
+                            textInput = ""
+                            showTextDialog = false
+                        }) { Text("添加") }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { showTextDialog = false }) { Text("取消") }
+                    }
+                )
+            }
             fun doSave() {
 
                         val src = bitmap ?: return
@@ -159,6 +193,30 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
                                 if (fl == 3) cm.postConcat(ColorMatrix().apply { setSaturation(0f) })
                                 paint.colorFilter = ColorMatrixColorFilter(cm)
                                 canvas.drawBitmap(out, 0f, 0f, paint)
+                            val scaleX = out.width.toFloat()
+                            val scaleY = out.height.toFloat()
+                            strokes.forEach { stroke ->
+                                if (stroke.size > 1) {
+                                    val p = android.graphics.Path()
+                                    p.moveTo(stroke[0].x * scaleX, stroke[0].y * scaleY)
+                                    stroke.drop(1).forEach { pt -> p.lineTo(pt.x * scaleX, pt.y * scaleY) }
+                                    val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                        color = android.graphics.Color.rgb(255, 59, 48)
+                                        style = Paint.Style.STROKE
+                                        strokeWidth = 14f
+                                        strokeCap = Paint.Cap.ROUND
+                                    }
+                                    canvas.drawPath(p, sp)
+                                }
+                            }
+                            texts.forEach { (text, x, y) ->
+                                val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.WHITE
+                                    textSize = 72f
+                                    setShadowLayer(8f, 3f, 3f, android.graphics.Color.BLACK)
+                                }
+                                canvas.drawText(text, x * scaleX, y * scaleY, tp)
+                            }
                                 val target = File(file.parentFile, file.nameWithoutExtension + "_edited.jpg")
                                 FileOutputStream(target).use { fos ->
                                     result.compress(Bitmap.CompressFormat.JPEG, 92, fos)
@@ -194,7 +252,29 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
             ) {
                 val bmp = bitmap
                 if (bmp != null) {
-                    ComposeCanvas(Modifier.fillMaxSize()) {
+                    ComposeCanvas(
+                        Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (drawing) Modifier.pointerInput(Unit) {
+                                    androidx.compose.foundation.gestures.detectDragGestures(
+                                        onDragStart = { liveStroke = listOf(it) },
+                                        onDragEnd = {
+                                            if (liveStroke.size > 1) strokes.add(liveStroke)
+                                            liveStroke = emptyList()
+                                        },
+                                        onDragCancel = { liveStroke = emptyList() }
+                                    ) { change, _ ->
+                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                        val h = size.height.toFloat().coerceAtLeast(1f)
+                                        liveStroke = liveStroke + androidx.compose.ui.geometry.Offset(
+                                            change.position.x / w,
+                                            change.position.y / h
+                                        )
+                                    }
+                                } else Modifier
+                            )
+                    ) {
                         val image = bmp.asImageBitmap()
                         val scale = minOf(size.width / image.width, size.height / image.height)
                         val w = image.width * scale
@@ -217,6 +297,46 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
                                 nc.drawBitmap(bmp, 0f, 0f, paint)
                             }
                             nc.restore()
+                        }
+                        strokes.forEach { stroke ->
+                            if (stroke.size > 1) {
+                                val p = androidx.compose.ui.graphics.Path().apply {
+                                    moveTo(stroke[0].x * size.width, stroke[0].y * size.height)
+                                    stroke.drop(1).forEach { pt ->
+                                        lineTo(pt.x * size.width, pt.y * size.height)
+                                    }
+                                }
+                                drawPath(
+                                    p,
+                                    color = androidx.compose.ui.graphics.Color(0xFFFF3B30),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 8f)
+                                )
+                            }
+                        }
+                        if (liveStroke.size > 1) {
+                            val p = androidx.compose.ui.graphics.Path().apply {
+                                moveTo(liveStroke[0].x * size.width, liveStroke[0].y * size.height)
+                                liveStroke.drop(1).forEach { pt ->
+                                    lineTo(pt.x * size.width, pt.y * size.height)
+                                }
+                            }
+                            drawPath(
+                                p,
+                                color = androidx.compose.ui.graphics.Color(0xFFFF3B30),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 8f)
+                            )
+                        }
+                        texts.forEach { (text, x, y) ->
+                            drawContext.canvas.nativeCanvas.drawText(
+                                text,
+                                x * size.width,
+                                y * size.height,
+                                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.WHITE
+                                    textSize = 42f
+                                    setShadowLayer(6f, 2f, 2f, android.graphics.Color.BLACK)
+                                }
+                            )
                         }
                     }
                 } else {
@@ -265,6 +385,9 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
                 PrologueActionBar(
                     actions = listOf(
                         "取消" to Icons.Outlined.Close,
+                        "撤销" to Icons.Outlined.Undo,
+                        "涂鸦" to Icons.Outlined.Brush,
+                        "文字" to Icons.Outlined.TextFields,
                         "旋转" to Icons.Outlined.Rotate90DegreesCw,
                         "水平" to Icons.Outlined.Flip,
                         "垂直" to Icons.Outlined.SwapVert,
@@ -274,9 +397,15 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
                     onAction = { index ->
                         when (index) {
                             0 -> onClose()
-                            1 -> rotate = (rotate + 90) % 360
-                            2 -> flipH = !flipH
-                            3 -> flipV = !flipV
+                            1 -> {
+                                if (texts.isNotEmpty()) texts.removeAt(texts.lastIndex)
+                                else if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex)
+                            }
+                            2 -> drawing = !drawing
+                            3 -> showTextDialog = true
+                            4 -> rotate = (rotate + 90) % 360
+                            5 -> flipH = !flipH
+                            6 -> flipV = !flipV
                             else -> if (!saving) doSave()
                         }
                     },
