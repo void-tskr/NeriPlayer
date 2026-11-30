@@ -313,14 +313,14 @@ private fun shareFile(ctx: Context, file: File) {
 
 // ---------------- 相册 ----------------
 
-private data class AlbumInfo(
+data class AlbumInfo(
     val dir: File,
     val name: String,
     val photos: List<File>,
     val builtin: Boolean = false
 )
 
-private fun loadAlbums(ctx: Context): List<AlbumInfo> {
+fun loadAlbums(ctx: Context): List<AlbumInfo> {
     val dirs = albumsRoot(ctx).listFiles { f -> f.isDirectory } ?: emptyArray()
     val albums = dirs.map { dir ->
         val photos = (dir.listFiles { f -> f.isFile && isImageName(f.name) } ?: emptyArray())
@@ -372,6 +372,22 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
                 pickerBucket = name
                 showAddSheet = false
                 showPicker = true
+            },
+            onOpenAlbum = { name ->
+                showAddSheet = false
+                albums.firstOrNull { it.name == name }?.let { openAlbum = it }
+            },
+            onOpenFavorites = {
+                showAddSheet = false
+                val prefs = ctx.getSharedPreferences("prologue_fav_files", Context.MODE_PRIVATE)
+                val set = prefs.getStringSet("set", emptySet()) ?: emptySet()
+                val favs = (albumsRoot(ctx).listFiles() ?: emptyArray())
+                    .filter { it.isFile && set.contains(it.absolutePath) }
+                if (favs.isEmpty()) {
+                    Toast.makeText(ctx, "还没有收藏的照片", Toast.LENGTH_SHORT).show()
+                } else {
+                    openAlbum = AlbumInfo(albumsRoot(ctx), "收藏", favs, builtin = true)
+                }
             }
         )
     }

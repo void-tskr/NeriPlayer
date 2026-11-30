@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -80,12 +81,18 @@ private fun querySourceAlbums(ctx: Context): List<SourceAlbum> {
 fun PrologueAddPhotosSheet(
     onDismiss: () -> Unit,
     onNewAlbum: () -> Unit,
-    onPickSource: (String) -> Unit
+    onPickSource: (String) -> Unit,
+    onOpenAlbum: (String) -> Unit = {},
+    onOpenFavorites: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     var sources by remember { mutableStateOf<List<SourceAlbum>>(emptyList()) }
+    var localAlbums by remember { mutableStateOf<List<AlbumInfo>>(emptyList()) }
     LaunchedEffect(Unit) {
         sources = withContext(Dispatchers.IO) { querySourceAlbums(ctx) }
+        localAlbums = withContext(Dispatchers.IO) {
+            loadAlbums(ctx).filter { !it.builtin }
+        }
     }
 
     Dialog(
@@ -120,6 +127,56 @@ fun PrologueAddPhotosSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Tile("全部照片", Icons.Outlined.Add, Modifier.weight(1f)) { onPickSource("全部") }
                         Tile("私密相册", Icons.Outlined.Lock, Modifier.weight(1f)) {}
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "我的相册",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenFavorites() }
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(72.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Outlined.FavoriteBorder, contentDescription = null)
+                            }
+                            Text("收藏", fontSize = 11.sp)
+                        }
+                        localAlbums.take(4).forEach { al ->
+                            Column(
+                                Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onOpenAlbum(al.name) }
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(72.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                ) {
+                                    val cover = al.photos.firstOrNull()
+                                    if (cover != null) {
+                                        AsyncImage(
+                                            model = cover,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Text(al.name, fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
                     }
                     Spacer(Modifier.height(16.dp))
                     Text(
