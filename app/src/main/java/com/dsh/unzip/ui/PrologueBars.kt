@@ -40,33 +40,33 @@ fun PrologueActionBar(
         fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
         modifier = modifier.clip(RoundedCornerShape(24.dp))
     ) {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            items(actions.size) { index ->
-                val (label, icon) = actions[index]
+            actions.forEachIndexed { index, (label, icon) ->
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .widthIn(min = 72.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable { onAction(index) }
-                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                        .padding(vertical = 6.dp)
                 ) {
                     Icon(
                         icon,
                         contentDescription = label,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(20.dp),
                         tint = if (index == dangerIndex) MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.onSurface
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(3.dp))
                     Text(
                         label,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
+                        maxLines = 1,
                         textAlign = TextAlign.Center,
                         color = if (index == dangerIndex) MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.onSurface
