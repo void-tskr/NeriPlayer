@@ -789,6 +789,7 @@ private fun AlbumDetailScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             gridItems(album.photos, key = { it.absolutePath }) { photo ->
+                val isVideo = kindOf(photo) == FileKind.Video
                 val isSelected = selected.contains(photo.absolutePath)
                 Box(
                     Modifier
