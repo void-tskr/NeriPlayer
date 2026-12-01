@@ -458,7 +458,8 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     Box(Modifier.fillMaxWidth()) {
         DropdownMenu(
             expanded = renameTarget != null,
-            onDismissRequest = { renameAlbum = null }
+            onDismissRequest = { renameAlbum = null },
+            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
         ) {
             if (renameTarget != null) {
                 var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
@@ -542,7 +543,8 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     Box(Modifier.fillMaxWidth()) {
         DropdownMenu(
             expanded = importUris != null,
-            onDismissRequest = { pendingImportUris = null }
+            onDismissRequest = { pendingImportUris = null },
+            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
         ) {
             if (importUris != null) {
                 val targets = remember(albums) {
@@ -1117,7 +1119,8 @@ private fun AlbumDetailScreen(
     Box(Modifier.fillMaxWidth()) {
         DropdownMenu(
             expanded = createAlbumFromSelection,
-            onDismissRequest = { createAlbumFromSelection = false }
+            onDismissRequest = { createAlbumFromSelection = false },
+            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
         ) {
             var name by remember { mutableStateOf("新相册") }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -2055,7 +2058,8 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         Box(Modifier.fillMaxWidth()) {
         DropdownMenu(
             expanded = showCompressSettings,
-            onDismissRequest = { showCompressSettings = false }
+            onDismissRequest = { showCompressSettings = false },
+            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
         ) {
                 Column(
                     Modifier
@@ -2126,7 +2130,8 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     Box(Modifier.fillMaxWidth()) {
         DropdownMenu(
             expanded = albumSource != null,
-            onDismissRequest = { pendingAlbumSource = null }
+            onDismissRequest = { pendingAlbumSource = null },
+            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
         ) {
             if (albumSource != null) {
                 var name by remember(albumSource) { mutableStateOf(albumSource.name) }
@@ -2297,7 +2302,8 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     Box(Modifier.fillMaxWidth()) {
         DropdownMenu(
             expanded = rename != null,
-            onDismissRequest = { renameFile = null }
+            onDismissRequest = { renameFile = null },
+            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
         ) {
             if (rename != null) {
                 var name by remember(rename) { mutableStateOf(rename.name) }
