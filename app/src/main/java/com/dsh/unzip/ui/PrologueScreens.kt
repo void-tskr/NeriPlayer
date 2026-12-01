@@ -454,11 +454,16 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         return
     }
 
+    val formOffset = androidx.compose.ui.unit.DpOffset(
+        0.dp,
+        (-androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.33f).dp
+    )
     val renameTarget = renameAlbum
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DropdownMenu(
             expanded = renameTarget != null,
-            onDismissRequest = { renameAlbum = null }
+            onDismissRequest = { renameAlbum = null },
+            offset = formOffset
         ) {
             if (renameTarget != null) {
                 var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
@@ -542,7 +547,8 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DropdownMenu(
             expanded = importUris != null,
-            onDismissRequest = { pendingImportUris = null }
+            onDismissRequest = { pendingImportUris = null },
+            offset = formOffset
         ) {
             if (importUris != null) {
                 val targets = remember(albums) {
@@ -1123,7 +1129,8 @@ private fun AlbumDetailScreen(
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DropdownMenu(
             expanded = createAlbumFromSelection,
-            onDismissRequest = { createAlbumFromSelection = false }
+            onDismissRequest = { createAlbumFromSelection = false },
+            offset = formOffset
         ) {
             var name by remember { mutableStateOf("新相册") }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -2145,7 +2152,8 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DropdownMenu(
             expanded = albumSource != null,
-            onDismissRequest = { pendingAlbumSource = null }
+            onDismissRequest = { pendingAlbumSource = null },
+            offset = formOffset
         ) {
             if (albumSource != null) {
                 var name by remember(albumSource) { mutableStateOf(albumSource.name) }
