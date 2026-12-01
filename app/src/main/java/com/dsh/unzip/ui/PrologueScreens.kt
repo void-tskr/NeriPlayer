@@ -1202,7 +1202,10 @@ private fun PhotoViewerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Box(Modifier.fillMaxSize()) {
             current?.let { f ->
