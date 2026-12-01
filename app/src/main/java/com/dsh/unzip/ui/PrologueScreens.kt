@@ -1251,7 +1251,11 @@ private fun PhotoViewerDialog(
                     Spacer(Modifier.weight(1f))
                     Box {
                         Box(Modifier.size(1.dp))
-                        DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                        DropdownMenu(
+                            expanded = showMore,
+                            onDismissRequest = { showMore = false },
+                            offset = androidx.compose.ui.unit.DpOffset(x = 150.dp, y = (-8).dp)
+                        ) {
                             val f = current
                             if (f != null) {
                                 MoreItem("添加到相册") { showMore = false; addToAlbumFor = f }
@@ -1282,7 +1286,8 @@ private fun PhotoViewerDialog(
                         }
                         DropdownMenu(
                             expanded = addToAlbumFor != null,
-                            onDismissRequest = { addToAlbumFor = null }
+                            onDismissRequest = { addToAlbumFor = null },
+                            offset = androidx.compose.ui.unit.DpOffset(x = 150.dp, y = (-8).dp)
                         ) {
                             val f = addToAlbumFor
                             val list = remember(f) { loadAlbums(ctx).filter { !it.builtin } }
@@ -1383,6 +1388,9 @@ private fun PhotoViewerDialog(
     if (info != null) {
         val size = if (info.length() > 1024 * 1024) "${info.length() / 1024 / 1024} MB"
         else "${info.length() / 1024} KB"
+        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(info.absolutePath, opts)
+        val dims = if (opts.outWidth > 0) "${opts.outWidth} × ${opts.outHeight}" else "未知"
         CleanAlertDialog(
             onDismissRequest = { infoFor = null },
             modifier = Modifier,
@@ -1391,7 +1399,7 @@ private fun PhotoViewerDialog(
             title = { Text(info.name, fontSize = 15.sp) },
             text = {
                 Text(
-                    "大小：$size\n时间：${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(info.lastModified()))}\n路径：${info.parentFile?.name}"
+                    "尺寸：$dims\n大小：$size\n时间：${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(info.lastModified()))}\n路径：${info.parentFile?.name}"
                 )
             },
             confirmButton = {},
@@ -1758,16 +1766,22 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 Box {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.clickable { showCreate = true }
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showCreate = true }
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("新建", fontSize = 13.sp)
+                            Text("新建", fontSize = 12.sp)
                         }
                     }
                     DropdownMenu(expanded = showCreate, onDismissRequest = { showCreate = false }) {
