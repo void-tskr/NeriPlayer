@@ -455,11 +455,10 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     }
 
     val renameTarget = renameAlbum
-    Box(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DropdownMenu(
             expanded = renameTarget != null,
-            onDismissRequest = { renameAlbum = null },
-            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
+            onDismissRequest = { renameAlbum = null }
         ) {
             if (renameTarget != null) {
                 var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
@@ -540,11 +539,10 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     }
 
     val importUris = pendingImportUris
-    Box(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DropdownMenu(
             expanded = importUris != null,
-            onDismissRequest = { pendingImportUris = null },
-            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
+            onDismissRequest = { pendingImportUris = null }
         ) {
             if (importUris != null) {
                 val targets = remember(albums) {
@@ -1116,11 +1114,10 @@ private fun AlbumDetailScreen(
         )
     }
 
-    Box(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DropdownMenu(
             expanded = createAlbumFromSelection,
-            onDismissRequest = { createAlbumFromSelection = false },
-            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
+            onDismissRequest = { createAlbumFromSelection = false }
         ) {
             var name by remember { mutableStateOf("新相册") }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -1400,7 +1397,7 @@ private fun PhotoViewerDialog(
     }
 
     val ren = renameFor
-    Box(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DropdownMenu(
             expanded = ren != null,
             onDismissRequest = { renameFor = null }
@@ -2055,11 +2052,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var extractEnc by remember { mutableStateOf(pPrefs.getString("extract_encoding", "GBK") ?: "GBK") }
         var deleteAfter by remember { mutableStateOf(pPrefs.getBoolean("delete", false)) }
         var splitMb by remember { mutableStateOf(pPrefs.getString("split", "") ?: "") }
-        Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DropdownMenu(
             expanded = showCompressSettings,
-            onDismissRequest = { showCompressSettings = false },
-            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
+            onDismissRequest = { showCompressSettings = false }
         ) {
                 Column(
                     Modifier
@@ -2127,11 +2123,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
 
     val albumSource = pendingAlbumSource
-    Box(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DropdownMenu(
             expanded = albumSource != null,
-            onDismissRequest = { pendingAlbumSource = null },
-            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
+            onDismissRequest = { pendingAlbumSource = null }
         ) {
             if (albumSource != null) {
                 var name by remember(albumSource) { mutableStateOf(albumSource.name) }
@@ -2299,11 +2294,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
 
     val rename = renameFile
-    Box(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         DropdownMenu(
             expanded = rename != null,
-            onDismissRequest = { renameFile = null },
-            offset = androidx.compose.ui.unit.DpOffset(0.dp, 240.dp)
+            onDismissRequest = { renameFile = null }
         ) {
             if (rename != null) {
                 var name by remember(rename) { mutableStateOf(rename.name) }
