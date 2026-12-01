@@ -1260,12 +1260,13 @@ private fun PhotoViewerDialog(
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    Box {
-                        Box(Modifier.size(1.dp))
+                    Box(Modifier.fillMaxWidth()) {
+                        Box(Modifier.align(Alignment.BottomEnd).size(1.dp))
                         DropdownMenu(
                             expanded = showMore,
                             onDismissRequest = { showMore = false },
-                            offset = androidx.compose.ui.unit.DpOffset(x = 150.dp, y = (-8).dp)
+                            modifier = Modifier.align(Alignment.BottomEnd),
+                            offset = androidx.compose.ui.unit.DpOffset(x = (-8).dp, y = (-14).dp)
                         ) {
                             val f = current
                             if (f != null) {
@@ -1298,7 +1299,8 @@ private fun PhotoViewerDialog(
                         DropdownMenu(
                             expanded = addToAlbumFor != null,
                             onDismissRequest = { addToAlbumFor = null },
-                            offset = androidx.compose.ui.unit.DpOffset(x = 150.dp, y = (-8).dp)
+                            modifier = Modifier.align(Alignment.BottomEnd),
+                            offset = androidx.compose.ui.unit.DpOffset(x = (-8).dp, y = (-14).dp)
                         ) {
                             val f = addToAlbumFor
                             val list = remember(f) { loadAlbums(ctx).filter { !it.builtin } }
