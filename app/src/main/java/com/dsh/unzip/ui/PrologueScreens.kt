@@ -452,27 +452,37 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     }
 
     val renameTarget = renameAlbum
-    if (renameTarget != null) {
-        var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
-        CleanAlertDialog(
-            modifier = Modifier,
-            icon = null,
-            properties = DialogProperties(),
-            onDismissRequest = { renameAlbum = null },
-            title = { Text("重命名相册") },
-            text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
-            confirmButton = {
-                TextButton(onClick = {
-                    val target = File(albumsRoot(ctx), name.ifBlank { renameTarget.name })
-                    if (!target.exists()) {
-                        renameTarget.dir.renameTo(target)
+    Box(Modifier.fillMaxWidth()) {
+        DropdownMenu(
+            expanded = renameTarget != null,
+            onDismissRequest = { renameAlbum = null }
+        ) {
+            if (renameTarget != null) {
+                var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text("重命名相册", fontSize = 15.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { renameAlbum = null }) { Text("取消") }
+                        TextButton(onClick = {
+                            val target = File(albumsRoot(ctx), name.ifBlank { renameTarget.name })
+                            if (!target.exists()) {
+                                renameTarget.dir.renameTo(target)
+                            }
+                            renameAlbum = null
+                            scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
+                        }) { Text("确定") }
                     }
-                    renameAlbum = null
-                    scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
-                }) { Text("确定") }
-            },
-            dismissButton = { TextButton(onClick = { renameAlbum = null }) { Text("取消") } }
-        )
+                }
+            }
+        }
     }
 
     val deleteTarget = deleteAlbum
