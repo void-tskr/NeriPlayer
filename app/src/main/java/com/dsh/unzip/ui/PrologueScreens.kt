@@ -1294,10 +1294,10 @@ private fun PhotoViewerDialog(
                     Spacer(Modifier.weight(1f))
                     Box(Modifier.fillMaxWidth()) {
                         Box(Modifier.align(Alignment.BottomEnd).size(1.dp))
+                        Box(Modifier.align(Alignment.BottomEnd)) {
                         DropdownMenu(
                             expanded = showMore,
                             onDismissRequest = { showMore = false },
-                            modifier = Modifier.align(Alignment.BottomEnd),
                             offset = androidx.compose.ui.unit.DpOffset(x = (-8).dp, y = (-14).dp)
                         ) {
                             val f = current
@@ -1331,7 +1331,6 @@ private fun PhotoViewerDialog(
                         DropdownMenu(
                             expanded = addToAlbumFor != null,
                             onDismissRequest = { addToAlbumFor = null },
-                            modifier = Modifier.align(Alignment.BottomEnd),
                             offset = androidx.compose.ui.unit.DpOffset(x = (-8).dp, y = (-14).dp)
                         ) {
                             val f = addToAlbumFor
@@ -1356,6 +1355,7 @@ private fun PhotoViewerDialog(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                     moe.ouom.neriplayer.ui.component.navigation.CleanFloatingTabBar(
