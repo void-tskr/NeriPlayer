@@ -1249,6 +1249,38 @@ private fun PhotoViewerDialog(
                         }
                     }
                     Spacer(Modifier.weight(1f))
+                    Box {
+                        Box(Modifier.size(1.dp))
+                        DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                            val f = current
+                            if (f != null) {
+                                MoreItem("添加到相册") { showMore = false; addToAlbumFor = f }
+                                MoreItem("设为背景图") {
+                                    showMore = false
+                                    runCatching {
+                                        val wm = ctx.getSystemService(Context.WALLPAPER_SERVICE) as android.app.WallpaperManager
+                                        val bmp = android.graphics.BitmapFactory.decodeFile(f.absolutePath)
+                                        wm.setBitmap(bmp)
+                                        Toast.makeText(ctx, "已设为背景图", Toast.LENGTH_SHORT).show()
+                                    }.onFailure {
+                                        Toast.makeText(ctx, "设置失败：没有壁纸权限", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                MoreItem("详情") { showMore = false; infoFor = f }
+                                MoreItem("复制到剪贴板") {
+                                    showMore = false
+                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("path", f.absolutePath))
+                                    Toast.makeText(ctx, "路径已复制", Toast.LENGTH_SHORT).show()
+                                }
+                                MoreItem("重命名") {
+                                    showMore = false
+                                    renameFor = f
+                                    renameText = f.nameWithoutExtension
+                                }
+                            }
+                        }
+                    }
                     moe.ouom.neriplayer.ui.component.navigation.CleanFloatingTabBar(
                         items = listOf(
                             moe.ouom.neriplayer.navigation.Destinations.PrologueViewer0 to Icons.Outlined.Share,
@@ -1285,47 +1317,6 @@ private fun PhotoViewerDialog(
                 }
             }
         }
-    }
-
-    val moreFile = if (showMore) current else null
-    if (moreFile != null) {
-        CleanAlertDialog(
-            onDismissRequest = { showMore = false },
-            modifier = Modifier,
-            icon = null,
-            properties = DialogProperties(),
-            title = { Text("更多") },
-            text = {
-                Column {
-                    MoreItem("添加到相册") { showMore = false; addToAlbumFor = moreFile }
-                    MoreItem("设为背景图") {
-                        showMore = false
-                        runCatching {
-                            val wm = ctx.getSystemService(Context.WALLPAPER_SERVICE) as android.app.WallpaperManager
-                            val bmp = android.graphics.BitmapFactory.decodeFile(moreFile.absolutePath)
-                            wm.setBitmap(bmp)
-                            Toast.makeText(ctx, "已设为背景图", Toast.LENGTH_SHORT).show()
-                        }.onFailure {
-                            Toast.makeText(ctx, "设置失败：没有壁纸权限", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    MoreItem("详情") { showMore = false; infoFor = moreFile }
-                    MoreItem("复制到剪贴板") {
-                        showMore = false
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("path", moreFile.absolutePath))
-                        Toast.makeText(ctx, "路径已复制", Toast.LENGTH_SHORT).show()
-                    }
-                    MoreItem("重命名") {
-                        showMore = false
-                        renameFor = moreFile
-                        renameText = moreFile.nameWithoutExtension
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { showMore = false }) { Text("关闭") } }
-        )
     }
 
     val addFile = addToAlbumFor
@@ -1851,8 +1842,37 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = { showAlbumImport = true }) {
-                Text("从相册导入", fontSize = 12.sp)
+            Box {
+                TextButton(onClick = { showAlbumImport = true }) {
+                    Text("从相册导入", fontSize = 12.sp)
+                }
+                DropdownMenu(expanded = showAlbumImport, onDismissRequest = { showAlbumImport = false }) {
+                    val list = remember(showAlbumImport) { loadAlbums(ctx).filter { !it.builtin } }
+                    if (list.isEmpty()) {
+                        MenuRow("还没有相册") { showAlbumImport = false }
+                    } else {
+                        list.forEach { al ->
+                            MenuRow(al.name + "（${al.photos.size}）") {
+                                showAlbumImport = false
+                                scope.launch {
+                                    val n = withContext(Dispatchers.IO) {
+                                        al.photos.forEach { f ->
+                                            var out = File(cwd, f.name)
+                                            var i = 1
+                                            while (out.exists()) {
+                                                out = File(cwd, "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                                            }
+                                            runCatching { f.copyTo(out, overwrite = false) }
+                                        }
+                                        al.photos.size
+                                    }
+                                    refresh++
+                                    Toast.makeText(ctx, "已从「${al.name}」导入 $n 张", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                }
             }
             TextButton(onClick = { showCompressSettings = true }) {
                 Text("压缩 / 解压设置", fontSize = 12.sp)
@@ -1973,56 +1993,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
     DisposableEffect(Unit) {
         onDispose { PrologueChrome.exit() }
-    }
-
-    if (showAlbumImport) {
-        val albumList = remember(showAlbumImport) { loadAlbums(ctx) }
-        CleanAlertDialog(
-            modifier = Modifier,
-            icon = null,
-            properties = DialogProperties(),
-            onDismissRequest = { showAlbumImport = false },
-            title = { Text("从相册导入") },
-            text = {
-                Column {
-                    Text("选择相册，复制其中的图片到当前文件夹", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    albumList.filter { !it.builtin }.take(8).forEach { al ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable {
-                                    scope.launch {
-                                        val n = withContext(Dispatchers.IO) {
-                                            al.photos.forEach { f ->
-                                                var out = File(cwd, f.name)
-                                                var i = 1
-                                                while (out.exists()) {
-                                                    out = File(cwd, "${f.nameWithoutExtension}_${i++}.${f.extension}")
-                                                }
-                                                runCatching { f.copyTo(out, overwrite = false) }
-                                            }
-                                            al.photos.size
-                                        }
-                                        showAlbumImport = false
-                                        refresh++
-                                        Toast.makeText(ctx, "已从「${al.name}」导入 $n 张", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                                .padding(vertical = 8.dp)
-                        ) {
-                            Text(al.name, fontSize = 14.sp)
-                            Spacer(Modifier.weight(1f))
-                            Text("${al.photos.size}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    if (albumList.none { !it.builtin }) {
-                        Text("还没有相册", fontSize = 12.sp)
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { showAlbumImport = false }) { Text("关闭") } }
-        )
     }
 
     if (showCompressSettings) {
