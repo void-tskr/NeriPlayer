@@ -1280,6 +1280,33 @@ private fun PhotoViewerDialog(
                                 }
                             }
                         }
+                        DropdownMenu(
+                            expanded = addToAlbumFor != null,
+                            onDismissRequest = { addToAlbumFor = null }
+                        ) {
+                            val f = addToAlbumFor
+                            val list = remember(f) { loadAlbums(ctx).filter { !it.builtin } }
+                            if (f != null) {
+                                if (list.isEmpty()) {
+                                    MenuRow("请先在相册页新建相册") { addToAlbumFor = null }
+                                } else {
+                                    list.forEach { al ->
+                                        MenuRow(al.name) {
+                                            runCatching {
+                                                var out = File(al.dir, f.name)
+                                                var i = 1
+                                                while (out.exists()) {
+                                                    out = File(al.dir, "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                                                }
+                                                f.copyTo(out, overwrite = false)
+                                            }
+                                            Toast.makeText(ctx, "已添加到「${al.name}」", Toast.LENGTH_SHORT).show()
+                                            addToAlbumFor = null
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     moe.ouom.neriplayer.ui.component.navigation.CleanFloatingTabBar(
                         items = listOf(
@@ -1317,43 +1344,6 @@ private fun PhotoViewerDialog(
                 }
             }
         }
-    }
-
-    val addFile = addToAlbumFor
-    if (addFile != null) {
-        val albumList = remember(addFile) { loadAlbums(ctx).filter { !it.builtin } }
-        CleanAlertDialog(
-            modifier = Modifier,
-            icon = null,
-            properties = DialogProperties(),
-            onDismissRequest = { addToAlbumFor = null },
-            title = { Text("添加到相册") },
-            text = {
-                Column {
-                    albumList.take(8).forEach { al ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable {
-                                    runCatching {
-                                        var out = File(al.dir, addFile.name)
-                                        var i = 1
-                                        while (out.exists()) {
-                                            out = File(al.dir, "${addFile.nameWithoutExtension}_${i++}.${addFile.extension}")
-                                        }
-                                        addFile.copyTo(out, overwrite = false)
-                                    }
-                                    Toast.makeText(ctx, "已添加到「${al.name}」", Toast.LENGTH_SHORT).show()
-                                    addToAlbumFor = null
-                                }
-                                .padding(vertical = 8.dp)
-                        ) { Text(al.name, fontSize = 14.sp) }
-                    }
-                    if (albumList.isEmpty()) Text("请先在相册页新建相册", fontSize = 12.sp)
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { addToAlbumFor = null }) { Text("关闭") } }
-        )
     }
 
     val ren = renameFor
