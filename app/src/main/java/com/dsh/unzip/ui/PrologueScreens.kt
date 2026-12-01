@@ -67,10 +67,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.material3.AlertDialog
+import moe.ouom.neriplayer.ui.component.overlay.CleanAlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import moe.ouom.neriplayer.ui.component.overlay.DropdownMenu
+import moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -452,7 +452,10 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     val renameTarget = renameAlbum
     if (renameTarget != null) {
         var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { renameAlbum = null },
             title = { Text("重命名相册") },
             text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
@@ -472,7 +475,10 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
 
     val deleteTarget = deleteAlbum
     if (deleteTarget != null) {
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { deleteAlbum = null },
             title = { Text("删除相册") },
             text = {
@@ -522,7 +528,10 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         val targets = remember(albums) { listOf("全部照片") + albums.filter { !it.builtin }.map { it.name } }
         var chosen by remember(importUris) { mutableStateOf("全部照片") }
         var newName by remember(importUris) { mutableStateOf("") }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { pendingImportUris = null },
             title = { Text("导入到") },
             text = {
@@ -587,7 +596,10 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         var albumName by remember(uris) {
             mutableStateOf("相册 " + SimpleDateFormat("MM-dd", Locale.US).format(Date()))
         }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { pendingUris = null },
             title = { Text("导入到相册") },
             text = {
@@ -1040,7 +1052,10 @@ private fun AlbumDetailScreen(
                 .filter { it != album.name }
         }
         var target by remember { mutableStateOf(targets.firstOrNull() ?: "") }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { moveDialog = false },
             title = { Text("移动到相册") },
             text = {
@@ -1093,7 +1108,10 @@ private fun AlbumDetailScreen(
 
     if (createAlbumFromSelection) {
         var name by remember { mutableStateOf("新相册") }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { createAlbumFromSelection = false },
             title = { Text("新建相册") },
             text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
@@ -1303,7 +1321,10 @@ private fun PhotoViewerDialog(
     val addFile = addToAlbumFor
     if (addFile != null) {
         val albumList = remember(addFile) { loadAlbums(ctx).filter { !it.builtin } }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { addToAlbumFor = null },
             title = { Text("添加到相册") },
             text = {
@@ -1335,7 +1356,10 @@ private fun PhotoViewerDialog(
 
     val ren = renameFor
     if (ren != null) {
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { renameFor = null },
             title = { Text("重命名") },
             text = {
@@ -1870,7 +1894,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 
     if (showAlbumImport) {
         val albumList = remember(showAlbumImport) { loadAlbums(ctx) }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { showAlbumImport = false },
             title = { Text("从相册导入") },
             text = {
@@ -2053,7 +2080,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     val albumSource = pendingAlbumSource
     if (albumSource != null) {
         var name by remember(albumSource) { mutableStateOf(albumSource.name) }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { pendingAlbumSource = null },
             title = { Text("导入到相册") },
             text = {
@@ -2077,7 +2107,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     if (extract != null) {
         var password by remember(extract) { mutableStateOf("") }
         var enc by remember(extract) { mutableStateOf("GBK") }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { extractTarget = null },
             title = { Text("解压") },
             text = {
@@ -2122,7 +2155,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var splitMb by remember { mutableStateOf("") }
         var deleteAfter by remember { mutableStateOf(cPrefs.getBoolean("delete", false)) }
         var encoding by remember { mutableStateOf(cPrefs.getString("encoding", "UTF-8") ?: "UTF-8") }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { compressFor = null },
             title = { Text("压缩设置") },
             text = {
@@ -2211,7 +2247,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     val rename = renameFile
     if (rename != null) {
         var name by remember(rename) { mutableStateOf(rename.name) }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { renameFile = null },
             title = { Text("重命名") },
             text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
@@ -2253,7 +2292,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         }
     }
     if (props != null) {
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { propsFile = null },
             title = { Text("属性") },
             text = {
@@ -2288,7 +2330,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 listOf("读取失败：${e.message}")
             }
         }
-        AlertDialog(
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { archivePreview = null; archiveEntries = null },
             title = { Text(arc.name) },
             text = {

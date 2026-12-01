@@ -120,7 +120,10 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
                 .background(MaterialTheme.colorScheme.background)
         ) {
             if (showTextDialog) {
-                androidx.compose.material3.AlertDialog(
+                moe.ouom.neriplayer.ui.component.overlay.CleanAlertDialog(
+                    modifier = Modifier,
+                    icon = null,
+                    properties = DialogProperties(),
                     onDismissRequest = { showTextDialog = false },
                     title = { Text("添加文字") },
                     text = {
