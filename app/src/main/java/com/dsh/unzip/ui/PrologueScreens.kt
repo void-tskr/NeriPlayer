@@ -10,6 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
@@ -2016,15 +2018,19 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var extractEnc by remember { mutableStateOf(pPrefs.getString("extract_encoding", "GBK") ?: "GBK") }
         var deleteAfter by remember { mutableStateOf(pPrefs.getBoolean("delete", false)) }
         var splitMb by remember { mutableStateOf(pPrefs.getString("split", "") ?: "") }
-        CleanAlertDialog(
-            onDismissRequest = { showCompressSettings = false },
-            modifier = Modifier,
-            icon = null,
-            properties = DialogProperties(),
-            title = { Text("压缩设置", fontSize = 16.sp, fontWeight = FontWeight.Medium) },
-            text = {
-                Column {
-                    Spacer(Modifier.height(4.dp))
+        Box(Modifier.fillMaxWidth()) {
+        DropdownMenu(
+            expanded = showCompressSettings,
+            onDismissRequest = { showCompressSettings = false }
+        ) {
+                Column(
+                    Modifier
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text("压缩设置", fontSize = 15.sp)
+                    Spacer(Modifier.height(8.dp))
                     Text("默认格式", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Fmt.values().forEach { f -> androidx.compose.material3.FilterChip(selected = fmt == f, onClick = { fmt = f }, label = { Text(f.label, fontSize = 12.sp) }) }
@@ -2062,25 +2068,24 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                         )
                         Text("压缩后删除源文件", fontSize = 13.sp)
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { showCompressSettings = false }) { Text("取消") }
+                        TextButton(onClick = {
+                            pPrefs.edit()
+                                .putInt("fmt", fmt.ordinal)
+                                .putInt("level", level)
+                                .putString("encoding", encoding)
+                                .putString("extract_encoding", extractEnc)
+                                .putString("split", splitMb)
+                                .putBoolean("delete", deleteAfter)
+                                .apply()
+                            showCompressSettings = false
+                        }) { Text("保存") }
+                    }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    pPrefs.edit()
-                        .putInt("fmt", fmt.ordinal)
-                        .putInt("level", level)
-                        .putString("encoding", encoding)
-                        .putString("extract_encoding", extractEnc)
-                        .putString("split", splitMb)
-                        .putBoolean("delete", deleteAfter)
-                        .apply()
-                    showCompressSettings = false
-                }) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCompressSettings = false }) { Text("取消") }
-            }
-        )
+        }
+        }
     }
 
     val albumSource = pendingAlbumSource
