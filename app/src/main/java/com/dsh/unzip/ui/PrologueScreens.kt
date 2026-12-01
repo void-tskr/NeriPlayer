@@ -44,7 +44,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRightCircle
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Visibility
@@ -1321,8 +1322,8 @@ private fun PhotoViewerDialog(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showMore = false }) { Text("关闭") } },
-            dismissButton = null
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showMore = false }) { Text("关闭") } }
         )
     }
 
@@ -1358,8 +1359,8 @@ private fun PhotoViewerDialog(
                     if (albumList.isEmpty()) Text("请先在相册页新建相册", fontSize = 12.sp)
                 }
             },
-            dismissButton = null,
-            confirmButton = { TextButton(onClick = { addToAlbumFor = null }) { Text("关闭") } }
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { addToAlbumFor = null }) { Text("关闭") } }
         )
     }
 
@@ -1411,8 +1412,8 @@ private fun PhotoViewerDialog(
                     "大小：$size\n时间：${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(info.lastModified()))}\n路径：${info.parentFile?.name}"
                 )
             },
-            confirmButton = { TextButton(onClick = { infoFor = null }) { Text("关闭") } },
-            dismissButton = null
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { infoFor = null }) { Text("关闭") } }
         )
     }
 
@@ -1443,14 +1444,17 @@ private fun ViewerAction(label: String, icon: androidx.compose.ui.graphics.vecto
 
 @Composable
 private fun MoreItem(label: String, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-            .padding(horizontal = 20.dp, vertical = 13.dp)
-    ) {
-        Text(label, fontSize = 15.sp)
-    }
+    DropdownMenuItem(
+        text = { Text(label, fontSize = 15.sp) },
+        onClick = onClick,
+        trailingIcon = {
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    )
 }
 
 private fun showPhotoInfo(ctx: Context, f: File) {
@@ -1966,8 +1970,8 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     }
                 }
             },
-            dismissButton = null,
-            confirmButton = { TextButton(onClick = { showAlbumImport = false }) { Text("关闭") } }
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showAlbumImport = false }) { Text("关闭") } }
         )
     }
 
@@ -2102,8 +2106,8 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showCreate = false }) { Text("取消") } },
-            dismissButton = null
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("取消") } }
         )
     }
 
@@ -2347,8 +2351,8 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     }
                 }
             },
-            dismissButton = null,
-            confirmButton = { TextButton(onClick = { propsFile = null }) { Text("关闭") } }
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { propsFile = null }) { Text("关闭") } }
         )
     }
 
@@ -2476,14 +2480,17 @@ private fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun MenuRow(label: String, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-            .padding(horizontal = 20.dp, vertical = 13.dp)
-    ) {
-        Text(label, fontSize = 15.sp)
-    }
+    DropdownMenuItem(
+        text = { Text(label, fontSize = 15.sp) },
+        onClick = onClick,
+        trailingIcon = {
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    )
 }
 
 @Composable
