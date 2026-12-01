@@ -125,14 +125,12 @@ fun PrologueAddPhotosSheet(
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable { onOpenFavorites() }
                         ) {
-                            Box(
-                                Modifier
-                                    .size(72.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center
+                            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
+                                modifier = Modifier.size(72.dp).clip(RoundedCornerShape(12.dp))
                             ) {
-                                Icon(Icons.Outlined.FavoriteBorder, contentDescription = null)
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Outlined.FavoriteBorder, contentDescription = null)
+                                }
                             }
                             Text("收藏", fontSize = 11.sp)
                         }
@@ -142,11 +140,8 @@ fun PrologueAddPhotosSheet(
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable { onOpenAlbum(al.name) }
                             ) {
-                                Box(
-                                    Modifier
-                                        .size(72.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
+                                    modifier = Modifier.size(72.dp).clip(RoundedCornerShape(12.dp))
                                 ) {
                                     val cover = al.photos.firstOrNull()
                                     if (cover != null) {
@@ -234,14 +229,12 @@ private fun Tile(label: String, icon: androidx.compose.ui.graphics.vector.ImageV
             .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            Modifier
-                .size(64.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-            contentAlignment = Alignment.Center
+        moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
+            modifier = Modifier.size(64.dp).clip(RoundedCornerShape(16.dp))
         ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(label, fontSize = 12.sp)

@@ -1182,6 +1182,7 @@ private fun PhotoViewerDialog(
     var addToAlbumFor by remember { mutableStateOf<File?>(null) }
     var renameFor by remember { mutableStateOf<File?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var infoFor by remember { mutableStateOf<File?>(null) }
     val ctx = LocalContext.current
     val current = photos.getOrNull(pagerState.currentPage)
 
@@ -1306,7 +1307,7 @@ private fun PhotoViewerDialog(
                             Toast.makeText(ctx, "设置失败：没有壁纸权限", Toast.LENGTH_SHORT).show()
                         }
                     }
-                    MoreItem("详情") { showMore = false; showPhotoInfo(ctx, moreFile) }
+                    MoreItem("详情") { showMore = false; infoFor = moreFile }
                     MoreItem("复制到剪贴板") {
                         showMore = false
                         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -1392,6 +1393,26 @@ private fun PhotoViewerDialog(
                 }) { Text("确定") }
             },
             dismissButton = { TextButton(onClick = { renameFor = null }) { Text("取消") } }
+        )
+    }
+
+    val info = infoFor
+    if (info != null) {
+        val size = if (info.length() > 1024 * 1024) "${info.length() / 1024 / 1024} MB"
+        else "${info.length() / 1024} KB"
+        CleanAlertDialog(
+            onDismissRequest = { infoFor = null },
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
+            title = { Text(info.name, fontSize = 15.sp) },
+            text = {
+                Text(
+                    "大小：$size\n时间：${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(info.lastModified()))}\n路径：${info.parentFile?.name}"
+                )
+            },
+            confirmButton = { TextButton(onClick = { infoFor = null }) { Text("关闭") } },
+            dismissButton = null
         )
     }
 
@@ -1969,26 +1990,26 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     Spacer(Modifier.height(4.dp))
                     Text("默认格式", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Fmt.values().forEach { f -> SortChip(f.label, fmt == f) { fmt = f } }
+                        Fmt.values().forEach { f -> androidx.compose.material3.FilterChip(selected = fmt == f, onClick = { fmt = f }, label = { Text(f.label, fontSize = 12.sp) }) }
                     }
                     Spacer(Modifier.height(10.dp))
                     Text("压缩级别", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SortChip("存储", level == 0) { level = 0 }
-                        SortChip("标准", level == 5) { level = 5 }
-                        SortChip("最大", level == 9) { level = 9 }
+                        androidx.compose.material3.FilterChip(selected = level == 0, onClick = { level = 0 }, label = { Text("存储", fontSize = 12.sp) })
+                        androidx.compose.material3.FilterChip(selected = level == 5, onClick = { level = 5 }, label = { Text("标准", fontSize = 12.sp) })
+                        androidx.compose.material3.FilterChip(selected = level == 9, onClick = { level = 9 }, label = { Text("最大", fontSize = 12.sp) })
                     }
                     Spacer(Modifier.height(10.dp))
                     Text("压缩编码", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SortChip("UTF-8", encoding == "UTF-8") { encoding = "UTF-8" }
-                        SortChip("GBK", encoding == "GBK") { encoding = "GBK" }
+                        androidx.compose.material3.FilterChip(selected = encoding == "UTF-8", onClick = { encoding = "UTF-8" }, label = { Text("UTF-8", fontSize = 12.sp) })
+                        androidx.compose.material3.FilterChip(selected = encoding == "GBK", onClick = { encoding = "GBK" }, label = { Text("GBK", fontSize = 12.sp) })
                     }
                     Spacer(Modifier.height(10.dp))
                     Text("解压编码", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SortChip("GBK", extractEnc == "GBK") { extractEnc = "GBK" }
-                        SortChip("UTF-8", extractEnc == "UTF-8") { extractEnc = "UTF-8" }
+                        androidx.compose.material3.FilterChip(selected = extractEnc == "GBK", onClick = { extractEnc = "GBK" }, label = { Text("GBK", fontSize = 12.sp) })
+                        androidx.compose.material3.FilterChip(selected = extractEnc == "UTF-8", onClick = { extractEnc = "UTF-8" }, label = { Text("UTF-8", fontSize = 12.sp) })
                     }
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
