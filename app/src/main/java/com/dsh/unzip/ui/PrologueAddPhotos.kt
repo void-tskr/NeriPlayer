@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -104,8 +105,8 @@ fun PrologueAddPhotosSheet(
         icon = null,
         properties = DialogProperties(usePlatformDefaultWidth = false),
         title = { Text("添加照片", fontSize = 17.sp, fontWeight = FontWeight.Medium) },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-        dismissButton = null,
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
         text = {
             Column(Modifier.padding(horizontal = 4.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -118,44 +119,30 @@ fun PrologueAddPhotosSheet(
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Column(
-                            Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onOpenFavorites() }
-                        ) {
-                            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
-                                modifier = Modifier.size(72.dp).clip(RoundedCornerShape(12.dp))
-                            ) {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Outlined.FavoriteBorder, contentDescription = null)
-                                }
-                            }
-                            Text("收藏", fontSize = 11.sp)
+                    Spacer(Modifier.height(4.dp))
+                    moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem(
+                        text = { Text("收藏", fontSize = 14.sp) },
+                        onClick = onOpenFavorites,
+                        trailingIcon = {
+                            Icon(
+                                Icons.Outlined.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        localAlbums.take(4).forEach { al ->
-                            Column(
-                                Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onOpenAlbum(al.name) }
-                            ) {
-                                moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
-                                    modifier = Modifier.size(72.dp).clip(RoundedCornerShape(12.dp))
-                                ) {
-                                    val cover = al.photos.firstOrNull()
-                                    if (cover != null) {
-                                        AsyncImage(
-                                            model = cover,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                }
-                                Text(al.name, fontSize = 11.sp, maxLines = 1)
+                    )
+                    localAlbums.take(6).forEach { al ->
+                        moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem(
+                            text = { Text(al.name, fontSize = 14.sp) },
+                            onClick = { onOpenAlbum(al.name) },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Outlined.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        }
+                        )
                     }
                     Spacer(Modifier.height(16.dp))
                     Text(
