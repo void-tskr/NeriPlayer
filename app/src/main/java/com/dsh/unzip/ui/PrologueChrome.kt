@@ -39,3 +39,53 @@ internal fun PrologueGlassPanel(
     ) { content() }
 }
 
+
+@androidx.compose.runtime.Composable
+internal fun PrologueGlassDialog(
+    onDismiss: () -> Unit,
+    content: @androidx.compose.runtime.Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        var visible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(Unit) { visible = true }
+        androidx.compose.foundation.layout.Box(
+            modifier = androidx.compose.ui.Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = androidx.compose.runtime.remember {
+                        androidx.compose.foundation.interaction.MutableInteractionSource()
+                    },
+                    indication = null
+                ) { onDismiss() },
+            contentAlignment = androidx.compose.ui.Alignment.Center
+        ) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = visible,
+                enter = androidx.compose.animation.scaleIn(
+                    initialScale = 0.92f,
+                    animationSpec = androidx.compose.animation.core.spring(
+                        dampingRatio = 0.78f,
+                        stiffness = 520f
+                    )
+                ) + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.scaleOut(targetScale = 0.92f) +
+                    androidx.compose.animation.fadeOut()
+            ) {
+                PrologueGlassPanel(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                    modifier = androidx.compose.ui.Modifier
+                        .padding(horizontal = 24.dp)
+                        .fillMaxWidth()
+                ) {
+                    androidx.compose.foundation.layout.Column(
+                        modifier = androidx.compose.ui.Modifier.padding(20.dp),
+                        content = content
+                    )
+                }
+            }
+        }
+    }
+}
