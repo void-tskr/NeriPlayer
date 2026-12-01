@@ -536,71 +536,64 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     }
 
     val importUris = pendingImportUris
-    if (importUris != null) {
-        val targets = remember(albums) { listOf("全部照片") + albums.filter { !it.builtin }.map { it.name } }
-        var chosen by remember(importUris) { mutableStateOf("全部照片") }
-        var newName by remember(importUris) { mutableStateOf("") }
-        CleanAlertDialog(
-            modifier = Modifier,
-            icon = null,
-            properties = DialogProperties(),
-            onDismissRequest = { pendingImportUris = null },
-            title = { Text("导入到") },
-            text = {
-                Column {
-                    Text("${importUris.size} 张照片", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    targets.take(5).forEach { name ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable { chosen = name }
-                                .padding(vertical = 6.dp)
-                        ) {
-                            Text((if (chosen == name) "● " else "○ ") + name, fontSize = 14.sp)
-                        }
-                    }
+    Box(Modifier.fillMaxWidth()) {
+        DropdownMenu(
+            expanded = importUris != null,
+            onDismissRequest = { pendingImportUris = null }
+        ) {
+            if (importUris != null) {
+                val targets = remember(albums) {
+                    listOf("全部照片") + albums.filter { !it.builtin }.map { it.name }
+                }
+                var chosen by remember(importUris) { mutableStateOf("全部照片") }
+                var newName by remember(importUris) { mutableStateOf("") }
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text("导入到（${importUris.size} 张）", fontSize = 15.sp)
                     Spacer(Modifier.height(6.dp))
+                    targets.take(5).forEach { name ->
+                        MenuRow((if (chosen == name) "✓ " else "") + name) { chosen = name }
+                    }
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
                         label = { Text("新建相册名（可空）") },
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val target = newName.ifBlank { chosen }
-                    val uris2 = importUris
-                    pendingImportUris = null
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                val dir = if (target == "全部照片") albumsRoot(ctx)
-                                else File(albumsRoot(ctx), target).apply { mkdirs() }
-                                uris2.forEach { uri ->
-                                    val n = displayNameOf(ctx, uri)
-                                    ctx.contentResolver.openInputStream(uri)?.use { input ->
-                                        var out = File(dir, n)
-                                        var i = 1
-                                        while (out.exists()) {
-                                            out = File(dir, "${n.substringBeforeLast('.')}_${i++}.${n.substringAfterLast('.', "jpg")}")
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { pendingImportUris = null }) { Text("取消") }
+                        TextButton(onClick = {
+                            val target = newName.ifBlank { chosen }
+                            val uris2 = importUris
+                            pendingImportUris = null
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        val dir = if (target == "全部照片") albumsRoot(ctx)
+                                        else File(albumsRoot(ctx), target).apply { mkdirs() }
+                                        uris2.forEach { uri ->
+                                            val n = displayNameOf(ctx, uri)
+                                            ctx.contentResolver.openInputStream(uri)?.use { input ->
+                                                var out = File(dir, n)
+                                                var i = 1
+                                                while (out.exists()) {
+                                                    out = File(dir, "${n.substringBeforeLast('.')}_${i++}.${n.substringAfterLast('.', "jpg")}")
+                                                }
+                                                out.outputStream().use { o -> input.copyTo(o) }
+                                            }
                                         }
-                                        out.outputStream().use { o -> input.copyTo(o) }
                                     }
+                                    albums = withContext(Dispatchers.IO) { loadAlbums(ctx) }
+                                    Toast.makeText(ctx, "已导入到「$target」", Toast.LENGTH_SHORT).show()
+                                } catch (e: Exception) {
+                                    Toast.makeText(ctx, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
                                 }
                             }
-                            albums = withContext(Dispatchers.IO) { loadAlbums(ctx) }
-                            Toast.makeText(ctx, "已导入到「$target」", Toast.LENGTH_SHORT).show()
-                        } catch (e: Exception) {
-                            Toast.makeText(ctx, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
-                        }
+                        }) { Text("导入") }
                     }
-                }) { Text("导入") }
-            },
-            dismissButton = { TextButton(onClick = { pendingImportUris = null }) { Text("取消") } }
-        )
+                }
+            }
+        }
     }
 
     val uris = pendingUris
