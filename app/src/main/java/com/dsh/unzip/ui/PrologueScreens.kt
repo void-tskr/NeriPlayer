@@ -453,10 +453,6 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     if (renameTarget != null) {
         var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { renameAlbum = null },
             title = { Text("重命名相册") },
             text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
@@ -477,10 +473,6 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     val deleteTarget = deleteAlbum
     if (deleteTarget != null) {
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { deleteAlbum = null },
             title = { Text("删除相册") },
             text = {
@@ -531,10 +523,6 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         var chosen by remember(importUris) { mutableStateOf("全部照片") }
         var newName by remember(importUris) { mutableStateOf("") }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { pendingImportUris = null },
             title = { Text("导入到") },
             text = {
@@ -600,10 +588,6 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             mutableStateOf("相册 " + SimpleDateFormat("MM-dd", Locale.US).format(Date()))
         }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { pendingUris = null },
             title = { Text("导入到相册") },
             text = {
@@ -1066,10 +1050,6 @@ private fun AlbumDetailScreen(
         }
         var target by remember { mutableStateOf(targets.firstOrNull() ?: "") }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { moveDialog = false },
             title = { Text("移动到相册") },
             text = {
@@ -1123,10 +1103,6 @@ private fun AlbumDetailScreen(
     if (createAlbumFromSelection) {
         var name by remember { mutableStateOf("新相册") }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { createAlbumFromSelection = false },
             title = { Text("新建相册") },
             text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
@@ -1261,38 +1237,39 @@ private fun PhotoViewerDialog(
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    PrologueActionBar(
-                        actions = listOf(
-                            "发送" to Icons.Outlined.Share,
-                            "编辑" to Icons.Outlined.Edit,
-                            "收藏" to Icons.Outlined.Star,
-                            "删除" to Icons.Outlined.Delete,
-                            "更多" to Icons.Outlined.MoreVert
+                    moe.ouom.neriplayer.ui.component.navigation.CleanFloatingTabBar(
+                        items = listOf(
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueViewer0 to Icons.Outlined.Share,
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueViewer1 to Icons.Outlined.Edit,
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueViewer2 to Icons.Outlined.Star,
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueViewer3 to Icons.Outlined.Delete,
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueViewer4 to Icons.Outlined.MoreVert
                         ),
-                        dangerIndex = 3,
-                        onAction = { index ->
-                            when (index) {
-                                0 -> current?.let { shareFile(ctx, it) }
-                                1 -> editing = current
-                                2 -> current?.let { f ->
-                                    val prefs = ctx.getSharedPreferences("prologue_fav_files", Context.MODE_PRIVATE)
-                                    val set = (prefs.getStringSet("set", emptySet()) ?: emptySet()).toMutableSet()
-                                    if (!set.remove(f.absolutePath)) set.add(f.absolutePath)
-                                    prefs.edit().putStringSet("set", set).apply()
-                                }
-                                3 -> current?.let { f ->
-                                    f.delete()
-                                    Toast.makeText(ctx, "已删除", Toast.LENGTH_SHORT).show()
-                                    onDeleted(f)
-                                    if (photos.size <= 1) onDismiss()
-                                }
+                        currentDestination = null,
+                        onItemSelected = { dest ->
+                            when (dest) {
+                                moe.ouom.neriplayer.navigation.Destinations.PrologueViewer0 ->
+                                    current?.let { shareFile(ctx, it) }
+                                moe.ouom.neriplayer.navigation.Destinations.PrologueViewer1 ->
+                                    editing = current
+                                moe.ouom.neriplayer.navigation.Destinations.PrologueViewer2 ->
+                                    current?.let { f ->
+                                        val prefs = ctx.getSharedPreferences("prologue_fav_files", Context.MODE_PRIVATE)
+                                        val set = (prefs.getStringSet("set", emptySet()) ?: emptySet()).toMutableSet()
+                                        if (!set.remove(f.absolutePath)) set.add(f.absolutePath)
+                                        prefs.edit().putStringSet("set", set).apply()
+                                    }
+                                moe.ouom.neriplayer.navigation.Destinations.PrologueViewer3 ->
+                                    current?.let { f ->
+                                        f.delete()
+                                        Toast.makeText(ctx, "已删除", Toast.LENGTH_SHORT).show()
+                                        onDeleted(f)
+                                        if (photos.size <= 1) onDismiss()
+                                    }
                                 else -> showMore = true
                             }
-                        },
-                        modifier = Modifier
-                            .windowInsetsPadding(WindowInsets.navigationBars)
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .fillMaxWidth()
+                        }
+                    )
                     )
                 }
             }
@@ -1302,7 +1279,7 @@ private fun PhotoViewerDialog(
     val moreFile = if (showMore) current else null
     if (moreFile != null) {
         Dialog(onDismissRequest = { showMore = false }) {
-            PrologueGlassPanel(shape = RoundedCornerShape(20.dp)) {
+            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Column(Modifier.padding(vertical = 8.dp)) {
                     MoreItem("添加到相册") { showMore = false; addToAlbumFor = moreFile }
                     MoreItem("设为背景图") {
@@ -1337,10 +1314,6 @@ private fun PhotoViewerDialog(
     if (addFile != null) {
         val albumList = remember(addFile) { loadAlbums(ctx).filter { !it.builtin } }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { addToAlbumFor = null },
             title = { Text("添加到相册") },
             text = {
@@ -1373,10 +1346,6 @@ private fun PhotoViewerDialog(
     val ren = renameFor
     if (ren != null) {
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { renameFor = null },
             title = { Text("重命名") },
             text = {
@@ -1860,74 +1829,58 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    AnimatedVisibility(
-        visible = selected.isNotEmpty(),
-        enter = slideInVertically { it / 2 } + fadeIn(),
-        exit = slideOutVertically { it / 2 } + fadeOut()
-    ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            PrologueActionBar(
-                actions = listOf(
-                    "压缩" to Icons.Outlined.Archive,
-                    "复制" to Icons.Outlined.ContentCopy,
-                    "剪切" to Icons.Outlined.ContentCut,
-                    "分享" to Icons.Outlined.Share,
-                    "导入相册" to Icons.Outlined.Image,
-                    "删除" to Icons.Outlined.Delete
-                ),
-                dangerIndex = 5,
-                onAction = { index ->
-                    when (index) {
-                        0 -> compressFor = entries.filter { selected.contains(it.absolutePath) }
-                        1 -> {
-                            FileClip.files = entries.filter { selected.contains(it.absolutePath) }
-                            FileClip.cut = false
-                            Toast.makeText(ctx, "已复制 ${FileClip.files.size} 项", Toast.LENGTH_SHORT).show()
-                            selected = emptySet()
-                        }
-                        2 -> {
-                            FileClip.files = entries.filter { selected.contains(it.absolutePath) }
-                            FileClip.cut = true
-                            Toast.makeText(ctx, "已剪切 ${FileClip.files.size} 项", Toast.LENGTH_SHORT).show()
-                            selected = emptySet()
-                        }
-                        3 -> {
-                            entries.filter { selected.contains(it.absolutePath) }.take(1)
-                                .forEach { shareFile(ctx, it) }
-                            selected = emptySet()
-                        }
-                        4 -> {
-                            val items = entries.filter { selected.contains(it.absolutePath) }
-                            if (items.isNotEmpty()) importToAlbum(items.first().parentFile ?: cwd, "相册 " + items.size)
-                            selected = emptySet()
-                        }
-                        5 -> {
-                            entries.filter { selected.contains(it.absolutePath) }
-                                .forEach { it.deleteRecursively() }
-                            selected = emptySet()
-                            refresh++
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(
-                        bottom = 96.dp + moe.ouom.neriplayer.ui.navigation.LocalMiniPlayerHeight.current,
-                        start = 16.dp,
-                        end = 16.dp
-                    )
-                    .fillMaxWidth()
-            )
+    val fileActions = listOf(
+        "压缩" to Icons.Outlined.Archive,
+        "复制" to Icons.Outlined.ContentCopy,
+        "剪切" to Icons.Outlined.ContentCut,
+        "分享" to Icons.Outlined.Share,
+        "导入相册" to Icons.Outlined.Image,
+        "删除" to Icons.Outlined.Delete
+    )
+    val fileActionHandler: (Int) -> Unit = { index ->
+        when (index) {
+            0 -> compressFor = entries.filter { selected.contains(it.absolutePath) }
+            1 -> {
+                FileClip.files = entries.filter { selected.contains(it.absolutePath) }
+                FileClip.cut = false
+                Toast.makeText(ctx, "已复制 ${FileClip.files.size} 项", Toast.LENGTH_SHORT).show()
+                selected = emptySet()
+            }
+            2 -> {
+                FileClip.files = entries.filter { selected.contains(it.absolutePath) }
+                FileClip.cut = true
+                Toast.makeText(ctx, "已剪切 ${FileClip.files.size} 项", Toast.LENGTH_SHORT).show()
+                selected = emptySet()
+            }
+            3 -> {
+                entries.filter { selected.contains(it.absolutePath) }.take(1)
+                    .forEach { shareFile(ctx, it) }
+                selected = emptySet()
+            }
+            4 -> {
+                val items = entries.filter { selected.contains(it.absolutePath) }
+                if (items.isNotEmpty()) importToAlbum(items.first().parentFile ?: cwd, "相册 " + items.size)
+                selected = emptySet()
+            }
+            else -> {
+                entries.filter { selected.contains(it.absolutePath) }
+                    .forEach { it.deleteRecursively() }
+                selected = emptySet()
+                refresh++
+            }
         }
+    }
+    LaunchedEffect(selected.size) {
+        if (selected.isNotEmpty()) PrologueChrome.enter(fileActions, fileActionHandler)
+        else PrologueChrome.exit()
+    }
+    DisposableEffect(Unit) {
+        onDispose { PrologueChrome.exit() }
     }
 
     if (showAlbumImport) {
         val albumList = remember(showAlbumImport) { loadAlbums(ctx) }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { showAlbumImport = false },
             title = { Text("从相册导入") },
             text = {
@@ -1980,10 +1933,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var deleteAfter by remember { mutableStateOf(pPrefs.getBoolean("delete", false)) }
         var splitMb by remember { mutableStateOf(pPrefs.getString("split", "") ?: "") }
         Dialog(onDismissRequest = { showCompressSettings = false }) {
-            PrologueGlassPanel(
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier.padding(horizontal = 20.dp)
-            ) {
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) , modifier = Modifier.padding(horizontal = 20.dp) {
                 Column(Modifier.padding(20.dp)) {
                     Text("压缩设置", fontSize = 16.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(12.dp))
@@ -2045,10 +1995,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 
     if (showCreate) {
         Dialog(onDismissRequest = { showCreate = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            PrologueGlassPanel(
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier.padding(horizontal = 16.dp)
-            ) {
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) , modifier = Modifier.padding(horizontal = 16.dp) {
                 Column(Modifier.padding(vertical = 8.dp)) {
                     Text(
                         "新建 / 导入",
@@ -2109,10 +2056,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     if (albumSource != null) {
         var name by remember(albumSource) { mutableStateOf(albumSource.name) }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { pendingAlbumSource = null },
             title = { Text("导入到相册") },
             text = {
@@ -2137,10 +2080,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var password by remember(extract) { mutableStateOf("") }
         var enc by remember(extract) { mutableStateOf("GBK") }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { extractTarget = null },
             title = { Text("解压") },
             text = {
@@ -2186,10 +2125,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var deleteAfter by remember { mutableStateOf(cPrefs.getBoolean("delete", false)) }
         var encoding by remember { mutableStateOf(cPrefs.getString("encoding", "UTF-8") ?: "UTF-8") }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { compressFor = null },
             title = { Text("压缩设置") },
             text = {
@@ -2279,10 +2214,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     if (rename != null) {
         var name by remember(rename) { mutableStateOf(rename.name) }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { renameFile = null },
             title = { Text("重命名") },
             text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
@@ -2325,10 +2256,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
     if (props != null) {
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { propsFile = null },
             title = { Text("属性") },
             text = {
@@ -2364,10 +2291,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             }
         }
         AlertDialog(
-            modifier = rememberPopupScaleModifier(),
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 0.dp,
             onDismissRequest = { archivePreview = null; archiveEntries = null },
             title = { Text(arc.name) },
             text = {

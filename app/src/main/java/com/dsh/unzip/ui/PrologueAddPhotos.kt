@@ -102,8 +102,9 @@ fun PrologueAddPhotosSheet(
     ) {
         Column(Modifier.fillMaxWidth()) {
             Spacer(Modifier.height(80.dp))
-            PrologueGlassPanel(
+            Surface(
                 shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)

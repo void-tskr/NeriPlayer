@@ -8,4 +8,23 @@
     <string name="prologue_pet_desc">开关、宠物包与显示位置</string>
     <string name="prologue_appearance">外观</string>
     <string name="prologue_appearance_desc">主题、背景、动效与界面缩放</string>
+    <string name="prologue_action_delete">删除</string>
+    <string name="prologue_action_compress">压缩</string>
+    <string name="prologue_action_share">分享</string>
+    <string name="prologue_action_new_album">新建相册</string>
+    <string name="prologue_action_move">移动</string>
+    <string name="prologue_action_export">导出</string>
+    <string name="prologue_viewer_send">发送</string>
+    <string name="prologue_viewer_edit">编辑</string>
+    <string name="prologue_viewer_fav">收藏</string>
+    <string name="prologue_viewer_delete">删除</string>
+    <string name="prologue_viewer_more">更多</string>
+    <string name="prologue_editor_cancel">取消</string>
+    <string name="prologue_editor_undo">撤销</string>
+    <string name="prologue_editor_draw">涂鸦</string>
+    <string name="prologue_editor_text">文字</string>
+    <string name="prologue_editor_rotate">旋转</string>
+    <string name="prologue_editor_flip_h">水平</string>
+    <string name="prologue_editor_flip_v">垂直</string>
+    <string name="prologue_editor_save">保存</string>
 </resources>

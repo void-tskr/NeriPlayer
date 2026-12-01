@@ -394,37 +394,38 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
                         }
                     }
                 }
-                PrologueActionBar(
-                    actions = listOf(
-                        "取消" to Icons.Outlined.Close,
-                        "撤销" to Icons.Outlined.Undo,
-                        "涂鸦" to Icons.Outlined.Brush,
-                        "文字" to Icons.Outlined.TextFields,
-                        "旋转" to Icons.Outlined.Rotate90DegreesCw,
-                        "水平" to Icons.Outlined.Flip,
-                        "垂直" to Icons.Outlined.SwapVert,
-                        "保存" to Icons.Outlined.Check
+                moe.ouom.neriplayer.ui.component.navigation.CleanFloatingTabBar(
+                    items = listOf(
+                        moe.ouom.neriplayer.navigation.Destinations.PrologueEditor0 to Icons.Outlined.Close,
+                        moe.ouom.neriplayer.navigation.Destinations.PrologueEditor1 to Icons.Outlined.Undo,
+                        moe.ouom.neriplayer.navigation.Destinations.PrologueEditor2 to Icons.Outlined.Brush,
+                        moe.ouom.neriplayer.navigation.Destinations.PrologueEditor3 to Icons.Outlined.TextFields,
+                        moe.ouom.neriplayer.navigation.Destinations.PrologueEditor4 to Icons.Outlined.Rotate90DegreesCw,
+                        moe.ouom.neriplayer.navigation.Destinations.PrologueEditor5 to Icons.Outlined.Flip,
+                        moe.ouom.neriplayer.navigation.Destinations.PrologueEditor6 to Icons.Outlined.SwapVert,
+                        moe.ouom.neriplayer.navigation.Destinations.PrologueEditor7 to Icons.Outlined.Check
                     ),
-                    dangerIndex = 0,
-                    onAction = { index ->
-                        when (index) {
-                            0 -> onClose()
-                            1 -> {
+                    currentDestination = null,
+                    onItemSelected = { dest ->
+                        when (dest) {
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueEditor0 -> onClose()
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueEditor1 -> {
                                 if (texts.isNotEmpty()) texts.removeAt(texts.lastIndex)
                                 else if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex)
                             }
-                            2 -> drawing = !drawing
-                            3 -> showTextDialog = true
-                            4 -> rotate = (rotate + 90) % 360
-                            5 -> flipH = !flipH
-                            6 -> flipV = !flipV
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueEditor2 -> drawing = !drawing
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueEditor3 -> showTextDialog = true
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueEditor4 -> rotate = (rotate + 90) % 360
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueEditor5 -> flipH = !flipH
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueEditor6 -> flipV = !flipV
                             else -> if (!saving) doSave()
                         }
-                    },
-                    modifier = Modifier
-                        .windowInsetsPadding(WindowInsets.navigationBars)
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .fillMaxWidth()
+                    }
+                )
+            }
+        }
+    }
+}
                 )
             }
         }

@@ -35,6 +35,28 @@ sealed class Destinations(val route: String, val labelResId: Int) {
     data object Settings : Destinations("settings", AppR.string.nav_settings)
     data object Albums : Destinations("albums", AppR.string.nav_albums)
     data object Files : Destinations("files", AppR.string.nav_files)
+
+    // 相册多选操作栏（复用 CleanFloatingTabBar）
+    data object PrologueAction0 : Destinations("prologue_action_0", AppR.string.prologue_action_delete)
+    data object PrologueAction1 : Destinations("prologue_action_1", AppR.string.prologue_action_compress)
+    data object PrologueAction2 : Destinations("prologue_action_2", AppR.string.prologue_action_share)
+    data object PrologueAction3 : Destinations("prologue_action_3", AppR.string.prologue_action_new_album)
+    data object PrologueAction4 : Destinations("prologue_action_4", AppR.string.prologue_action_move)
+    data object PrologueAction5 : Destinations("prologue_action_5", AppR.string.prologue_action_export)
+    data object PrologueViewer0 : Destinations("prologue_viewer_0", AppR.string.prologue_viewer_send)
+    data object PrologueViewer1 : Destinations("prologue_viewer_1", AppR.string.prologue_viewer_edit)
+    data object PrologueViewer2 : Destinations("prologue_viewer_2", AppR.string.prologue_viewer_fav)
+    data object PrologueViewer3 : Destinations("prologue_viewer_3", AppR.string.prologue_viewer_delete)
+    data object PrologueViewer4 : Destinations("prologue_viewer_4", AppR.string.prologue_viewer_more)
+    data object PrologueEditor0 : Destinations("prologue_editor_0", AppR.string.prologue_editor_cancel)
+    data object PrologueEditor1 : Destinations("prologue_editor_1", AppR.string.prologue_editor_undo)
+    data object PrologueEditor2 : Destinations("prologue_editor_2", AppR.string.prologue_editor_draw)
+    data object PrologueEditor3 : Destinations("prologue_editor_3", AppR.string.prologue_editor_text)
+    data object PrologueEditor4 : Destinations("prologue_editor_4", AppR.string.prologue_editor_rotate)
+    data object PrologueEditor5 : Destinations("prologue_editor_5", AppR.string.prologue_editor_flip_h)
+    data object PrologueEditor6 : Destinations("prologue_editor_6", AppR.string.prologue_editor_flip_v)
+    data object PrologueEditor7 : Destinations("prologue_editor_7", AppR.string.prologue_editor_save)
+
     object Recent {
         const val ROUTE = "recent"
         val route: String

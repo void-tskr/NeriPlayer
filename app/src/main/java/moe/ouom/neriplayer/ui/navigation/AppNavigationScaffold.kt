@@ -198,14 +198,25 @@ internal fun AppNavigationScaffold(
                 },
                 bottomBar = {
                     if (!useNavigationRail && selectionMode) {
-                        com.dsh.unzip.ui.PrologueActionBar(
-                            actions = selectionChrome.selectionActions,
-                            onAction = { selectionChrome.selectionHandler?.invoke(it) },
-                            dangerIndex = 0,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .windowInsetsPadding(WindowInsets.navigationBars)
-                                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                        val actionDests = listOf(
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueAction0,
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueAction1,
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueAction2,
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueAction3,
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueAction4,
+                            moe.ouom.neriplayer.navigation.Destinations.PrologueAction5
+                        )
+                        val items = actionDests.mapIndexed { index, dest ->
+                            dest to (selectionChrome.selectionActions.getOrNull(index)?.second
+                                ?: androidx.compose.material.icons.Icons.Outlined.MoreVert)
+                        }
+                        moe.ouom.neriplayer.ui.component.navigation.CleanFloatingTabBar(
+                            items = items,
+                            currentDestination = null,
+                            onItemSelected = { dest ->
+                                val idx = actionDests.indexOf(dest)
+                                if (idx >= 0) selectionChrome.selectionHandler?.invoke(idx)
+                            }
                         )
                     } else if (!useNavigationRail) {
                         Column {
