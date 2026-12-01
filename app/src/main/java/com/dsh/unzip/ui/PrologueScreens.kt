@@ -1270,7 +1270,6 @@ private fun PhotoViewerDialog(
                             }
                         }
                     )
-                    )
                 }
             }
         }
@@ -1933,7 +1932,11 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var deleteAfter by remember { mutableStateOf(pPrefs.getBoolean("delete", false)) }
         var splitMb by remember { mutableStateOf(pPrefs.getString("split", "") ?: "") }
         Dialog(onDismissRequest = { showCompressSettings = false }) {
-            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) , modifier = Modifier.padding(horizontal = 20.dp) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.padding(horizontal = 20.dp)
+            ) {
                 Column(Modifier.padding(20.dp)) {
                     Text("压缩设置", fontSize = 16.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(12.dp))
