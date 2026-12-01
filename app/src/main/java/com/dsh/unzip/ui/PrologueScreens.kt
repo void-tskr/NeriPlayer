@@ -1350,6 +1350,7 @@ private fun PhotoViewerDialog(
                     if (albumList.isEmpty()) Text("请先在相册页新建相册", fontSize = 12.sp)
                 }
             },
+            dismissButton = null,
             confirmButton = { TextButton(onClick = { addToAlbumFor = null }) { Text("关闭") } }
         )
     }
@@ -1937,6 +1938,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     }
                 }
             },
+            dismissButton = null,
             confirmButton = { TextButton(onClick = { showAlbumImport = false }) { Text("关闭") } }
         )
     }
@@ -2317,6 +2319,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     }
                 }
             },
+            dismissButton = null,
             confirmButton = { TextButton(onClick = { propsFile = null }) { Text("关闭") } }
         )
     }
