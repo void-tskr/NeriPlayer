@@ -38,3 +38,4 @@ internal fun PrologueGlassPanel(
         modifier = modifier
     ) { content() }
 }
+
