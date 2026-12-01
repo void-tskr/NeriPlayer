@@ -1774,18 +1774,67 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                         SortChip(mode.label, mode == sort) { sort = mode }
                     }
                 }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.clickable { showCreate = true }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.clickable { showCreate = true }
                     ) {
-                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("新建", fontSize = 13.sp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("新建", fontSize = 13.sp)
+                        }
+                    }
+                    DropdownMenu(expanded = showCreate, onDismissRequest = { showCreate = false }) {
+                        if (FileClip.file != null || FileClip.files.isNotEmpty()) {
+                            MenuRow(if (FileClip.cut) "粘贴（移动）" else "粘贴（复制）") {
+                                showCreate = false
+                                val srcs = FileClip.files.ifEmpty { listOfNotNull(FileClip.file) }
+                                runTask("粘贴中…") {
+                                    withContext(Dispatchers.IO) {
+                                        srcs.forEach { copyInto(it, cwd, FileClip.cut) }
+                                    }
+                                    if (FileClip.cut) {
+                                        FileClip.files = emptyList()
+                                        FileClip.file = null
+                                    }
+                                }
+                            }
+                        }
+                        MenuRow("新建文件夹") {
+                            showCreate = false
+                            runTask("创建中…") {
+                                withContext(Dispatchers.IO) {
+                                    var d = File(cwd, "新建文件夹")
+                                    var i = 1
+                                    while (d.exists()) d = File(cwd, "新建文件夹 ${i++}")
+                                    d.mkdirs()
+                                }
+                            }
+                        }
+                        MenuRow("新建文本文件") {
+                            showCreate = false
+                            runTask("创建中…") {
+                                withContext(Dispatchers.IO) {
+                                    var f = File(cwd, "新建文本.txt")
+                                    var i = 1
+                                    while (f.exists()) f = File(cwd, "新建文本 ${i++}.txt")
+                                    f.writeText("")
+                                }
+                            }
+                        }
+                        MenuRow("从手机导入文件") {
+                            showCreate = false
+                            importPicker.launch(arrayOf("*/*"))
+                        }
+                        MenuRow("从文件导入压缩包") {
+                            showCreate = false
+                            importPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                        }
                     }
                 }
             }
@@ -2048,67 +2097,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             dismissButton = {
                 TextButton(onClick = { showCompressSettings = false }) { Text("取消") }
             }
-        )
-    }
-
-    if (showCreate) {
-        CleanAlertDialog(
-            onDismissRequest = { showCreate = false },
-            modifier = Modifier,
-            icon = null,
-            properties = DialogProperties(),
-            title = { Text("新建 / 导入", fontSize = 15.sp) },
-            text = {
-                Column {
-                    if (FileClip.file != null || FileClip.files.isNotEmpty()) {
-                        MenuRow(if (FileClip.cut) "粘贴（移动）" else "粘贴（复制）") {
-                            showCreate = false
-                            val srcs = FileClip.files.ifEmpty { listOfNotNull(FileClip.file) }
-                            runTask("粘贴中…") {
-                                withContext(Dispatchers.IO) {
-                                    srcs.forEach { copyInto(it, cwd, FileClip.cut) }
-                                }
-                                if (FileClip.cut) {
-                                    FileClip.files = emptyList()
-                                    FileClip.file = null
-                                }
-                            }
-                        }
-                    }
-                    MenuRow("新建文件夹") {
-                        showCreate = false
-                        runTask("创建中…") {
-                            withContext(Dispatchers.IO) {
-                                var d = File(cwd, "新建文件夹")
-                                var i = 1
-                                while (d.exists()) d = File(cwd, "新建文件夹 ${i++}")
-                                d.mkdirs()
-                            }
-                        }
-                    }
-                    MenuRow("新建文本文件") {
-                        showCreate = false
-                        runTask("创建中…") {
-                            withContext(Dispatchers.IO) {
-                                var f = File(cwd, "新建文本.txt")
-                                var i = 1
-                                while (f.exists()) f = File(cwd, "新建文本 ${i++}.txt")
-                                f.writeText("")
-                            }
-                        }
-                    }
-                    MenuRow("从手机导入文件") {
-                        showCreate = false
-                        importPicker.launch(arrayOf("*/*"))
-                    }
-                    MenuRow("从文件导入压缩包") {
-                        showCreate = false
-                        importPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("取消") } }
         )
     }
 
