@@ -121,6 +121,9 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
         ) {
             if (showTextDialog) {
                 androidx.compose.material3.AlertDialog(
+                    shape = RoundedCornerShape(24.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                    tonalElevation = 0.dp,
                     onDismissRequest = { showTextDialog = false },
                     title = { Text("添加文字") },
                     text = {
