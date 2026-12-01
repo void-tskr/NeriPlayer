@@ -59,6 +59,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.MoreVert
@@ -1270,8 +1271,8 @@ private fun PhotoViewerDialog(
                         ) {
                             val f = current
                             if (f != null) {
-                                MoreItem("添加到相册") { showMore = false; addToAlbumFor = f }
-                                MoreItem("设为背景图") {
+                                MoreItem("添加到相册", Icons.Outlined.Image) { showMore = false; addToAlbumFor = f }
+                                MoreItem("设为背景图", Icons.Outlined.Wallpaper) {
                                     showMore = false
                                     runCatching {
                                         val wm = ctx.getSystemService(Context.WALLPAPER_SERVICE) as android.app.WallpaperManager
@@ -1282,14 +1283,14 @@ private fun PhotoViewerDialog(
                                         Toast.makeText(ctx, "设置失败：没有壁纸权限", Toast.LENGTH_SHORT).show()
                                     }
                                 }
-                                MoreItem("详情") { showMore = false; infoFor = f }
-                                MoreItem("复制到剪贴板") {
+                                MoreItem("详情", Icons.Outlined.Info) { showMore = false; infoFor = f }
+                                MoreItem("复制到剪贴板", Icons.Outlined.ContentCopy) {
                                     showMore = false
                                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                     cm.setPrimaryClip(android.content.ClipData.newPlainText("path", f.absolutePath))
                                     Toast.makeText(ctx, "路径已复制", Toast.LENGTH_SHORT).show()
                                 }
-                                MoreItem("重命名") {
+                                MoreItem("重命名", Icons.Outlined.Edit) {
                                     showMore = false
                                     renameFor = f
                                     renameText = f.nameWithoutExtension
@@ -1450,16 +1451,12 @@ private fun ViewerAction(label: String, icon: androidx.compose.ui.graphics.vecto
 }
 
 @Composable
-private fun MoreItem(label: String, onClick: () -> Unit) {
+private fun MoreItem(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
     DropdownMenuItem(
         text = { Text(label, fontSize = 15.sp) },
         onClick = onClick,
         trailingIcon = {
-            Icon(
-                Icons.Outlined.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     )
 }
