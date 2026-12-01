@@ -97,36 +97,16 @@ fun PrologueAddPhotosSheet(
         }
     }
 
-    Dialog(
+    moe.ouom.neriplayer.ui.component.overlay.CleanAlertDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(Modifier.fillMaxWidth()) {
-            Spacer(Modifier.height(80.dp))
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-            ) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 18.dp)) {
-                    Box(
-                        Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .width(36.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        "添加照片",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    )
-                    Spacer(Modifier.height(14.dp))
+        modifier = Modifier,
+        icon = null,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        title = { Text("添加照片", fontSize = 17.sp, fontWeight = FontWeight.Medium) },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = null,
+        text = {
+            Column(Modifier.padding(horizontal = 4.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Tile("全部照片", Icons.Outlined.Add, Modifier.weight(1f)) { onPickSource("全部") }
                         Tile("私密相册", Icons.Outlined.Lock, Modifier.weight(1f)) {}
@@ -239,10 +219,9 @@ fun PrologueAddPhotosSheet(
                             }
                         }
                     }
-                }
             }
         }
-    }
+    )
 }
 
 @Composable
