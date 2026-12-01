@@ -1725,10 +1725,23 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         PrologueNav.requestExit?.invoke()
     }
 
+    val navAnim = remember { androidx.compose.animation.core.Animatable(0f) }
+    var lastDepth by remember { mutableStateOf(cwd.absolutePath.count { it == '/' }) }
+    LaunchedEffect(cwd) {
+        val depth = cwd.absolutePath.count { it == '/' }
+        navAnim.snapTo(if (depth >= lastDepth) 1f else -1f)
+        lastDepth = depth
+        navAnim.animateTo(0f, androidx.compose.animation.core.tween(200))
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.statusBars)
+            .graphicsLayer {
+                translationX = navAnim.value * 48.dp.toPx()
+                alpha = 1f - kotlin.math.abs(navAnim.value) * 0.6f
+            }
             .padding(horizontal = 20.dp)
     ) {
         Spacer(Modifier.height(18.dp))
