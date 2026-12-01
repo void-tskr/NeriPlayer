@@ -175,7 +175,17 @@ internal fun AppNavigationScaffold(
     val yieldsToIme = cleanFloatingChromeYieldsToIme()
     val selectionChrome = com.dsh.unzip.ui.PrologueChrome
     val selectionMode = selectionChrome.active
-    val miniPlayerReservesSpace = miniPlayer.hasSong && !yieldsToIme && !selectionMode
+    // 让迷你播放条先播完自己的收起动画，再切换操作栏，避免动画被硬切
+    var selectionVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(selectionMode) {
+        if (selectionMode) {
+            kotlinx.coroutines.delay(180)
+            selectionVisible = true
+        } else {
+            selectionVisible = false
+        }
+    }
+    val miniPlayerReservesSpace = miniPlayer.hasSong && !yieldsToIme && !selectionVisible
     val reservedMiniPlayerHeight = reservedMiniPlayerHeight(
         miniPlayerReservesSpace,
         bottomBar.showNowPlaying,
@@ -198,7 +208,7 @@ internal fun AppNavigationScaffold(
                     )
                 },
                 bottomBar = {
-                    if (!useNavigationRail && selectionMode) {
+                    if (!useNavigationRail && selectionVisible) {
                         val actionDests = listOf(
                             moe.ouom.neriplayer.navigation.Destinations.PrologueAction0,
                             moe.ouom.neriplayer.navigation.Destinations.PrologueAction1,
@@ -269,7 +279,7 @@ internal fun AppNavigationScaffold(
                     ) {
                         AppManagedProcessingLayer(
                             layoutInsets = layoutInsets,
-                            miniPlayer = if (selectionMode) miniPlayer.copy(song = null) else miniPlayer,
+                            miniPlayer = if (selectionVisible) miniPlayer.copy(song = null) else miniPlayer,
                             showNowPlaying = bottomBar.showNowPlaying,
                             offlineMode = bottomBar.offlineMode,
                             onExpandNowPlaying = onExpandNowPlaying,
