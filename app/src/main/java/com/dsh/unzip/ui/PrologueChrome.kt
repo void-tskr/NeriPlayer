@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -93,5 +94,33 @@ internal fun PrologueGlassDialog(
                 }
             }
         }
+    }
+}
+
+@androidx.compose.runtime.Composable
+internal fun rememberPopupScaleModifier(): androidx.compose.ui.Modifier {
+    val scale = androidx.compose.runtime.remember {
+        androidx.compose.animation.core.Animatable(0.92f)
+    }
+    val alpha = androidx.compose.runtime.remember {
+        androidx.compose.animation.core.Animatable(0f)
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        androidx.compose.animation.core.coroutineScope {
+            launch {
+                scale.animateTo(
+                    1f,
+                    androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 520f)
+                )
+            }
+            launch {
+                alpha.animateTo(1f, androidx.compose.animation.core.tween(140))
+            }
+        }
+    }
+    return androidx.compose.ui.Modifier.graphicsLayer {
+        scaleX = scale.value
+        scaleY = scale.value
+        this.alpha = alpha.value
     }
 }

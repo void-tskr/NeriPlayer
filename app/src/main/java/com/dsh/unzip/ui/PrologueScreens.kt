@@ -453,6 +453,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     if (renameTarget != null) {
         var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -476,6 +477,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     val deleteTarget = deleteAlbum
     if (deleteTarget != null) {
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -529,6 +531,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         var chosen by remember(importUris) { mutableStateOf("全部照片") }
         var newName by remember(importUris) { mutableStateOf("") }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -597,6 +600,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             mutableStateOf("相册 " + SimpleDateFormat("MM-dd", Locale.US).format(Date()))
         }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -1062,6 +1066,7 @@ private fun AlbumDetailScreen(
         }
         var target by remember { mutableStateOf(targets.firstOrNull() ?: "") }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -1118,6 +1123,7 @@ private fun AlbumDetailScreen(
     if (createAlbumFromSelection) {
         var name by remember { mutableStateOf("新相册") }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -1331,6 +1337,7 @@ private fun PhotoViewerDialog(
     if (addFile != null) {
         val albumList = remember(addFile) { loadAlbums(ctx).filter { !it.builtin } }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -1366,6 +1373,7 @@ private fun PhotoViewerDialog(
     val ren = renameFor
     if (ren != null) {
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -1916,6 +1924,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     if (showAlbumImport) {
         val albumList = remember(showAlbumImport) { loadAlbums(ctx) }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -2100,6 +2109,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     if (albumSource != null) {
         var name by remember(albumSource) { mutableStateOf(albumSource.name) }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -2127,6 +2137,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var password by remember(extract) { mutableStateOf("") }
         var enc by remember(extract) { mutableStateOf("GBK") }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -2175,6 +2186,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var deleteAfter by remember { mutableStateOf(cPrefs.getBoolean("delete", false)) }
         var encoding by remember { mutableStateOf(cPrefs.getString("encoding", "UTF-8") ?: "UTF-8") }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -2267,6 +2279,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     if (rename != null) {
         var name by remember(rename) { mutableStateOf(rename.name) }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -2312,6 +2325,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
     if (props != null) {
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
@@ -2350,6 +2364,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             }
         }
         AlertDialog(
+            modifier = rememberPopupScaleModifier(),
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
             tonalElevation = 0.dp,
