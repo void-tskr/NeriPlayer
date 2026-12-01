@@ -106,17 +106,13 @@ internal fun rememberPopupScaleModifier(): androidx.compose.ui.Modifier {
         androidx.compose.animation.core.Animatable(0f)
     }
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        androidx.compose.animation.core.coroutineScope {
-            launch {
-                scale.animateTo(
-                    1f,
-                    androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 520f)
-                )
-            }
-            launch {
-                alpha.animateTo(1f, androidx.compose.animation.core.tween(140))
-            }
-        }
+        scale.animateTo(
+            1f,
+            androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 520f)
+        )
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        alpha.animateTo(1f, androidx.compose.animation.core.tween(140))
     }
     return androidx.compose.ui.Modifier.graphicsLayer {
         scaleX = scale.value
