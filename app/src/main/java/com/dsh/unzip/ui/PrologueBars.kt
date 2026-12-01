@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,9 +39,22 @@ fun PrologueActionBar(
 ) {
     moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassSurface(
         role = moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole.BottomNavigation,
-        shape = RoundedCornerShape(24.dp),
-        fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-        modifier = modifier.clip(RoundedCornerShape(24.dp))
+        shape = androidx.compose.foundation.shape.CircleShape,
+        fallbackColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        tintColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier
+            .height(64.dp)
+            .shadow(
+                elevation = 18.dp,
+                shape = androidx.compose.foundation.shape.CircleShape,
+                clip = false
+            )
+            .border(
+                0.5.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                androidx.compose.foundation.shape.CircleShape
+            )
+            .clip(androidx.compose.foundation.shape.CircleShape)
     ) {
         Row(
             modifier = Modifier

@@ -205,7 +205,7 @@ internal fun AppNavigationScaffold(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .windowInsetsPadding(WindowInsets.navigationBars)
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
                         )
                     } else if (!useNavigationRail) {
                         Column {
