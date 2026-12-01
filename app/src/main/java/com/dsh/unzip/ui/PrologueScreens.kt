@@ -454,43 +454,35 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         return
     }
 
-    val formOffset = androidx.compose.ui.unit.DpOffset(
-        0.dp,
-        (-androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.33f).dp
-    )
     val renameTarget = renameAlbum
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        DropdownMenu(
-            expanded = renameTarget != null,
+    if (renameTarget != null) {
+        var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { renameAlbum = null },
-            offset = formOffset
-        ) {
-            if (renameTarget != null) {
-                var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text("重命名相册", fontSize = 15.sp)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { renameAlbum = null }) { Text("取消") }
-                        TextButton(onClick = {
-                            val target = File(albumsRoot(ctx), name.ifBlank { renameTarget.name })
-                            if (!target.exists()) {
-                                renameTarget.dir.renameTo(target)
-                            }
-                            renameAlbum = null
-                            scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
-                        }) { Text("确定") }
+            title = { Text("重命名相册") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = File(albumsRoot(ctx), name.ifBlank { renameTarget.name })
+                    if (!target.exists()) {
+                        renameTarget.dir.renameTo(target)
                     }
-                }
-            }
-        }
+                    renameAlbum = null
+                    scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { renameAlbum = null }) { Text("取消") } }
+        )
     }
 
     val deleteTarget = deleteAlbum
@@ -544,65 +536,74 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     }
 
     val importUris = pendingImportUris
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        DropdownMenu(
-            expanded = importUris != null,
+    if (importUris != null) {
+        val targets = remember(albums) {
+            listOf("全部照片") + albums.filter { !it.builtin }.map { it.name }
+        }
+        var chosen by remember(importUris) { mutableStateOf("全部照片") }
+        var newName by remember(importUris) { mutableStateOf("") }
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { pendingImportUris = null },
-            offset = formOffset
-        ) {
-            if (importUris != null) {
-                val targets = remember(albums) {
-                    listOf("全部照片") + albums.filter { !it.builtin }.map { it.name }
-                }
-                var chosen by remember(importUris) { mutableStateOf("全部照片") }
-                var newName by remember(importUris) { mutableStateOf("") }
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text("导入到（${importUris.size} 张）", fontSize = 15.sp)
-                    Spacer(Modifier.height(6.dp))
-                    targets.take(5).forEach { name ->
-                        MenuRow((if (chosen == name) "✓ " else "") + name) { chosen = name }
+            title = { Text("导入到（${importUris.size} 张）") },
+            text = {
+                Column(Modifier.heightIn(max = 320.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        targets.forEach { name ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { chosen = name }
+                                    .padding(vertical = 9.dp)
+                            ) {
+                                Text((if (chosen == name) "● " else "○ ") + name, fontSize = 14.sp)
+                            }
+                        }
                     }
+                    Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
-                        label = { Text("新建相册名（可空）") },
+                        label = { Text("新建相册名（可空）", fontSize = 13.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { pendingImportUris = null }) { Text("取消") }
-                        TextButton(onClick = {
-                            val target = newName.ifBlank { chosen }
-                            val uris2 = importUris
-                            pendingImportUris = null
-                            scope.launch {
-                                try {
-                                    withContext(Dispatchers.IO) {
-                                        val dir = if (target == "全部照片") albumsRoot(ctx)
-                                        else File(albumsRoot(ctx), target).apply { mkdirs() }
-                                        uris2.forEach { uri ->
-                                            val n = displayNameOf(ctx, uri)
-                                            ctx.contentResolver.openInputStream(uri)?.use { input ->
-                                                var out = File(dir, n)
-                                                var i = 1
-                                                while (out.exists()) {
-                                                    out = File(dir, "${n.substringBeforeLast('.')}_${i++}.${n.substringAfterLast('.', "jpg")}")
-                                                }
-                                                out.outputStream().use { o -> input.copyTo(o) }
-                                            }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = newName.ifBlank { chosen }
+                    val uris2 = importUris
+                    pendingImportUris = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                val dir = if (target == "全部照片") albumsRoot(ctx)
+                                else File(albumsRoot(ctx), target).apply { mkdirs() }
+                                uris2.forEach { uri ->
+                                    val n = displayNameOf(ctx, uri)
+                                    ctx.contentResolver.openInputStream(uri)?.use { input ->
+                                        var out = File(dir, n)
+                                        var i = 1
+                                        while (out.exists()) {
+                                            out = File(dir, "${n.substringBeforeLast('.')}_${i++}.${n.substringAfterLast('.', "jpg")}")
                                         }
+                                        out.outputStream().use { o -> input.copyTo(o) }
                                     }
-                                    albums = withContext(Dispatchers.IO) { loadAlbums(ctx) }
-                                    Toast.makeText(ctx, "已导入到「$target」", Toast.LENGTH_SHORT).show()
-                                } catch (e: Exception) {
-                                    Toast.makeText(ctx, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
                                 }
                             }
-                        }) { Text("导入") }
+                            albums = withContext(Dispatchers.IO) { loadAlbums(ctx) }
+                            Toast.makeText(ctx, "已导入到「$target」", Toast.LENGTH_SHORT).show()
+                        } catch (e: Exception) {
+                            Toast.makeText(ctx, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
+                        }
                     }
-                }
-            }
-        }
+                }) { Text("导入") }
+            },
+            dismissButton = { TextButton(onClick = { pendingImportUris = null }) { Text("取消") } }
+        )
     }
 
     val uris = pendingUris
@@ -1126,55 +1127,53 @@ private fun AlbumDetailScreen(
         )
     }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        DropdownMenu(
-            expanded = createAlbumFromSelection,
+    if (createAlbumFromSelection) {
+        var name by remember { mutableStateOf("新相册") }
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { createAlbumFromSelection = false },
-            offset = formOffset
-        ) {
-            var name by remember { mutableStateOf("新相册") }
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text("新建相册", fontSize = 15.sp)
-                Spacer(Modifier.height(8.dp))
+            title = { Text("新建相册") },
+            text = {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { createAlbumFromSelection = false }) { Text("取消") }
-                    TextButton(onClick = {
-                        var target = name.ifBlank { "新相册" }
-                        if (target == "全部照片" || target == "视频" || target == "全部") target = "新相册"
-                        val picked = photos.filter { selected.contains(it.absolutePath) }
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                val dir = File(albumsRoot(ctx), target).apply { mkdirs() }
-                                picked.forEach { f ->
-                                    var out = File(dir, f.name)
-                                    var i = 1
-                                    while (out.exists()) {
-                                        out = File(dir, "${f.nameWithoutExtension}_${i++}.${f.extension}")
-                                    }
-                                    if (!f.renameTo(out)) {
-                                        runCatching {
-                                            f.copyTo(out, overwrite = false)
-                                            f.delete()
-                                        }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    var target = name.ifBlank { "新相册" }
+                    if (target == "全部照片" || target == "视频" || target == "全部") target = "新相册"
+                    val picked = photos.filter { selected.contains(it.absolutePath) }
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            val dir = File(albumsRoot(ctx), target).apply { mkdirs() }
+                            picked.forEach { f ->
+                                var out = File(dir, f.name)
+                                var i = 1
+                                while (out.exists()) {
+                                    out = File(dir, "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                                }
+                                if (!f.renameTo(out)) {
+                                    runCatching {
+                                        f.copyTo(out, overwrite = false)
+                                        f.delete()
                                     }
                                 }
                             }
-                            createAlbumFromSelection = false
-                            selecting = false
-                            selected = emptySet()
-                            onAlbumsChanged()
                         }
-                    }) { Text("创建") }
-                }
-            }
-        }
+                        createAlbumFromSelection = false
+                        selecting = false
+                        selected = emptySet()
+                        onAlbumsChanged()
+                    }
+                }) { Text("创建") }
+            },
+            dismissButton = { TextButton(onClick = { createAlbumFromSelection = false }) { Text("取消") } }
+        )
     }
 
     val index = viewerIndex
@@ -1410,40 +1409,37 @@ private fun PhotoViewerDialog(
     }
 
     val ren = renameFor
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        DropdownMenu(
-            expanded = ren != null,
-            onDismissRequest = { renameFor = null }
-        ) {
-            if (ren != null) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text("重命名", fontSize = 15.sp)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = renameText,
-                        onValueChange = { renameText = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { renameFor = null }) { Text("取消") }
-                        TextButton(onClick = {
-                            val ext = ren.extension
-                            val name = renameText.ifBlank { ren.nameWithoutExtension }
-                            val target = File(ren.parentFile, if (ext.isBlank()) name else "$name.$ext")
-                            if (target.absolutePath != ren.absolutePath && !target.exists()) {
-                                ren.renameTo(target)
-                                Toast.makeText(ctx, "已重命名", Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(ctx, "名称无效或已存在", Toast.LENGTH_SHORT).show()
-                            }
-                            renameFor = null
-                        }) { Text("确定") }
+    if (ren != null) {
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
+            onDismissRequest = { renameFor = null },
+            title = { Text("重命名") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ext = ren.extension
+                    val name = renameText.ifBlank { ren.nameWithoutExtension }
+                    val target = File(ren.parentFile, if (ext.isBlank()) name else "$name.$ext")
+                    if (target.absolutePath != ren.absolutePath && !target.exists()) {
+                        ren.renameTo(target)
+                        Toast.makeText(ctx, "已重命名", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(ctx, "名称无效或已存在", Toast.LENGTH_SHORT).show()
                     }
-                }
-            }
-        }
+                    renameFor = null
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { renameFor = null }) { Text("取消") } }
+        )
     }
 
     val info = infoFor
@@ -2078,49 +2074,54 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var extractEnc by remember { mutableStateOf(pPrefs.getString("extract_encoding", "GBK") ?: "GBK") }
         var deleteAfter by remember { mutableStateOf(pPrefs.getBoolean("delete", false)) }
         var splitMb by remember { mutableStateOf(pPrefs.getString("split", "") ?: "") }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        DropdownMenu(
-            expanded = showCompressSettings,
-            onDismissRequest = { showCompressSettings = false }
-        ) {
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
+            onDismissRequest = { showCompressSettings = false },
+            title = { Text("压缩 / 解压设置") },
+            text = {
                 Column(
                     Modifier
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .heightIn(max = 420.dp)
+                        .heightIn(max = 400.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
-                    Text("压缩设置", fontSize = 15.sp)
-                    Spacer(Modifier.height(8.dp))
                     Text("默认格式", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Fmt.values().forEach { f -> androidx.compose.material3.FilterChip(selected = fmt == f, onClick = { fmt = f }, label = { Text(f.label, fontSize = 12.sp) }) }
+                        Fmt.values().forEach { f -> SortChip(f.label, fmt == f) { fmt = f } }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     Text("压缩级别", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        androidx.compose.material3.FilterChip(selected = level == 0, onClick = { level = 0 }, label = { Text("存储", fontSize = 12.sp) })
-                        androidx.compose.material3.FilterChip(selected = level == 5, onClick = { level = 5 }, label = { Text("标准", fontSize = 12.sp) })
-                        androidx.compose.material3.FilterChip(selected = level == 9, onClick = { level = 9 }, label = { Text("最大", fontSize = 12.sp) })
+                        SortChip("存储", level == 0) { level = 0 }
+                        SortChip("标准", level == 5) { level = 5 }
+                        SortChip("最大", level == 9) { level = 9 }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     Text("压缩编码", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        androidx.compose.material3.FilterChip(selected = encoding == "UTF-8", onClick = { encoding = "UTF-8" }, label = { Text("UTF-8", fontSize = 12.sp) })
-                        androidx.compose.material3.FilterChip(selected = encoding == "GBK", onClick = { encoding = "GBK" }, label = { Text("GBK", fontSize = 12.sp) })
+                        SortChip("UTF-8", encoding == "UTF-8") { encoding = "UTF-8" }
+                        SortChip("GBK", encoding == "GBK") { encoding = "GBK" }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     Text("解压编码", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        androidx.compose.material3.FilterChip(selected = extractEnc == "GBK", onClick = { extractEnc = "GBK" }, label = { Text("GBK", fontSize = 12.sp) })
-                        androidx.compose.material3.FilterChip(selected = extractEnc == "UTF-8", onClick = { extractEnc = "UTF-8" }, label = { Text("UTF-8", fontSize = 12.sp) })
+                        SortChip("GBK", extractEnc == "GBK") { extractEnc = "GBK" }
+                        SortChip("UTF-8", extractEnc == "UTF-8") { extractEnc = "UTF-8" }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
                         value = splitMb,
                         onValueChange = { splitMb = it.filter { c -> c.isDigit() } },
-                        label = { Text("默认分卷 MB（仅 ZIP，可空）") },
-                        singleLine = true
+                        label = { Text("默认分卷 MB（仅 ZIP，可空）", fontSize = 13.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         androidx.compose.material3.Checkbox(
                             checked = deleteAfter,
@@ -2128,55 +2129,50 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                         )
                         Text("压缩后删除源文件", fontSize = 13.sp)
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { showCompressSettings = false }) { Text("取消") }
-                        TextButton(onClick = {
-                            pPrefs.edit()
-                                .putInt("fmt", fmt.ordinal)
-                                .putInt("level", level)
-                                .putString("encoding", encoding)
-                                .putString("extract_encoding", extractEnc)
-                                .putString("split", splitMb)
-                                .putBoolean("delete", deleteAfter)
-                                .apply()
-                            showCompressSettings = false
-                        }) { Text("保存") }
-                    }
                 }
-        }
-        }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pPrefs.edit()
+                        .putInt("fmt", fmt.ordinal)
+                        .putInt("level", level)
+                        .putString("encoding", encoding)
+                        .putString("extract_encoding", extractEnc)
+                        .putString("split", splitMb)
+                        .putBoolean("delete", deleteAfter)
+                        .apply()
+                    showCompressSettings = false
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showCompressSettings = false }) { Text("取消") } }
+        )
     }
 
     val albumSource = pendingAlbumSource
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        DropdownMenu(
-            expanded = albumSource != null,
+    if (albumSource != null) {
+        var name by remember(albumSource) { mutableStateOf(albumSource.name) }
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
             onDismissRequest = { pendingAlbumSource = null },
-            offset = formOffset
-        ) {
-            if (albumSource != null) {
-                var name by remember(albumSource) { mutableStateOf(albumSource.name) }
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text("导入到相册", fontSize = 15.sp)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { pendingAlbumSource = null }) { Text("取消") }
-                        TextButton(onClick = {
-                            pendingAlbumSource = null
-                            importToAlbum(albumSource, name.ifBlank { "相册" })
-                        }) { Text("导入") }
-                    }
-                }
-            }
-        }
+            title = { Text("导入到相册") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingAlbumSource = null
+                    importToAlbum(albumSource, name.ifBlank { "相册" })
+                }) { Text("导入") }
+            },
+            dismissButton = { TextButton(onClick = { pendingAlbumSource = null }) { Text("取消") } }
+        )
     }
 
     val extract = extractTarget
@@ -2321,39 +2317,36 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
 
     val rename = renameFile
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        DropdownMenu(
-            expanded = rename != null,
-            onDismissRequest = { renameFile = null }
-        ) {
-            if (rename != null) {
-                var name by remember(rename) { mutableStateOf(rename.name) }
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text("重命名", fontSize = 15.sp)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { renameFile = null }) { Text("取消") }
-                        TextButton(onClick = {
-                            renameFile = null
-                            val target = File(rename.parentFile, name)
-                            if (target.exists()) {
-                                Toast.makeText(ctx, "同名文件已存在", Toast.LENGTH_SHORT).show()
-                            } else {
-                                rename.renameTo(target)
-                                refresh++
-                            }
-                        }) { Text("确定") }
+    if (rename != null) {
+        var name by remember(rename) { mutableStateOf(rename.name) }
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
+            onDismissRequest = { renameFile = null },
+            title = { Text("重命名") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    renameFile = null
+                    val target = File(rename.parentFile, name)
+                    if (target.exists()) {
+                        Toast.makeText(ctx, "同名文件已存在", Toast.LENGTH_SHORT).show()
+                    } else {
+                        rename.renameTo(target)
+                        refresh++
                     }
-                }
-            }
-        }
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { renameFile = null }) { Text("取消") } }
+        )
     }
 
     val props = propsFile
