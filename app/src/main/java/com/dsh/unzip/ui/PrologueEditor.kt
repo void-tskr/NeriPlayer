@@ -425,9 +425,3 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
             }
         }
     }
-}
-                )
-            }
-        }
-    }
-}
