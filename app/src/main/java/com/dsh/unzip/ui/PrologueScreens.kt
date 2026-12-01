@@ -1363,36 +1363,40 @@ private fun PhotoViewerDialog(
     }
 
     val ren = renameFor
-    if (ren != null) {
-        CleanAlertDialog(
-            modifier = Modifier,
-            icon = null,
-            properties = DialogProperties(),
-            onDismissRequest = { renameFor = null },
-            title = { Text("重命名") },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val ext = ren.extension
-                    val name = renameText.ifBlank { ren.nameWithoutExtension }
-                    val target = File(ren.parentFile, if (ext.isBlank()) name else "$name.$ext")
-                    if (target.absolutePath != ren.absolutePath && !target.exists()) {
-                        ren.renameTo(target)
-                        Toast.makeText(ctx, "已重命名", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(ctx, "名称无效或已存在", Toast.LENGTH_SHORT).show()
+    Box(Modifier.fillMaxWidth()) {
+        DropdownMenu(
+            expanded = ren != null,
+            onDismissRequest = { renameFor = null }
+        ) {
+            if (ren != null) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text("重命名", fontSize = 15.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { renameFor = null }) { Text("取消") }
+                        TextButton(onClick = {
+                            val ext = ren.extension
+                            val name = renameText.ifBlank { ren.nameWithoutExtension }
+                            val target = File(ren.parentFile, if (ext.isBlank()) name else "$name.$ext")
+                            if (target.absolutePath != ren.absolutePath && !target.exists()) {
+                                ren.renameTo(target)
+                                Toast.makeText(ctx, "已重命名", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(ctx, "名称无效或已存在", Toast.LENGTH_SHORT).show()
+                            }
+                            renameFor = null
+                        }) { Text("确定") }
                     }
-                    renameFor = null
-                }) { Text("确定") }
-            },
-            dismissButton = { TextButton(onClick = { renameFor = null }) { Text("取消") } }
-        )
+                }
+            }
+        }
     }
 
     val info = infoFor
@@ -2260,29 +2264,39 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
 
     val rename = renameFile
-    if (rename != null) {
-        var name by remember(rename) { mutableStateOf(rename.name) }
-        CleanAlertDialog(
-            modifier = Modifier,
-            icon = null,
-            properties = DialogProperties(),
-            onDismissRequest = { renameFile = null },
-            title = { Text("重命名") },
-            text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
-            confirmButton = {
-                TextButton(onClick = {
-                    renameFile = null
-                    val target = File(rename.parentFile, name)
-                    if (target.exists()) {
-                        Toast.makeText(ctx, "同名文件已存在", Toast.LENGTH_SHORT).show()
-                    } else {
-                        rename.renameTo(target)
-                        refresh++
+    Box(Modifier.fillMaxWidth()) {
+        DropdownMenu(
+            expanded = rename != null,
+            onDismissRequest = { renameFile = null }
+        ) {
+            if (rename != null) {
+                var name by remember(rename) { mutableStateOf(rename.name) }
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text("重命名", fontSize = 15.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { renameFile = null }) { Text("取消") }
+                        TextButton(onClick = {
+                            renameFile = null
+                            val target = File(rename.parentFile, name)
+                            if (target.exists()) {
+                                Toast.makeText(ctx, "同名文件已存在", Toast.LENGTH_SHORT).show()
+                            } else {
+                                rename.renameTo(target)
+                                refresh++
+                            }
+                        }) { Text("确定") }
                     }
-                }) { Text("确定") }
-            },
-            dismissButton = { TextButton(onClick = { renameFile = null }) { Text("取消") } }
-        )
+                }
+            }
+        }
     }
 
     val props = propsFile
