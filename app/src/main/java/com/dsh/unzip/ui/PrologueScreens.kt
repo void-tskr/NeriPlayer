@@ -1108,48 +1108,54 @@ private fun AlbumDetailScreen(
         )
     }
 
-    if (createAlbumFromSelection) {
-        var name by remember { mutableStateOf("新相册") }
-        CleanAlertDialog(
-            modifier = Modifier,
-            icon = null,
-            properties = DialogProperties(),
-            onDismissRequest = { createAlbumFromSelection = false },
-            title = { Text("新建相册") },
-            text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true) },
-            confirmButton = {
-                TextButton(onClick = {
-                    var target = name.ifBlank { "新相册" }
-                    if (target == "全部照片" || target == "视频" || target == "全部") target = "新相册"
-                    val picked = album.photos.filter { selected.contains(it.absolutePath) }
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            val dir = File(albumsRoot(ctx), target).apply { mkdirs() }
-                            picked.forEach { f ->
-                                var out = File(dir, f.name)
-                                var i = 1
-                                while (out.exists()) {
-                                    out = File(dir, "${f.nameWithoutExtension}_${i++}.${f.extension}")
-                                }
-                                if (!f.renameTo(out)) {
-                                    runCatching {
-                                        f.copyTo(out, overwrite = false)
-                                        f.delete()
+    Box(Modifier.fillMaxWidth()) {
+        DropdownMenu(
+            expanded = createAlbumFromSelection,
+            onDismissRequest = { createAlbumFromSelection = false }
+        ) {
+            var name by remember { mutableStateOf("新相册") }
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("新建相册", fontSize = 15.sp)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { createAlbumFromSelection = false }) { Text("取消") }
+                    TextButton(onClick = {
+                        var target = name.ifBlank { "新相册" }
+                        if (target == "全部照片" || target == "视频" || target == "全部") target = "新相册"
+                        val picked = photos.filter { selected.contains(it.absolutePath) }
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                val dir = File(albumsRoot(ctx), target).apply { mkdirs() }
+                                picked.forEach { f ->
+                                    var out = File(dir, f.name)
+                                    var i = 1
+                                    while (out.exists()) {
+                                        out = File(dir, "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                                    }
+                                    if (!f.renameTo(out)) {
+                                        runCatching {
+                                            f.copyTo(out, overwrite = false)
+                                            f.delete()
+                                        }
                                     }
                                 }
                             }
+                            createAlbumFromSelection = false
+                            selecting = false
+                            selected = emptySet()
+                            onAlbumsChanged()
                         }
-                        createAlbumFromSelection = false
-                        selecting = false
-                        selected = emptySet()
-                        onAlbumsChanged()
-                    }
-                }) { Text("创建") }
-            },
-            dismissButton = {
-                TextButton(onClick = { createAlbumFromSelection = false }) { Text("取消") }
+                    }) { Text("创建") }
+                }
             }
-        )
+        }
     }
 
     val index = viewerIndex
