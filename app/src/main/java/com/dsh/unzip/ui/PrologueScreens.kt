@@ -1998,7 +1998,11 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 
     if (showCreate) {
         Dialog(onDismissRequest = { showCreate = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) , modifier = Modifier.padding(horizontal = 16.dp) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            ) {
                 Column(Modifier.padding(vertical = 8.dp)) {
                     Text(
                         "新建 / 导入",
