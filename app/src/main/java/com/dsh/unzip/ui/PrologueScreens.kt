@@ -2084,29 +2084,33 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
 
     val albumSource = pendingAlbumSource
-    if (albumSource != null) {
-        var name by remember(albumSource) { mutableStateOf(albumSource.name) }
-        CleanAlertDialog(
-            modifier = Modifier,
-            icon = null,
-            properties = DialogProperties(),
-            onDismissRequest = { pendingAlbumSource = null },
-            title = { Text("导入到相册") },
-            text = {
-                Column {
-                    Text("相册名称", fontSize = 12.sp)
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true)
+    Box(Modifier.fillMaxWidth()) {
+        DropdownMenu(
+            expanded = albumSource != null,
+            onDismissRequest = { pendingAlbumSource = null }
+        ) {
+            if (albumSource != null) {
+                var name by remember(albumSource) { mutableStateOf(albumSource.name) }
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text("导入到相册", fontSize = 15.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { pendingAlbumSource = null }) { Text("取消") }
+                        TextButton(onClick = {
+                            pendingAlbumSource = null
+                            importToAlbum(albumSource, name.ifBlank { "相册" })
+                        }) { Text("导入") }
+                    }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingAlbumSource = null
-                    importToAlbum(albumSource, name.ifBlank { "相册" })
-                }) { Text("导入") }
-            },
-            dismissButton = { TextButton(onClick = { pendingAlbumSource = null }) { Text("取消") } }
-        )
+            }
+        }
     }
 
     val extract = extractTarget
