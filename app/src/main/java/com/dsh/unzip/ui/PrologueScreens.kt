@@ -843,11 +843,17 @@ private fun AlbumDetailScreen(
         enterX.animateTo(0f, androidx.compose.animation.core.tween(260))
     }
 
+    val goBack: () -> Unit = {
+        scope.launch {
+            enterX.animateTo(1f, androidx.compose.animation.core.tween(180))
+            onBack()
+        }
+    }
     BackHandler(enabled = selecting) {
         selecting = false
         selected = emptySet()
     }
-    BackHandler(enabled = !selecting) { onBack() }
+    BackHandler(enabled = !selecting) { goBack() }
 
     Column(
         modifier = Modifier
@@ -869,7 +875,7 @@ private fun AlbumDetailScreen(
                     selecting = false
                     selected = emptySet()
                 } else {
-                    onBack()
+                    goBack()
                 }
             }) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
