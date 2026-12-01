@@ -1286,9 +1286,14 @@ private fun PhotoViewerDialog(
 
     val moreFile = if (showMore) current else null
     if (moreFile != null) {
-        Dialog(onDismissRequest = { showMore = false }) {
-            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Column(Modifier.padding(vertical = 8.dp)) {
+        CleanAlertDialog(
+            onDismissRequest = { showMore = false },
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
+            title = { Text("更多") },
+            text = {
+                Column {
                     MoreItem("添加到相册") { showMore = false; addToAlbumFor = moreFile }
                     MoreItem("设为背景图") {
                         showMore = false
@@ -1314,8 +1319,10 @@ private fun PhotoViewerDialog(
                         renameText = moreFile.nameWithoutExtension
                     }
                 }
-            }
-        }
+            },
+            confirmButton = { TextButton(onClick = { showMore = false }) { Text("关闭") } },
+            dismissButton = null
+        )
     }
 
     val addFile = addToAlbumFor
@@ -2019,18 +2026,14 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
 
     if (showCreate) {
-        Dialog(onDismissRequest = { showCreate = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            ) {
-                Column(Modifier.padding(vertical = 8.dp)) {
-                    Text(
-                        "新建 / 导入",
-                        fontSize = 15.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                    )
+        CleanAlertDialog(
+            onDismissRequest = { showCreate = false },
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
+            title = { Text("新建 / 导入", fontSize = 15.sp) },
+            text = {
+                Column {
                     if (FileClip.file != null || FileClip.files.isNotEmpty()) {
                         MenuRow(if (FileClip.cut) "粘贴（移动）" else "粘贴（复制）") {
                             showCreate = false
@@ -2077,8 +2080,10 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                         importPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                     }
                 }
-            }
-        }
+            },
+            confirmButton = { TextButton(onClick = { showCreate = false }) { Text("取消") } },
+            dismissButton = null
+        )
     }
 
     val albumSource = pendingAlbumSource
