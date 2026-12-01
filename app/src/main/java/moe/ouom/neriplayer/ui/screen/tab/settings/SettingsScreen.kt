@@ -1198,35 +1198,39 @@ internal fun SettingsScreen(
                         },
 
                         SettingsPage.MusicHub to {
-                            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsPageGroupCard(
+                            item {                            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsPageGroupCard(
                                 pages = moe.ouom.neriplayer.ui.screen.tab.settings.page.PrologueMusicPages,
                                 onPageClick = { page -> navigation.activePage = page },
                                 modifier = Modifier,
                                 selectedPage = null
-                            )
+                            )                            }
+
                         },
 
                         SettingsPage.Appearance to {
-                            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsPageGroupCard(
+                            item {                            moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsPageGroupCard(
                                 pages = moe.ouom.neriplayer.ui.screen.tab.settings.page.PrologueAppearancePages,
                                 onPageClick = { page -> navigation.activePage = page },
                                 modifier = Modifier,
                                 selectedPage = null
-                            )
+                            )                            }
+
                         },
 
                         SettingsPage.AlbumFiles to {
-                            com.dsh.unzip.ui.PrologueAlbumFileSettings()
+                            item {                            com.dsh.unzip.ui.PrologueAlbumFileSettings()                            }
+
                         },
 
                         SettingsPage.Pet to {
-                            com.dsh.unzip.ui.PrologueInfoRows(
+                            item {                            com.dsh.unzip.ui.PrologueInfoRows(
                                 listOf(
                                     "桌面宠物" to "下一版接入",
                                     "宠物包" to "支持导入 .zip 宠物包",
                                     "显示位置" to "可拖动，贴边吸附"
                                 )
-                            )
+                            )                            }
+
                         },
 
                         SettingsPage.About to {
