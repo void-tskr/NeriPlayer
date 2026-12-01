@@ -1951,15 +1951,15 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         var extractEnc by remember { mutableStateOf(pPrefs.getString("extract_encoding", "GBK") ?: "GBK") }
         var deleteAfter by remember { mutableStateOf(pPrefs.getBoolean("delete", false)) }
         var splitMb by remember { mutableStateOf(pPrefs.getString("split", "") ?: "") }
-        Dialog(onDismissRequest = { showCompressSettings = false }) {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.padding(horizontal = 20.dp)
-            ) {
-                Column(Modifier.padding(20.dp)) {
-                    Text("压缩设置", fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(12.dp))
+        CleanAlertDialog(
+            onDismissRequest = { showCompressSettings = false },
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
+            title = { Text("压缩设置", fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+            text = {
+                Column {
+                    Spacer(Modifier.height(4.dp))
                     Text("默认格式", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Fmt.values().forEach { f -> SortChip(f.label, fmt == f) { fmt = f } }
@@ -1997,23 +1997,25 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                         )
                         Text("压缩后删除源文件", fontSize = 13.sp)
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { showCompressSettings = false }) { Text("取消") }
-                        TextButton(onClick = {
-                            pPrefs.edit()
-                                .putInt("fmt", fmt.ordinal)
-                                .putInt("level", level)
-                                .putString("encoding", encoding)
-                                .putString("extract_encoding", extractEnc)
-                                .putString("split", splitMb)
-                                .putBoolean("delete", deleteAfter)
-                                .apply()
-                            showCompressSettings = false
-                        }) { Text("保存") }
-                    }
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pPrefs.edit()
+                        .putInt("fmt", fmt.ordinal)
+                        .putInt("level", level)
+                        .putString("encoding", encoding)
+                        .putString("extract_encoding", extractEnc)
+                        .putString("split", splitMb)
+                        .putBoolean("delete", deleteAfter)
+                        .apply()
+                    showCompressSettings = false
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCompressSettings = false }) { Text("取消") }
             }
-        }
+        )
     }
 
     if (showCreate) {
