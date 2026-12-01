@@ -2450,29 +2450,12 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 
 @Composable
 private fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f)
-        else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-        ),
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .clickable { onClick() }
-    ) {
-        Text(
-            label,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
-            else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
+    androidx.compose.material3.FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, fontSize = 12.sp) }
+    )
 }
-
 @Composable
 private fun MenuRow(label: String, onClick: () -> Unit) {
     DropdownMenuItem(
