@@ -1230,6 +1230,34 @@ private fun PhotoViewerDialog(
             ) { page ->
                 ZoomableImage(photos[page], { zoomed = it }, onTap = { showChrome = !showChrome })
             }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(120.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                                androidx.compose.ui.graphics.Color.Transparent
+                            )
+                        )
+                    )
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(
+                                androidx.compose.ui.graphics.Color.Transparent,
+                                MaterialTheme.colorScheme.background.copy(alpha = 0.92f)
+                            )
+                        )
+                    )
+            )
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = showChrome,
