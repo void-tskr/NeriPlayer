@@ -1197,7 +1197,7 @@ internal fun SettingsScreen(
                             )
                         },
 
-                        SettingsPage.MusicHub to @Composable {
+                        SettingsPage.MusicHub to {
                             moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsPageGroupCard(
                                 pages = moe.ouom.neriplayer.ui.screen.tab.settings.page.PrologueMusicPages,
                                 onPageClick = { page -> navigation.activePage = page },
@@ -1206,7 +1206,7 @@ internal fun SettingsScreen(
                             )
                         },
 
-                        SettingsPage.Appearance to @Composable {
+                        SettingsPage.Appearance to {
                             moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsPageGroupCard(
                                 pages = moe.ouom.neriplayer.ui.screen.tab.settings.page.PrologueAppearancePages,
                                 onPageClick = { page -> navigation.activePage = page },
@@ -1215,11 +1215,11 @@ internal fun SettingsScreen(
                             )
                         },
 
-                        SettingsPage.AlbumFiles to @Composable {
+                        SettingsPage.AlbumFiles to {
                             com.dsh.unzip.ui.PrologueAlbumFileSettings()
                         },
 
-                        SettingsPage.Pet to @Composable {
+                        SettingsPage.Pet to {
                             com.dsh.unzip.ui.PrologueInfoRows(
                                 listOf(
                                     "桌面宠物" to "下一版接入",
