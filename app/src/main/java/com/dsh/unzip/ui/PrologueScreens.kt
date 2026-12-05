@@ -1277,12 +1277,21 @@ private fun PhotoViewerDialog(
                 exit = androidx.compose.animation.fadeOut()
             ) {
                 Column(Modifier.fillMaxSize()) {
+                    moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassSurface(
+                        role = moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole.BottomNavigation,
+                        shape = RoundedCornerShape(18.dp),
+                        fallbackColor = Color.Black.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                    ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = Color.White)
@@ -1302,6 +1311,7 @@ private fun PhotoViewerDialog(
                         IconButton(onClick = { current?.let { shareFile(ctx, it) } }) {
                             Icon(Icons.Outlined.Share, contentDescription = "分享", tint = Color.White)
                         }
+                    }
                     }
                     Spacer(Modifier.weight(1f))
                     Box(Modifier.fillMaxWidth()) {
