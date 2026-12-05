@@ -1402,6 +1402,7 @@ private fun PhotoViewerDialog(
                             moe.ouom.neriplayer.navigation.Destinations.PrologueViewer4 to Icons.Outlined.MoreVert
                         ),
                         currentDestination = null,
+                        showLabels = false,
                         onItemSelected = { dest ->
                             when (dest) {
                                 moe.ouom.neriplayer.navigation.Destinations.PrologueViewer0 ->

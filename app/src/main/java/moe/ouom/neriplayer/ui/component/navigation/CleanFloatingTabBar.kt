@@ -83,7 +83,8 @@ internal fun CleanFloatingTabBar(
     items: List<Pair<Destinations, ImageVector>>,
     currentDestination: NavDestination?,
     onItemSelected: (Destinations) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showLabels: Boolean = true
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -188,7 +189,7 @@ internal fun CleanFloatingTabBar(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        TabGlyph(dest, icon, selected, label)
+                        TabGlyph(dest, icon, selected, label, showLabels)
                     }
                 }
             }
@@ -210,13 +211,15 @@ private fun TabGlyph(
     dest: Destinations,
     icon: ImageVector,
     selected: Boolean,
-    label: String
+    label: String,
+    showLabel: Boolean = true
 ) {
     val colors = MaterialTheme.colorScheme
     val tint = if (selected) colors.primary else colors.onSurface.copy(alpha = 0.72f)
     CompositionLocalProvider(LocalContentColor provides tint) {
         CleanTabIcon(dest, icon, selected, label)
     }
+    if (showLabel) {
     Text(
         text = label,
         style = MaterialTheme.typography.labelSmall.copy(
@@ -228,6 +231,7 @@ private fun TabGlyph(
         softWrap = false,
         overflow = TextOverflow.Ellipsis
     )
+    }
 }
 
 private class LensHost {
