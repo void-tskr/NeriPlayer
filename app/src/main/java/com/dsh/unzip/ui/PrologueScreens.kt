@@ -1920,6 +1920,41 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                             showCreate = false
                             importPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                         }
+                        MenuRow("从相册导入") {
+                            showCreate = false
+                            showAlbumImport = true
+                        }
+                        MenuRow("压缩 / 解压设置") {
+                            showCreate = false
+                            showCompressSettings = true
+                        }
+                    }
+                    DropdownMenu(expanded = showAlbumImport, onDismissRequest = { showAlbumImport = false }) {
+                        val list = remember(showAlbumImport) { loadAlbums(ctx).filter { !it.builtin } }
+                        if (list.isEmpty()) {
+                            MenuRow("还没有相册") { showAlbumImport = false }
+                        } else {
+                            list.forEach { al ->
+                                MenuRow(al.name + "（${al.photos.size}）") {
+                                    showAlbumImport = false
+                                    scope.launch {
+                                        val n = withContext(Dispatchers.IO) {
+                                            al.photos.forEach { f ->
+                                                var out = File(cwd, f.name)
+                                                var i = 1
+                                                while (out.exists()) {
+                                                    out = File(cwd, "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                                                }
+                                                runCatching { f.copyTo(out, overwrite = false) }
+                                            }
+                                            al.photos.size
+                                        }
+                                        refresh++
+                                        Toast.makeText(ctx, "已从「${al.name}」导入 $n 张", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1933,43 +1968,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         ) {
             FileKind.entries.take(6).forEach { k ->
                 SortChip(k.label, kind == k) { kind = k }
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Box {
-                TextButton(onClick = { showAlbumImport = true }) {
-                    Text("从相册导入", fontSize = 12.sp)
-                }
-                DropdownMenu(expanded = showAlbumImport, onDismissRequest = { showAlbumImport = false }) {
-                    val list = remember(showAlbumImport) { loadAlbums(ctx).filter { !it.builtin } }
-                    if (list.isEmpty()) {
-                        MenuRow("还没有相册") { showAlbumImport = false }
-                    } else {
-                        list.forEach { al ->
-                            MenuRow(al.name + "（${al.photos.size}）") {
-                                showAlbumImport = false
-                                scope.launch {
-                                    val n = withContext(Dispatchers.IO) {
-                                        al.photos.forEach { f ->
-                                            var out = File(cwd, f.name)
-                                            var i = 1
-                                            while (out.exists()) {
-                                                out = File(cwd, "${f.nameWithoutExtension}_${i++}.${f.extension}")
-                                            }
-                                            runCatching { f.copyTo(out, overwrite = false) }
-                                        }
-                                        al.photos.size
-                                    }
-                                    refresh++
-                                    Toast.makeText(ctx, "已从「${al.name}」导入 $n 张", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            TextButton(onClick = { showCompressSettings = true }) {
-                Text("压缩 / 解压设置", fontSize = 12.sp)
             }
         }
 
