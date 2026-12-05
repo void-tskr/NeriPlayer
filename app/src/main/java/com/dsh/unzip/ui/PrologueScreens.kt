@@ -1908,7 +1908,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            FileKind.values().forEach { k ->
+            FileKind.entries.take(6).forEach { k ->
                 SortChip(k.label, kind == k) { kind = k }
             }
         }
