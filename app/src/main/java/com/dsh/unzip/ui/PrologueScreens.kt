@@ -668,7 +668,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     ) {
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("相册", fontSize = 28.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text("相册", fontSize = 24.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             IconButton(onClick = { showAddSheet = true }) {
                 Icon(Icons.Outlined.Add, contentDescription = "导入图片")
             }
@@ -1750,7 +1750,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("文件管理", fontSize = 28.sp, fontWeight = FontWeight.Medium)
+                Text("文件管理", fontSize = 24.sp, fontWeight = FontWeight.Medium)
                 Text(
                     (if (favoritesOnly) "收藏 · ${entries.size} 项" else "${entries.size} 项 · ${humanSize(entries.sumOf { if (it.isDirectory) 0L else it.length() })}"),
                     fontSize = 13.sp,
@@ -1950,6 +1950,16 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             }
         }
 
+        if (entries.isEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().padding(top = 48.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("这里还没有文件", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+                TextButton(onClick = { showCreate = true }) { Text("＋ 新建") }
+            }
+        }
         LazyColumn(
             contentPadding = PaddingValues(bottom = 160.dp),
             modifier = Modifier.fillMaxSize()
