@@ -842,6 +842,7 @@ private fun AlbumDetailScreen(
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var createAlbumFromSelection by remember { mutableStateOf(false) }
+    var showAlbumMore by remember { mutableStateOf(false) }
     var moveDialog by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -991,11 +992,9 @@ private fun AlbumDetailScreen(
 
     val albumActions = listOf(
         "删除" to Icons.Outlined.Delete,
-        "压缩" to Icons.Outlined.Archive,
-        "分享" to Icons.Outlined.Share,
-        "新建相册" to Icons.Outlined.Add,
         "移动" to Icons.Outlined.Folder,
-        "导出" to Icons.Outlined.InsertDriveFile
+        "分享" to Icons.Outlined.Share,
+        "更多" to Icons.Outlined.MoreVert
     )
     val albumActionHandler: (Int) -> Unit = { index ->
         val picked = photos.filter { selected.contains(it.absolutePath) }
@@ -1057,9 +1056,23 @@ private fun AlbumDetailScreen(
     }
     LaunchedEffect(selecting, selected.size) {
         if (selecting && selected.isNotEmpty()) {
-            PrologueChrome.enter(albumActions, albumActionHandler)
+            PrologueChrome.enter(albumActions) { idx ->
+                when (idx) {
+                    0 -> albumActionHandler(0)
+                    1 -> albumActionHandler(4)
+                    2 -> albumActionHandler(2)
+                    else -> showAlbumMore = true
+                }
+            }
         } else {
             PrologueChrome.exit()
+        }
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        DropdownMenu(expanded = showAlbumMore, onDismissRequest = { showAlbumMore = false }) {
+            MenuRow("压缩") { showAlbumMore = false; albumActionHandler(1) }
+            MenuRow("新建相册") { showAlbumMore = false; albumActionHandler(3) }
+            MenuRow("导出") { showAlbumMore = false; albumActionHandler(5) }
         }
     }
     DisposableEffect(Unit) {
