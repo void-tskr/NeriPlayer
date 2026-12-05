@@ -1245,12 +1245,12 @@ private fun PhotoViewerDialog(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(120.dp)
+                    .height(96.dp)
                     .align(Alignment.TopCenter)
                     .background(
                         androidx.compose.ui.graphics.Brush.verticalGradient(
                             listOf(
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                                Color.Black.copy(alpha = 0.55f),
                                 androidx.compose.ui.graphics.Color.Transparent
                             )
                         )
@@ -1259,13 +1259,13 @@ private fun PhotoViewerDialog(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(180.dp)
+                    .height(140.dp)
                     .align(Alignment.BottomCenter)
                     .background(
                         androidx.compose.ui.graphics.Brush.verticalGradient(
                             listOf(
                                 androidx.compose.ui.graphics.Color.Transparent,
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.92f)
+                                Color.Black.copy(alpha = 0.55f)
                             )
                         )
                     )
