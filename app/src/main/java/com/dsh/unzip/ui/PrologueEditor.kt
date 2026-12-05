@@ -375,11 +375,20 @@ fun ImageEditorDialog(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
                         }
                     }
                 }
-                Text("亮度", fontSize = 11.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("亮度", fontSize = 11.sp)
+                    Text("%+.2f".format(brightness), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Slider(value = brightness, onValueChange = { brightness = it }, valueRange = -0.5f..0.5f)
-                Text("对比度", fontSize = 11.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("对比度", fontSize = 11.sp)
+                    Text("%.2f".format(contrast), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Slider(value = contrast, onValueChange = { contrast = it }, valueRange = 0.5f..1.6f)
-                Text("饱和度", fontSize = 11.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("饱和度", fontSize = 11.sp)
+                    Text("%.2f".format(saturation), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Slider(value = saturation, onValueChange = { saturation = it }, valueRange = 0f..2f)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("原色", "鲜明", "柔和", "黑白").forEachIndexed { i, label ->
