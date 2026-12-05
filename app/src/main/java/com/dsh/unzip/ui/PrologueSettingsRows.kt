@@ -157,6 +157,12 @@ fun PrologueAlbumFileSettings() {
     }
 
     Column(Modifier.fillMaxWidth()) {
+        Text(
+            "存储",
+            fontSize = 17.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+        )
         androidx.compose.foundation.layout.Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
