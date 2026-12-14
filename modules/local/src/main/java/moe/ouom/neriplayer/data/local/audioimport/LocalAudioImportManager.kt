@@ -443,6 +443,7 @@ object LocalAudioImportManager {
             }
             add(MediaStore.MediaColumns.DATE_ADDED)
             add(MediaStore.MediaColumns.DATE_MODIFIED)
+            add(MediaStore.MediaColumns.MIME_TYPE)
             add("_data")
         }.toTypedArray()
         val selection = "${MediaStore.Audio.Media.IS_MUSIC}!=0"
@@ -508,6 +509,13 @@ object LocalAudioImportManager {
                         ?: idxDisplayName.takeIf { it >= 0 }?.let(cursor::getString)
                         ?: contentUri.lastPathSegment
                         ?: contentUri.toString()
+                    val mimeType = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                        .takeIf { it >= 0 && !cursor.isNull(it) }
+                        ?.let(cursor::getString)
+                    if (!isAcceptableAudioName(displayName, mimeType)) {
+                        NPLogger.d(TAG, "skip non-audio MediaStore row: name=$displayName, mime=$mimeType")
+                        continue
+                    }
                     val candidateReferences = buildList {
                         add(contentUri.toString())
                         resolvedFile?.absolutePath?.let(::add)
@@ -1307,3 +1315,21 @@ fun clippedExternalImportCount(
     distinctUriCount: Int,
     limit: Int = LocalAudioImportManager.MAX_EXTERNAL_IMPORT_COUNT
 ): Int = (distinctUriCount - limit.coerceAtLeast(0)).coerceAtLeast(0)
+
+
+/**
+ * 只接受明确的音频扩展名；无扩展名的文件（例如导出时丢了后缀的图片）一律跳过，
+ * 避免被 MediaStore 当成可播放音乐收进本地库。
+ */
+private val KNOWN_AUDIO_EXTENSIONS = setOf(
+    "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "oga", "wma", "amr",
+    "ape", "alac", "aiff", "aif", "m4b", "mid", "midi", "caf", "ac3", "dts",
+    "mka", "mp2", "mpga", "weba", "spx"
+)
+
+private fun isAcceptableAudioName(displayName: String, mimeType: String?): Boolean {
+    val ext = displayName.substringAfterLast('.', "").lowercase()
+    if (ext.isEmpty()) return false
+    if (ext in KNOWN_AUDIO_EXTENSIONS) return true
+    return !mimeType.isNullOrBlank() && mimeType.startsWith("audio/", ignoreCase = true)
+}

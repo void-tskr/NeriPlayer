@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -99,16 +101,22 @@ fun PrologueAddPhotosSheet(
         }
     }
 
-    moe.ouom.neriplayer.ui.component.overlay.CleanAlertDialog(
-        onDismissRequest = onDismiss,
-        modifier = Modifier,
-        icon = null,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        title = { Text("添加照片", fontSize = 17.sp, fontWeight = FontWeight.Medium) },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-        text = {
-            Column(Modifier.padding(horizontal = 4.dp)) {
+    moe.ouom.neriplayer.ui.component.overlay.DensityScaledModalBottomSheet(
+        onDismissRequest = onDismiss
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 16.dp)
+        ) {
+            Text(
+                "添加照片",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+            )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Tile("全部照片", Icons.Outlined.Add, Modifier.weight(1f)) { onPickSource("全部") }
                         Tile("私密相册", Icons.Outlined.Lock, Modifier.weight(1f)) {}
@@ -212,7 +220,6 @@ fun PrologueAddPhotosSheet(
                     }
             }
         }
-    )
 }
 
 @Composable

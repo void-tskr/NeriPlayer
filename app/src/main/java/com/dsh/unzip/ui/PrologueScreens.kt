@@ -486,7 +486,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         )
     }
 
-    val deleteTarget = deleteAlbum
+    val deleteTarget = deleteAlbum?.takeIf { !it.builtin }
     if (deleteTarget != null) {
         CleanAlertDialog(
             modifier = Modifier,
@@ -495,44 +495,41 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             onDismissRequest = { deleteAlbum = null },
             title = { Text("删除相册") },
             text = {
-                Text(
-                    "删除「${deleteTarget.name}」？\n\n仅删相册：照片移回全部照片\n连照片删除：照片一起删除"
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    runCatching {
-                        deleteTarget.dir.listFiles()?.forEach { f ->
-                            val same = File(albumsRoot(ctx), f.name)
-                            if (same.exists() && same.length() == f.length()) {
-                                f.delete()
-                            } else {
-                                var out = same
-                                var i = 1
-                                while (out.exists()) {
-                                    out = File(albumsRoot(ctx), "${f.nameWithoutExtension}_${i++}.${f.extension}")
-                                }
-                                if (!f.renameTo(out)) {
-                                    runCatching { f.copyTo(out, overwrite = false); f.delete() }
+                Column(Modifier.fillMaxWidth()) {
+                    Text("删除「${deleteTarget.name}」？\n\n仅删相册：照片移回全部照片\n连照片删除：照片一起删除")
+                    Spacer(Modifier.height(18.dp))
+                    ProloguePillButton("仅删相册", primary = true) {
+                        runCatching {
+                            deleteTarget.dir.listFiles()?.forEach { f ->
+                                val same = File(albumsRoot(ctx), f.name)
+                                if (same.exists() && same.length() == f.length()) {
+                                    f.delete()
+                                } else {
+                                    var out = same
+                                    var i = 1
+                                    while (out.exists()) {
+                                        out = File(albumsRoot(ctx), "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                                    }
+                                    if (!f.renameTo(out)) {
+                                        runCatching { f.copyTo(out, overwrite = false); f.delete() }
+                                    }
                                 }
                             }
                         }
-                    }
-                    deleteTarget.dir.deleteRecursively()
-                    deleteAlbum = null
-                    scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
-                }) { Text("仅删相册") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { deleteAlbum = null }) { Text("取消") }
-                    TextButton(onClick = {
                         deleteTarget.dir.deleteRecursively()
                         deleteAlbum = null
                         scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
-                    }) { Text("连照片删除", color = MaterialTheme.colorScheme.error) }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    ProloguePillButton("连照片删除", danger = true) {
+                        deleteTarget.dir.deleteRecursively()
+                        deleteAlbum = null
+                        scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
+                    }
                 }
-            }
+            },
+            confirmButton = {},
+            dismissButton = null
         )
     }
 
@@ -550,20 +547,48 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             onDismissRequest = { pendingImportUris = null },
             title = { Text("导入到（${importUris.size} 张）") },
             text = {
-                Column(Modifier.heightIn(max = 320.dp)) {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         targets.forEach { name ->
-                            Row(
-                                Modifier
+                            val selected = chosen == name && newName.isBlank()
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                                modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { chosen = name }
-                                    .padding(vertical = 9.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        chosen = name
+                                        newName = ""
+                                    }
                             ) {
-                                Text((if (chosen == name) "● " else "○ ") + name, fontSize = 14.sp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        name,
+                                        fontSize = 14.sp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (selected) {
+                                        Text("✓", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
@@ -571,39 +596,49 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val target = newName.ifBlank { chosen }
-                    val uris2 = importUris
-                    pendingImportUris = null
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                val dir = if (target == "全部照片") albumsRoot(ctx)
-                                else File(albumsRoot(ctx), target).apply { mkdirs() }
-                                uris2.forEach { uri ->
-                                    val n = displayNameOf(ctx, uri)
-                                    ctx.contentResolver.openInputStream(uri)?.use { input ->
-                                        var out = File(dir, n)
-                                        var i = 1
-                                        while (out.exists()) {
-                                            out = File(dir, "${n.substringBeforeLast('.')}_${i++}.${n.substringAfterLast('.', "jpg")}")
+                    if (newName.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "将新建相册：${newName.trim()}",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    ProloguePillButton("导入", primary = true) {
+                        val target = newName.ifBlank { chosen }
+                        val uris2 = importUris
+                        pendingImportUris = null
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val dir = if (target == "全部照片") albumsRoot(ctx)
+                                    else File(albumsRoot(ctx), target).apply { mkdirs() }
+                                    uris2.forEach { uri ->
+                                        val n = displayNameOf(ctx, uri)
+                                        ctx.contentResolver.openInputStream(uri)?.use { input ->
+                                            var out = File(dir, n)
+                                            var i = 1
+                                            while (out.exists()) {
+                                                out = File(dir, "${n.substringBeforeLast('.')}_${i++}.${n.substringAfterLast('.', "jpg")}")
+                                            }
+                                            out.outputStream().use { o -> input.copyTo(o) }
                                         }
-                                        out.outputStream().use { o -> input.copyTo(o) }
                                     }
                                 }
+                                albums = withContext(Dispatchers.IO) { loadAlbums(ctx) }
+                                Toast.makeText(ctx, "已导入到「$target」", Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                Toast.makeText(ctx, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
                             }
-                            albums = withContext(Dispatchers.IO) { loadAlbums(ctx) }
-                            Toast.makeText(ctx, "已导入到「$target」", Toast.LENGTH_SHORT).show()
-                        } catch (e: Exception) {
-                            Toast.makeText(ctx, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
                         }
                     }
-                }) { Text("导入") }
+                    Spacer(Modifier.height(10.dp))
+                    ProloguePillButton("取消") { pendingImportUris = null }
+                }
             },
-            dismissButton = { TextButton(onClick = { pendingImportUris = null }) { Text("取消") } }
+            confirmButton = {},
+            dismissButton = null
         )
     }
 
@@ -715,8 +750,8 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
                     AlbumCard(
                         info = info,
                         onClick = { openAlbum = info },
-                        onRename = { renameAlbum = info },
-                        onDelete = { deleteAlbum = info }
+                        onRename = { if (!info.builtin) renameAlbum = info },
+                        onDelete = { if (!info.builtin) deleteAlbum = info }
                     )
                 }
             }
@@ -737,7 +772,7 @@ private fun AlbumCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
-                .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true })
+                .combinedClickable(onClick = onClick, onLongClick = { if (!info.builtin) menuOpen = true })
         ) {
             Column(
                 modifier = Modifier
@@ -805,15 +840,17 @@ private fun AlbumCard(
                 Spacer(Modifier.height(4.dp))
             }
         }
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(
-                text = { Text("重命名") },
-                onClick = { menuOpen = false; onRename() }
-            )
-            DropdownMenuItem(
-                text = { Text("删除", color = MaterialTheme.colorScheme.error) },
-                onClick = { menuOpen = false; onDelete() }
-            )
+        if (!info.builtin) {
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("重命名") },
+                    onClick = { menuOpen = false; onRename() }
+                )
+                DropdownMenuItem(
+                    text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                    onClick = { menuOpen = false; onDelete() }
+                )
+            }
         }
     }
 }
@@ -923,12 +960,24 @@ private fun AlbumDetailScreen(
         }
 
         if (photos.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
                 Text(
-                    if (album.name == "视频") "还没有视频"
-                    else "还没有照片，点右上角 + 导入",
+                    if (album.name == "视频") "还没有视频" else "还没有照片",
+                    fontSize = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "回相册页，用右上角的 + 导入",
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = goBack) { Text("返回相册") }
             }
             return@Column
         }
@@ -1415,7 +1464,6 @@ private fun PhotoViewerDialog(
                             moe.ouom.neriplayer.navigation.Destinations.PrologueViewer4 to Icons.Outlined.MoreVert
                         ),
                         currentDestination = null,
-                        showLabels = false,
                         onItemSelected = { dest ->
                             when (dest) {
                                 moe.ouom.neriplayer.navigation.Destinations.PrologueViewer0 ->
@@ -2584,7 +2632,40 @@ private fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
             else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
-}@Composable
+}
+
+/** 弹窗底部的整宽胶囊按钮：主操作淡主色底、危险操作红字、其余中性。 */
+@Composable
+private fun ProloguePillButton(
+    text: String,
+    primary: Boolean = false,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    TextButton(
+        onClick = onClick,
+        shape = CircleShape,
+        colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+            containerColor = if (primary) colors.primary.copy(alpha = 0.14f)
+            else colors.onSurface.copy(alpha = 0.06f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+    ) {
+        Text(
+            text,
+            color = when {
+                danger -> colors.error
+                primary -> colors.primary
+                else -> colors.onSurface
+            }
+        )
+    }
+}
+
+@Composable
 private fun MenuRow(label: String, onClick: () -> Unit) {
     DropdownMenuItem(
         text = { Text(label, fontSize = 15.sp) },

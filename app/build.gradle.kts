@@ -113,7 +113,7 @@ android {
     println("buildUUID: $buildUUID")
 
     defaultConfig {
-        applicationId = "com.void.prologue.review"
+        applicationId = "com.void.prologue"
         versionCode = 10018
         versionName = "1.0.18"
         val inviteScheme = "neriplayer"
