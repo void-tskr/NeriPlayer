@@ -1218,19 +1218,21 @@ internal fun SettingsScreen(
                         },
 
                         SettingsPage.AlbumFiles to {
-                            item {                            com.dsh.unzip.ui.PrologueAlbumFileSettings()                            }
-
+                            miuixSettingsSectionCardItem("${selectedPage.name}:content") {
+                                com.dsh.unzip.ui.PrologueAlbumFileSettings()
+                            }
                         },
 
                         SettingsPage.Pet to {
-                            item {                            com.dsh.unzip.ui.PrologueInfoRows(
-                                listOf(
-                                    "桌面宠物" to "下一版接入",
-                                    "宠物包" to "支持导入 .zip 宠物包",
-                                    "显示位置" to "可拖动，贴边吸附"
+                            miuixSettingsSectionCardItem("${selectedPage.name}:content") {
+                                com.dsh.unzip.ui.PrologueInfoRows(
+                                    listOf(
+                                        "桌面宠物" to "下一版接入",
+                                        "宠物包" to "支持导入 .zip 宠物包",
+                                        "显示位置" to "可拖动，贴边吸附"
+                                    )
                                 )
-                            )                            }
-
+                            }
                         },
 
                         SettingsPage.About to {

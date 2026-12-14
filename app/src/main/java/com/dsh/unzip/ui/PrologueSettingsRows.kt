@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,7 +35,7 @@ fun PrologueInfoRows(items: List<Pair<String, String>>) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
                 Column {
                     Text(title, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
@@ -47,12 +46,6 @@ fun PrologueInfoRows(items: List<Pair<String, String>>) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
-            if (index != items.lastIndex) {
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                    modifier = Modifier.padding(start = 16.dp)
-                )
             }
         }
     }
@@ -171,7 +164,6 @@ fun PrologueAlbumFileSettings() {
                 Text("$albumCount 个相册 · $photoCount 张图片", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
         androidx.compose.foundation.layout.Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
@@ -180,7 +172,6 @@ fun PrologueAlbumFileSettings() {
                 Text("文件保存在应用内部，不占用系统相册", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
         androidx.compose.foundation.layout.Row(
             Modifier
                 .fillMaxWidth()

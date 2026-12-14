@@ -73,6 +73,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import moe.ouom.neriplayer.ui.component.overlay.CleanAlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenu
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem
@@ -685,8 +686,20 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             return@Column
         }
         if (albums.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("还没有照片，点右上角 + 导入", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("还没有照片", fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "导入几张照片就能开始整理",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = { showAddSheet = true }) { Text("导入照片") }
             }
             return@Column
         }
@@ -1312,12 +1325,12 @@ private fun PhotoViewerDialog(
                         Column(Modifier.weight(1f).padding(start = 4.dp)) {
                             Text(
                                 SimpleDateFormat("yyyy年M月d日", Locale.CHINA).format(Date(current?.lastModified() ?: System.currentTimeMillis())),
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 15.sp
                             )
                             Text(
                                 SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(current?.lastModified() ?: System.currentTimeMillis())),
-                                color = Color.White.copy(alpha = 0.7f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 12.sp
                             )
                         }
@@ -1652,6 +1665,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     var kind by remember { mutableStateOf(FileKind.All) }
     var busy by remember { mutableStateOf<String?>(null) }
     var showCreate by remember { mutableStateOf(false) }
+    var showSort by remember { mutableStateOf(false) }
     var showCompressSettings by remember { mutableStateOf(false) }
     var showAlbumImport by remember { mutableStateOf(false) }
     var compressFor by remember { mutableStateOf<List<File>?>(null) }
@@ -1844,16 +1858,35 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    SortMode.values().forEach { mode ->
-                        SortChip(mode.label, mode == sort) { sort = mode }
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showSort = true }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("排序：${sort.label}", fontSize = 12.sp)
+                        }
+                    }
+                    DropdownMenu(expanded = showSort, onDismissRequest = { showSort = false }) {
+                        SortMode.values().forEach { mode ->
+                            MenuRow(mode.label + if (mode == sort) "  ✓" else "") {
+                                sort = mode
+                                showSort = false
+                            }
+                        }
                     }
                 }
+                Spacer(Modifier.weight(1f))
                 Box {
                     Surface(
                         shape = RoundedCornerShape(50),
