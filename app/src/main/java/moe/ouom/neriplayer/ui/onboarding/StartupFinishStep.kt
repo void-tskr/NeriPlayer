@@ -206,7 +206,6 @@ private fun StartupFinishChoiceTile(
                 text = stringResource(
                     when (summary.choice) {
                         StartupChoice.Language -> AppR.string.onboarding_finish_language
-                        StartupChoice.Style -> AppR.string.onboarding_finish_style
                         StartupChoice.Motion -> AppR.string.onboarding_finish_motion
                     }
                 ),

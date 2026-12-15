@@ -2,7 +2,7 @@
 <resources>
     <!-- About -->
     <string name="about_app_footer">NeriPlayer • GPLv3 • 由你可爱地驱动</string>
-    <string name="about_tagline">让音乐按你的方式响起</string>
+    <string name="about_tagline">一切由此开始</string>
     <string name="about_build_release">Release</string>
     <string name="about_build_debug">Debug</string>
     <string name="about_section_build">构建信息</string>

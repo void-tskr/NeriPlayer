@@ -64,7 +64,6 @@ class MainActivityTabletStartupLayoutTest {
             }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 UiFailureDiagnostics.onFailure("tablet-first-startup") {
-                    var disclaimerTitle = ""
                     var agreeLabel = ""
                     var onboardingTitle = ""
                     var firstLanguageLabel = ""
@@ -86,19 +85,17 @@ class MainActivityTabletStartupLayoutTest {
                             activity,
                             LanguageManager.getCurrentLanguage(activity)
                         )
-                        disclaimerTitle = localized.getString(AppR.string.disclaimer_title)
                         agreeLabel = localized.getString(AppR.string.disclaimer_agree_countdown)
                         onboardingTitle = localized.getString(AppR.string.onboarding_title)
                         firstLanguageLabel = LanguageManager.Language.entries.first().getDisplayName(localized)
                         lastLanguageLabel = LanguageManager.Language.entries.last().getDisplayName(localized)
                         nextLabel = localized.getString(AppR.string.onboarding_action_next)
                         stepTitles = listOf(
-                            localized.getString(AppR.string.onboarding_style_title),
                             localized.getString(AppR.string.onboarding_motion_title),
-                            disclaimerTitle
+                            localized.getString(AppR.string.onboarding_permissions_title)
                         )
                     }
-                    // 首次启动先选语言, 使用说明在外观三步之后才出现
+                    // 首次启动先选语言, 三步精简后权限与隐私说明是最后一步
                     waitForText(onboardingTitle)
                     waitForText(firstLanguageLabel)
                     composeRule.waitForIdle()

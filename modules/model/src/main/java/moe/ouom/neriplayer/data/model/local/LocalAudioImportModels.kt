@@ -33,5 +33,7 @@ data class LocalAudioImportResult(
     val songs: List<SongItem>,
     val failedCount: Int,
     val completed: Boolean = true,
-    val metadataDeferred: Boolean = false
+    val metadataDeferred: Boolean = false,
+    /** 外部导入时被识别为非音频、已存入文件管理「工作区」的文件数量 */
+    val savedNonAudioCount: Int = 0
 )

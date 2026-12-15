@@ -1725,6 +1725,13 @@ class MainActivity : ComponentActivity() {
                 if (requestToken != externalAudioRequestToken) {
                     return@launch
                 }
+                if (result.songs.isEmpty() && result.savedNonAudioCount > 0) {
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        "已保存 ${result.savedNonAudioCount} 个文件到文件管理",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
                 if (result.songs.isNotEmpty()) {
                     PlayerPreloadedInitializer(application).initialize()
                     if (requestToken != externalAudioRequestToken) {

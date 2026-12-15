@@ -79,12 +79,13 @@ internal val CleanDesignTokens = NeriDesignTokens(
     pressScaleEnabled = true
 )
 
-internal fun neriDesignTokensFor(style: UiStyle): NeriDesignTokens = when (style) {
-    UiStyle.Material -> MaterialDesignTokens
-    UiStyle.Clean -> CleanDesignTokens
-}
+/**
+ * Material You 已移除，整个 App 只走 Clean 简洁风格；保留参数以兼容调用方，
+ * 即使旧代码传 Material 也返回简洁风格的几何 token。
+ */
+internal fun neriDesignTokensFor(style: UiStyle): NeriDesignTokens = CleanDesignTokens
 
-val LocalNeriDesign = staticCompositionLocalOf { MaterialDesignTokens }
+val LocalNeriDesign = staticCompositionLocalOf { CleanDesignTokens }
 
 /** True while a custom background image is shown; clean chrome must stay translucent over it. */
 val LocalHasCustomBackground = staticCompositionLocalOf { false }
@@ -107,7 +108,7 @@ object NeriDesign {
  */
 object NeriMotionStyle {
     @Volatile
-    var clean: Boolean = false
+    var clean: Boolean = true
 }
 
 /**

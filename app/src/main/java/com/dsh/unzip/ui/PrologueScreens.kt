@@ -2,9 +2,12 @@
 
 package com.dsh.unzip.ui
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -58,8 +63,8 @@ import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.MoreVert
@@ -95,7 +100,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -105,10 +113,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
@@ -121,6 +132,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 object PrologueNav {
     var openExplore: (() -> Unit)? = null
@@ -355,6 +367,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
     var albums by remember { mutableStateOf<List<AlbumInfo>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
     var openAlbum by remember { mutableStateOf<AlbumInfo?>(null) }
+    var showTrash by remember { mutableStateOf(false) }
     var pendingUris by remember { mutableStateOf<List<Uri>?>(null) }
     val scope = rememberCoroutineScope()
     var showAddSheet by remember { mutableStateOf(false) }
@@ -455,6 +468,14 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         return
     }
 
+    if (showTrash) {
+        PrologueTrashScreen(onBack = {
+            showTrash = false
+            scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
+        })
+        return
+    }
+
     val renameTarget = renameAlbum
     if (renameTarget != null) {
         var name by remember(renameTarget) { mutableStateOf(renameTarget.name) }
@@ -497,7 +518,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             title = { Text("删除相册") },
             text = {
                 Column(Modifier.fillMaxWidth()) {
-                    Text("删除「${deleteTarget.name}」？\n\n仅删相册：照片移回全部照片\n连照片删除：照片一起删除")
+                    Text("删除「${deleteTarget.name}」？\n\n仅删相册：照片移回全部照片\n连照片删除：照片会移到回收站")
                     Spacer(Modifier.height(18.dp))
                     ProloguePillButton("仅删相册", primary = true) {
                         runCatching {
@@ -523,9 +544,24 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
                     }
                     Spacer(Modifier.height(10.dp))
                     ProloguePillButton("连照片删除", danger = true) {
-                        deleteTarget.dir.deleteRecursively()
                         deleteAlbum = null
-                        scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx) } }
+                        scope.launch {
+                            val files = deleteTarget.dir.listFiles()?.toList().orEmpty()
+                            val moved = withContext(Dispatchers.IO) {
+                                files.count { PrologueTrash.moveToTrash(ctx, it) }
+                            }
+                            val remaining = deleteTarget.dir.listFiles()?.size ?: 0
+                            if (remaining == 0) {
+                                deleteTarget.dir.deleteRecursively()
+                            }
+                            albums = withContext(Dispatchers.IO) { loadAlbums(ctx) }
+                            Toast.makeText(
+                                ctx,
+                                if (remaining == 0) "已移入回收站 $moved 张"
+                                else "有 $remaining 项未能移入回收站",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 }
             },
@@ -729,6 +765,9 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("相册", fontSize = 24.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            IconButton(onClick = { showTrash = true }) {
+                Icon(Icons.Outlined.Delete, contentDescription = "回收站")
+            }
             IconButton(onClick = { showAddSheet = true }) {
                 Icon(Icons.Outlined.Add, contentDescription = "导入图片")
             }
@@ -1087,14 +1126,28 @@ private fun AlbumDetailScreen(
         val picked = photos.filter { selected.contains(it.absolutePath) }
         when (index) {
             0 -> {
-                picked.forEach { f ->
-                    f.delete()
-                    photos.remove(f)
+                if (picked.isNotEmpty()) {
+                    scope.launch {
+                        val moved = withContext(Dispatchers.IO) {
+                            picked.filter { PrologueTrash.moveToTrash(ctx, it) }
+                        }
+                        moved.forEach { photos.remove(it) }
+                        selected = emptySet()
+                        selecting = false
+                        onAlbumsChanged()
+                        val failed = picked.size - moved.size
+                        Toast.makeText(
+                            ctx,
+                            when {
+                                moved.isEmpty() -> "移入回收站失败"
+                                failed > 0 -> "已移入回收站 ${moved.size} 张，$failed 张失败"
+                                else -> "已移入回收站 ${moved.size} 张"
+                            },
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        if (photos.isEmpty()) onBack()
+                    }
                 }
-                selected = emptySet()
-                selecting = false
-                onAlbumsChanged()
-                if (photos.isEmpty()) onBack()
             }
             1 -> {
                 val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -1297,6 +1350,41 @@ private fun PhotoViewerDialog(
     var infoFor by remember { mutableStateOf<File?>(null) }
     val ctx = LocalContext.current
     val current = photos.getOrNull(pagerState.currentPage)
+    val scope = rememberCoroutineScope()
+    var pendingGallerySave by remember { mutableStateOf<File?>(null) }
+    val savePhotoToPhone: (File) -> Unit = { file ->
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { saveImageToPictures(ctx, file) }
+            }
+            result.onSuccess { name ->
+                Toast.makeText(
+                    ctx,
+                    "已保存到 Pictures/$GALLERY_ALBUM_NAME/$name",
+                    Toast.LENGTH_LONG
+                ).show()
+            }.onFailure { error ->
+                Toast.makeText(
+                    ctx,
+                    "保存失败：${error.message ?: "未知错误"}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+    val galleryPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = pendingGallerySave
+        pendingGallerySave = null
+        if (granted && pending != null) {
+            savePhotoToPhone(pending)
+        } else if (!granted) {
+            Toast.makeText(ctx, "没有存储权限，无法保存到相册", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val density = LocalDensity.current
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1305,7 +1393,12 @@ private fun PhotoViewerDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        Box(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // 看图 dock：宽 = 屏宽 - 2×16dp，5 等分，项内左右各 6dp 内边距；锚到最后一格中心、dock 上沿
+            val anchorX = with(density) { 16.dp.roundToPx() } +
+                (((constraints.maxWidth - with(density) { 32.dp.roundToPx() }) * 0.9f).roundToInt())
+            val anchorY = constraints.maxHeight - navBottomPx - with(density) { 80.dp.roundToPx() }
+            Box(Modifier.fillMaxSize()) {
             current?.let { f ->
                 AsyncImage(
                     model = f,
@@ -1400,72 +1493,6 @@ private fun PhotoViewerDialog(
                     }
                     }
                     Spacer(Modifier.weight(1f))
-                    Box(Modifier.fillMaxWidth()) {
-                        Box(Modifier.align(Alignment.BottomEnd).size(1.dp))
-                        Box(Modifier.align(Alignment.BottomEnd)) {
-                        DropdownMenu(
-                            expanded = showMore,
-                            onDismissRequest = { showMore = false },
-                            offset = androidx.compose.ui.unit.DpOffset(x = (-8).dp, y = (-14).dp)
-                        ) {
-                            val f = current
-                            if (f != null) {
-                                MoreItem("添加到相册", Icons.Outlined.Image) { showMore = false; addToAlbumFor = f }
-                                MoreItem("设为背景图", Icons.Outlined.Wallpaper) {
-                                    showMore = false
-                                    runCatching {
-                                        val wm = ctx.getSystemService(Context.WALLPAPER_SERVICE) as android.app.WallpaperManager
-                                        val bmp = android.graphics.BitmapFactory.decodeFile(f.absolutePath)
-                                        wm.setBitmap(bmp)
-                                        Toast.makeText(ctx, "已设为背景图", Toast.LENGTH_SHORT).show()
-                                    }.onFailure {
-                                        Toast.makeText(ctx, "设置失败：没有壁纸权限", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                                MoreItem("详情", Icons.Outlined.Info) { showMore = false; infoFor = f }
-                                MoreItem("复制到剪贴板", Icons.Outlined.ContentCopy) {
-                                    showMore = false
-                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("path", f.absolutePath))
-                                    Toast.makeText(ctx, "路径已复制", Toast.LENGTH_SHORT).show()
-                                }
-                                MoreItem("重命名", Icons.Outlined.Edit) {
-                                    showMore = false
-                                    renameFor = f
-                                    renameText = f.nameWithoutExtension
-                                }
-                            }
-                        }
-                        DropdownMenu(
-                            expanded = addToAlbumFor != null,
-                            onDismissRequest = { addToAlbumFor = null },
-                            offset = androidx.compose.ui.unit.DpOffset(x = (-8).dp, y = (-14).dp)
-                        ) {
-                            val f = addToAlbumFor
-                            val list = remember(f) { loadAlbums(ctx).filter { !it.builtin } }
-                            if (f != null) {
-                                if (list.isEmpty()) {
-                                    MenuRow("请先在相册页新建相册") { addToAlbumFor = null }
-                                } else {
-                                    list.forEach { al ->
-                                        MenuRow(al.name) {
-                                            runCatching {
-                                                var out = File(al.dir, f.name)
-                                                var i = 1
-                                                while (out.exists()) {
-                                                    out = File(al.dir, "${f.nameWithoutExtension}_${i++}.${f.extension}")
-                                                }
-                                                f.copyTo(out, overwrite = false)
-                                            }
-                                            Toast.makeText(ctx, "已添加到「${al.name}」", Toast.LENGTH_SHORT).show()
-                                            addToAlbumFor = null
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        }
-                    }
                     moe.ouom.neriplayer.ui.component.navigation.CleanFloatingTabBar(
                         items = listOf(
                             moe.ouom.neriplayer.navigation.Destinations.PrologueViewer0 to Icons.Outlined.Share,
@@ -1490,10 +1517,20 @@ private fun PhotoViewerDialog(
                                     }
                                 moe.ouom.neriplayer.navigation.Destinations.PrologueViewer3 ->
                                     current?.let { f ->
-                                        f.delete()
-                                        Toast.makeText(ctx, "已删除", Toast.LENGTH_SHORT).show()
-                                        onDeleted(f)
-                                        if (photos.size <= 1) onDismiss()
+                                        scope.launch {
+                                            val moved = withContext(Dispatchers.IO) {
+                                                PrologueTrash.moveToTrash(ctx, f)
+                                            }
+                                            Toast.makeText(
+                                                ctx,
+                                                if (moved) "已移入回收站" else "删除失败",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            if (moved) {
+                                                onDeleted(f)
+                                                if (photos.size <= 1) onDismiss()
+                                            }
+                                        }
                                     }
                                 else -> showMore = true
                             }
@@ -1501,7 +1538,116 @@ private fun PhotoViewerDialog(
                     )
                 }
             }
+            }
+            // BUG-14：锚点按 dock 布局放在最后一格（「更多」）上方，菜单向上弹出，不遮住按钮
+            Box(
+                Modifier
+                    .offset { IntOffset(anchorX, anchorY) }
+                    .size(1.dp)
+            ) {
+                DropdownMenu(
+                    expanded = showMore,
+                    onDismissRequest = { showMore = false }
+                ) {
+                    val f = current
+                    if (f != null) {
+                        MoreItem("添加到相册", Icons.Outlined.Image) { showMore = false; addToAlbumFor = f }
+                        MoreItem("下载到手机", Icons.Outlined.Download) {
+                            showMore = false
+                            val needsPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                                ContextCompat.checkSelfPermission(
+                                    ctx,
+                                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                ) != PackageManager.PERMISSION_GRANTED
+                            if (needsPermission) {
+                                pendingGallerySave = f
+                                galleryPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            } else {
+                                savePhotoToPhone(f)
+                            }
+                        }
+                        MoreItem("详情", Icons.Outlined.Info) { showMore = false; infoFor = f }
+                        MoreItem("复制到剪贴板", Icons.Outlined.ContentCopy) {
+                            showMore = false
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("path", f.absolutePath))
+                            Toast.makeText(ctx, "路径已复制", Toast.LENGTH_SHORT).show()
+                        }
+                        MoreItem("重命名", Icons.Outlined.Edit) {
+                            showMore = false
+                            renameFor = f
+                            renameText = f.nameWithoutExtension
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    val addTarget = addToAlbumFor
+    if (addTarget != null) {
+        val albumsForAdd = remember(addTarget) { loadAlbums(ctx).filter { !it.builtin } }
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
+            onDismissRequest = { addToAlbumFor = null },
+            title = { Text("添加到相册") },
+            text = {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (albumsForAdd.isEmpty()) {
+                        Text(
+                            "请先在相册页新建相册",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        albumsForAdd.forEach { al ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        runCatching {
+                                            var out = File(al.dir, addTarget.name)
+                                            var i = 1
+                                            while (out.exists()) {
+                                                out = File(al.dir, "${addTarget.nameWithoutExtension}_${i++}.${addTarget.extension}")
+                                            }
+                                            addTarget.copyTo(out, overwrite = false)
+                                        }
+                                        Toast.makeText(ctx, "已添加到「${al.name}」", Toast.LENGTH_SHORT).show()
+                                        addToAlbumFor = null
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    al.name,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "${al.photos.size} 张",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { addToAlbumFor = null }) { Text("关闭") } },
+            dismissButton = null
+        )
     }
 
     val ren = renameFor
@@ -1618,21 +1764,6 @@ private fun ZoomableImage(file: File, onZoomChange: (Boolean) -> Unit, onTap: ()
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(file) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val next = (scale * zoom).coerceIn(1f, 6f)
-                        scale = next
-                        if (next <= 1.01f) {
-                            offsetX = 0f
-                            offsetY = 0f
-                        } else {
-                            val maxX = w * (next - 1f) / 2f
-                            val maxY = h * (next - 1f) / 2f
-                            offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
-                            offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
-                        }
-                    }
-                }
-                .pointerInput(file) {
                     detectTapGestures(
                         onTap = { onTap() },
                         onDoubleTap = {
@@ -1645,6 +1776,36 @@ private fun ZoomableImage(file: File, onZoomChange: (Boolean) -> Unit, onTap: ()
                             offsetY = 0f
                         }
                     )
+                }
+                .pointerInput(file) {
+                    // 手势分流：单指且未放大时不消费拖动，让外层 HorizontalPager 正常翻页；
+                    // 双指捏合或已经放大（scale > 1）时才消费事件做缩放 / 平移。
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.none { it.pressed }) break
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2 || scale > 1.01f) {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                if (zoomChange != 1f || panChange.x != 0f || panChange.y != 0f) {
+                                    val next = (scale * zoomChange).coerceIn(1f, 6f)
+                                    scale = next
+                                    if (next <= 1.01f) {
+                                        offsetX = 0f
+                                        offsetY = 0f
+                                    } else {
+                                        val maxX = w * (next - 1f) / 2f
+                                        val maxY = h * (next - 1f) / 2f
+                                        offsetX = (offsetX + panChange.x).coerceIn(-maxX, maxX)
+                                        offsetY = (offsetY + panChange.y).coerceIn(-maxY, maxY)
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                    }
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -1716,8 +1877,19 @@ private enum class Fmt(val label: String) {
 @Composable
 fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
-    val root = remember { workspaceRoot(ctx) }
-    var cwd by remember { mutableStateOf(root) }
+    val workspace = remember { workspaceRoot(ctx) }
+    // BUG-10：导入音频落在 LocalMediaSupport.downloadDirectory(ctx)/Imports，这里直接连到那个目录（不复制）
+    val musicRoot = remember {
+        runCatching {
+            File(
+                moe.ouom.neriplayer.data.local.media.LocalMediaSupport.downloadDirectory(ctx),
+                "Imports"
+            )
+        }.getOrDefault(File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "Imports"))
+    }
+    var inMusic by remember { mutableStateOf(false) }
+    val root = if (inMusic) musicRoot else workspace
+    var cwd by remember { mutableStateOf(workspace) }
     var entries by remember { mutableStateOf<List<File>>(emptyList()) }
     var sort by remember { mutableStateOf(SortMode.Default) }
     var favoritesOnly by remember { mutableStateOf(false) }
@@ -1725,6 +1897,9 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     var busy by remember { mutableStateOf<String?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var showSort by remember { mutableStateOf(false) }
+    var showTrash by remember { mutableStateOf(false) }
+    var deleteTargets by remember { mutableStateOf<List<File>?>(null) }
+    var confirmDirectDelete by remember { mutableStateOf<List<File>?>(null) }
     var showCompressSettings by remember { mutableStateOf(false) }
     var showAlbumImport by remember { mutableStateOf(false) }
     var compressFor by remember { mutableStateOf<List<File>?>(null) }
@@ -1815,13 +1990,26 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    fun switchLocation(toMusic: Boolean) {
+        if (inMusic == toMusic) return
+        if (toMusic) runCatching { musicRoot.mkdirs() }
+        inMusic = toMusic
+        cwd = if (toMusic) musicRoot else workspace
+        selected = emptySet()
+        favoritesOnly = false
+        kind = FileKind.All
+    }
+
     BackHandler(enabled = selected.isNotEmpty()) {
         selected = emptySet()
     }
     BackHandler(enabled = selected.isEmpty() && cwd != root) {
         cwd = cwd.parentFile ?: root
     }
-    BackHandler(enabled = selected.isEmpty() && cwd == root) {
+    BackHandler(enabled = selected.isEmpty() && cwd == root && inMusic) {
+        switchLocation(false)
+    }
+    BackHandler(enabled = selected.isEmpty() && cwd == root && !inMusic) {
         PrologueNav.requestExit?.invoke()
     }
 
@@ -1832,6 +2020,14 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         navAnim.snapTo(if (depth >= lastDepth) 1f else -1f)
         lastDepth = depth
         navAnim.animateTo(0f, androidx.compose.animation.core.tween(200))
+    }
+
+    if (showTrash) {
+        PrologueTrashScreen(onBack = {
+            showTrash = false
+            refresh++
+        })
+        return
     }
 
     Column(
@@ -1869,7 +2065,24 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            IconButton(onClick = { showTrash = true }) {
+                Icon(
+                    Icons.Outlined.Delete,
+                    contentDescription = "回收站",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
+
+        // 位置入口：文件管理默认看工作区，「音乐」直接连到导入音频的 Imports 目录
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SortChip("我的空间", selected = !inMusic) { switchLocation(false) }
+            SortChip("音乐", selected = inMusic) { switchLocation(true) }
+        }
+        Spacer(Modifier.height(8.dp))
 
         // 面包屑
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1884,7 +2097,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 list
             }
             crumbs.forEachIndexed { index, dir ->
-                val label = if (dir == root) "我的空间" else dir.name
+                val label = if (dir == root) (if (inMusic) "音乐" else "我的空间") else dir.name
                 Text(
                     label,
                     fontSize = 13.sp,
@@ -2069,9 +2282,21 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 Modifier.fillMaxWidth().padding(top = 48.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("这里还没有文件", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (inMusic) "这里还没有导入的音频" else "这里还没有文件",
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(10.dp))
-                TextButton(onClick = { showCreate = true }) { Text("＋ 新建") }
+                if (inMusic) {
+                    Text(
+                        "从其他应用导入的音频会出现在这里",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    TextButton(onClick = { showCreate = true }) { Text("＋ 新建") }
+                }
             }
         }
         LazyColumn(
@@ -2116,10 +2341,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                             }
                         )
                         add("分享" to { shareFile(ctx, f) })
-                        add("删除" to {
-                            f.deleteRecursively()
-                            refresh++
-                        })
+                        add("删除" to { deleteTargets = listOf(f) })
                     },
                     onClick = {
                         when {
@@ -2175,10 +2397,8 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 selected = emptySet()
             }
             else -> {
-                entries.filter { selected.contains(it.absolutePath) }
-                    .forEach { it.deleteRecursively() }
-                selected = emptySet()
-                refresh++
+                val targets = entries.filter { selected.contains(it.absolutePath) }
+                if (targets.isNotEmpty()) deleteTargets = targets
             }
         }
     }
@@ -2188,6 +2408,88 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
     DisposableEffect(Unit) {
         onDispose { PrologueChrome.exit() }
+    }
+
+    val deleteList = deleteTargets
+    if (deleteList != null) {
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
+            textBottomPadding = 0.dp,
+            onDismissRequest = { deleteTargets = null },
+            title = {
+                Text(
+                    if (deleteList.size == 1) "删除「${deleteList.first().name}」"
+                    else "删除 ${deleteList.size} 项"
+                )
+            },
+            text = {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        "放入回收站：之后可在回收站恢复\n直接删除：删除后无法恢复",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    ProloguePillButton("放入回收站", primary = true) {
+                        deleteTargets = null
+                        selected = emptySet()
+                        runTask("正在移入回收站…") {
+                            val moved = withContext(Dispatchers.IO) {
+                                deleteList.filter { PrologueTrash.moveToTrash(ctx, it) }
+                            }
+                            val failed = deleteList.size - moved.size
+                            Toast.makeText(
+                                ctx,
+                                when {
+                                    moved.isEmpty() -> "移入回收站失败"
+                                    failed > 0 -> "已移入回收站 ${moved.size} 项，$failed 项失败"
+                                    else -> "已移入回收站 ${moved.size} 项"
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    ProloguePillButton("直接删除", danger = true) {
+                        deleteTargets = null
+                        confirmDirectDelete = deleteList
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    ProloguePillButton("取消") { deleteTargets = null }
+                }
+            },
+            confirmButton = {},
+            dismissButton = null
+        )
+    }
+
+    val directList = confirmDirectDelete
+    if (directList != null) {
+        CleanAlertDialog(
+            modifier = Modifier,
+            icon = null,
+            properties = DialogProperties(),
+            onDismissRequest = { confirmDirectDelete = null },
+            title = { Text("直接删除") },
+            text = {
+                Text("删除后无法恢复，确定删除 ${directList.size} 项吗？")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDirectDelete = null
+                    selected = emptySet()
+                    runTask("正在删除…") {
+                        withContext(Dispatchers.IO) {
+                            directList.forEach { it.deleteRecursively() }
+                        }
+                        Toast.makeText(ctx, "已删除 ${directList.size} 项", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDirectDelete = null }) { Text("取消") } }
+        )
     }
 
     if (showCompressSettings) {
@@ -2605,7 +2907,12 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
 
     val preview = previewFile
     if (preview != null) {
-        PhotoViewerDialog(listOf(preview), 0, onDismiss = { previewFile = null })
+        PhotoViewerDialog(
+            listOf(preview),
+            0,
+            onDismiss = { previewFile = null },
+            onDeleted = { refresh++ }
+        )
     }
 
     val message = busy
@@ -2647,7 +2954,7 @@ private fun SortChip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 /** 弹窗底部的整宽胶囊按钮：主操作淡主色底、危险操作红字、其余中性。 */
 @Composable
-private fun ProloguePillButton(
+internal fun ProloguePillButton(
     text: String,
     primary: Boolean = false,
     danger: Boolean = false,

@@ -80,7 +80,6 @@ private data class StartupPrivacyPrinciple(
 private val StartupPrivacyPrinciples = listOf(
     StartupPrivacyPrinciple(Icons.Rounded.LibraryMusic, AppR.string.disclaimer_summary_content_title, AppR.string.disclaimer_summary_content_body),
     StartupPrivacyPrinciple(Icons.Rounded.PhonelinkLock, AppR.string.disclaimer_summary_data_title, AppR.string.disclaimer_summary_data_body),
-    StartupPrivacyPrinciple(Icons.Rounded.CloudSync, AppR.string.disclaimer_summary_sync_title, AppR.string.disclaimer_summary_sync_body),
     StartupPrivacyPrinciple(Icons.Rounded.TouchApp, AppR.string.disclaimer_summary_permission_title, AppR.string.disclaimer_summary_permission_body)
 )
 

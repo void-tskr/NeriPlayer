@@ -20,7 +20,6 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.SemanticsMatcher
@@ -32,7 +31,6 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -48,7 +46,6 @@ import moe.ouom.neriplayer.common.locale.LanguageManager
 import moe.ouom.neriplayer.common.locale.LanguageManager.Language
 import moe.ouom.neriplayer.core.startup.debug.DebugBuildWarningRepository
 import moe.ouom.neriplayer.core.startup.debug.debugBuildWarningDataStore
-import moe.ouom.neriplayer.data.model.settings.appearance.UiStyle
 import moe.ouom.neriplayer.data.settings.SettingsKeys
 import moe.ouom.neriplayer.data.settings.SettingsRepository
 import moe.ouom.neriplayer.data.settings.toYouTubeContentPreferences
@@ -84,7 +81,7 @@ class MainActivityLanguageContinuityTest {
     private val context = instrumentation.targetContext
 
     @Test
-    fun onboardingLanguageRoundTripsKeepActivityAndStepAndLocalizeTheNextDialog() =
+    fun onboardingLanguageRoundTripsKeepActivityAndStepAndLocalizeTheNextStep() =
         withPreparedActivity(onboarding = true) { scenario, originalActivity ->
             waitForText(label(AppR.string.onboarding_language_title, Language.CHINESE))
             LanguageRoundTrips.forEach { language ->
@@ -101,7 +98,7 @@ class MainActivityLanguageContinuityTest {
                 capture("onboarding-${language.code}")
 
                 clickText(AppR.string.onboarding_action_next, language)
-                waitForText(label(AppR.string.onboarding_style_title, language))
+                waitForText(label(AppR.string.onboarding_motion_title, language))
                 assertStep(language, 2)
                 assertSameActivity(scenario, originalActivity)
                 clickText(CoreCommonR.string.action_back, language)
@@ -109,68 +106,20 @@ class MainActivityLanguageContinuityTest {
                 assertStep(language, 1)
             }
 
-            // 外观三步和已同意的使用说明之后才到平台连接
-            listOf(
-                AppR.string.onboarding_style_title,
-                AppR.string.onboarding_motion_title,
-                AppR.string.disclaimer_title,
-                AppR.string.onboarding_platforms_title
-            ).forEachIndexed { index, title ->
-                clickText(AppR.string.onboarding_action_next, Language.CHINESE)
-                waitForText(label(title, Language.CHINESE))
-                assertStep(Language.CHINESE, index + 2)
-            }
+            // 三步精简：语言 → 设备性能档位 → 权限与隐私说明
             clickText(AppR.string.onboarding_action_next, Language.CHINESE)
-            awaitUi {
-                composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty() ||
-                    textIsDisplayed(AppR.string.onboarding_playback_sources_title, Language.CHINESE)
-            }
-            if (composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty()) {
-                assertDialogText(AppR.string.onboarding_platforms_no_login_title)
-                assertDialogText(AppR.string.onboarding_platforms_no_login_desc)
-                clickText(AppR.string.onboarding_platforms_no_login_connect, Language.CHINESE)
-                waitForText(label(AppR.string.onboarding_platforms_title, Language.CHINESE))
-                assertStep(Language.CHINESE, StartupStep.Platforms.ordinal + 1)
-            } else {
-                // 已有授权时使用播放源说明弹窗，不点击连接、管理或退出账号
-                composeRule.onNode(isToggleable()).performScrollTo().performClick()
-                awaitUi { composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty() }
-                assertDialogText(AppR.string.onboarding_playback_sources_confirm_title)
-                assertDialogText(AppR.string.onboarding_playback_sources_confirm_desc)
-                clickText(CoreCommonR.string.action_cancel, Language.CHINESE)
-                assertStep(Language.CHINESE, StartupStep.PlaybackSources.ordinal + 1)
-            }
-            assertSameActivity(scenario, originalActivity)
+            waitForText(label(AppR.string.onboarding_motion_title, Language.CHINESE))
+            assertStep(Language.CHINESE, 2)
+            clickText(AppR.string.onboarding_action_next, Language.CHINESE)
+            waitForText(label(AppR.string.onboarding_permissions_title, Language.CHINESE))
+            assertStep(Language.CHINESE, 3)
+            waitForText(label(AppR.string.disclaimer_summary_content_title, Language.CHINESE))
+            // 权限说明是最后一步，隐私同意前不能完成引导
+            waitForText(label(AppR.string.disclaimer_agree_countdown, Language.CHINESE))
             assertFalse(runBlocking {
                 SettingsRepository(context).startupOnboardingCompletedFlow.filterNotNull().first()
             })
-        }
-
-    @Test
-    fun onboardingStyleCardsSwitchBackAndForthWithRealTaps() =
-        withPreparedActivity(onboarding = true) { _, _ ->
-            val settings = SettingsRepository(context)
-            waitForText(label(AppR.string.onboarding_language_title, Language.CHINESE))
-            clickText(AppR.string.onboarding_action_next, Language.CHINESE)
-            waitForText(label(AppR.string.onboarding_style_title, Language.CHINESE))
-            val start = runBlocking { settings.uiStyleFlow.first() }
-            val other = if (start == UiStyle.Clean) UiStyle.Material else UiStyle.Clean
-            // 必须用真实触摸, 并先点一下已选中的卡片: 这一下不会触发重组, 之后切回原风格曾经毫无反应
-            listOf(start, other, start, other).forEach { target ->
-                val card = if (target == UiStyle.Clean) {
-                    label(AppR.string.onboarding_style_clean, Language.CHINESE)
-                } else {
-                    context.getString(AppR.string.onboarding_style_material)
-                }
-                composeRule.onNodeWithContentDescription(card).performTouchInput {
-                    down(center)
-                    advanceEventTime(60L)
-                    up()
-                }
-                awaitUi { runBlocking { settings.uiStyleFlow.first() } == target }
-                // 等圆形揭示播完, 揭示进行中会忽略新的切换请求
-                Thread.sleep(StyleRevealSettleMillis)
-            }
+            assertSameActivity(scenario, originalActivity)
         }
 
     @Test
@@ -532,9 +481,6 @@ class MainActivityLanguageContinuityTest {
 
     private fun label(resource: Int, language: Language): String = localizedContext(language).getString(resource)
 
-    private fun textIsDisplayed(resource: Int, language: Language): Boolean =
-        composeRule.onNodeWithText(label(resource, language)).isDisplayed()
-
     private fun waitForText(text: String) = awaitUi { composeRule.onNodeWithText(text).isDisplayed() }
 
     private fun waitForTag(tag: String) = awaitUi {
@@ -547,7 +493,6 @@ class MainActivityLanguageContinuityTest {
 
     private companion object {
         const val BluetoothSearchQuery = "blueto"
-        const val StyleRevealSettleMillis = 1_600L
         val LanguageRoundTrips = listOf(Language.ENGLISH, Language.CHINESE, Language.ENGLISH, Language.CHINESE)
     }
 }

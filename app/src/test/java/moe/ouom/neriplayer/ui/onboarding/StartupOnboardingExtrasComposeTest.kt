@@ -358,14 +358,14 @@ class StartupOnboardingExtrasComposeTest {
     }
 
     @Test
-    fun `progress header reads the chapter from the merged landscape sequence`() {
+    fun `progress header reads the chapter of the three step sequence`() {
         val steps = startupStepsFor(tabletLandscape = true)
-        val index = steps.indexOf(StartupStep.Personalize)
+        val index = steps.indexOf(StartupStep.Permissions)
         setStep { StartupProgressHeader(steps = steps, stepIndex = index) }
 
         composeRule.onNodeWithText(string(AppR.string.onboarding_step_counter, index + 1, steps.size)).assertExists()
-        composeRule.onNodeWithText(string(AppR.string.onboarding_chapter_personalize)).assertExists()
-        composeRule.onNodeWithText(string(AppR.string.onboarding_chapter_playback)).assertDoesNotExist()
+        composeRule.onNodeWithText(string(AppR.string.onboarding_chapter_privacy)).assertExists()
+        composeRule.onNodeWithText(string(AppR.string.onboarding_chapter_look)).assertDoesNotExist()
     }
 
     @Test

@@ -237,12 +237,12 @@ internal fun settingsSearchScrollAnchor(
             "manual:youtube_content_hide_explicit", "manual:youtube_content_hide_videos" -> SettingsSearchScrollAnchor(itemIndex = 2)
             else -> SettingsSearchScrollAnchor(itemIndex = 1)
         }
+        // 界面风格卡片已下线：0 页头、1 主题模式、2 动态取色、3 调色风格、4 色彩规范
         SettingsPage.Theme -> when (targetId) {
-            "setting:ui_style" -> SettingsSearchScrollAnchor(itemIndex = 1)
-            "manual:theme_mode" -> SettingsSearchScrollAnchor(itemIndex = 2)
-            "manual:theme_palette_style" -> SettingsSearchScrollAnchor(itemIndex = 4)
-            "manual:theme_color_spec" -> SettingsSearchScrollAnchor(itemIndex = 5)
-            else -> SettingsSearchScrollAnchor(itemIndex = 3)
+            "manual:theme_mode" -> SettingsSearchScrollAnchor(itemIndex = 1)
+            "manual:theme_palette_style" -> SettingsSearchScrollAnchor(itemIndex = 3)
+            "manual:theme_color_spec" -> SettingsSearchScrollAnchor(itemIndex = 4)
+            else -> SettingsSearchScrollAnchor(itemIndex = 2)
         }
         SettingsPage.Motion -> SettingsSearchScrollAnchor(
             itemIndex = 1 + motionCardIndex(targetId)
@@ -1088,7 +1088,6 @@ private val SettingSearchAliases = mapOf(
     ),
     "show_cover_source_badge" to listOf("badge", "source", "cover", "biaoshi"),
     "always_use_new_tab_style" to listOf("tab", "bottom bar", "new ui"),
-    "ui_style" to listOf("style", "theme", "clean", "apple", "ios", "material", "fengge", "jianjie", "风格", "简洁"),
     "liquid_glass_enabled" to listOf("liquid glass", "glass", "refraction", "yetai boli", "液态玻璃"),
     "enhanced_visual_effects_enabled" to listOf(
         "visual effects",

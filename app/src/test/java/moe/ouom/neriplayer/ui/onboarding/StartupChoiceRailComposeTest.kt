@@ -3,7 +3,6 @@ package moe.ouom.neriplayer.ui.onboarding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.runtime.getValue
@@ -38,7 +37,6 @@ class StartupChoiceRailComposeTest {
     fun `newest choice scrolls into view when the rail is too narrow`() {
         val summaries = listOf(
             StartupChoiceSummary(StartupChoice.Language, Icons.Rounded.Translate, "跟随系统 Follow system"),
-            StartupChoiceSummary(StartupChoice.Style, Icons.Rounded.Palette, "简洁 Clean Style"),
             StartupChoiceSummary(StartupChoice.Motion, Icons.Rounded.Tune, "沉浸 Immersive")
         )
         composeRule.setContent {
@@ -48,8 +46,8 @@ class StartupChoiceRailComposeTest {
         }
         composeRule.waitForIdle()
 
-        // 到下一步时动效选择才出现, 窄屏下它必须被自动滑进可见范围
-        step = StartupStep.Privacy
+        // 到权限说明步时动效选择才出现, 窄屏下它必须被自动滑进可见范围
+        step = StartupStep.Permissions
         composeRule.mainClock.advanceTimeBy(1_200L)
         composeRule.waitForIdle()
 

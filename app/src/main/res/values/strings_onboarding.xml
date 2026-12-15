@@ -5,7 +5,7 @@
     <string name="disclaimer_intro">开始之前，请了解应用如何连接第三方服务、保存数据与请求权限</string>
     <string name="disclaimer_last_updated">更新于 2026 年 11 月 29 日</string>
     <string name="disclaimer_summary_content_title">内容来自第三方</string>
-    <string name="disclaimer_summary_content_body">NeriPlayer 用于浏览和播放你主动访问的平台内容，不托管音视频文件。</string>
+    <string name="disclaimer_summary_content_body">序用于浏览和播放你主动访问的平台内容，不托管音视频文件。</string>
     <string name="disclaimer_summary_data_title">数据默认留在设备</string>
     <string name="disclaimer_summary_data_body">设置、历史、下载记录、崩溃报告和本地诊断默认保存在设备中，不用于广告或行为画像。</string>
     <string name="disclaimer_summary_sync_title">同步由你决定</string>
@@ -240,8 +240,8 @@
     <string name="disclaimer_section4_bullet6">自动检查更新默认关闭；开启后应用会在启动时从 GitHub 读取版本信息。手动检查或你选择更新时同样只访问 GitHub，不会上传设备或账号数据。</string>
     <string name="onboarding_language_glyph_zh" translatable="false">文</string>
     <string name="onboarding_language_glyph_en" translatable="false">A</string>
-    <string name="onboarding_language_sample_zh" translatable="false">让音乐按你的方式响起</string>
-    <string name="onboarding_language_sample_en" translatable="false">Music, played your way</string>
+    <string name="onboarding_language_sample_zh" translatable="false">一切由此开始</string>
+    <string name="onboarding_language_sample_en" translatable="false">Everything starts here.</string>
     <string name="onboarding_language_short_zh" translatable="false">简体中文</string>
     <string name="onboarding_language_short_en" translatable="false">English</string>
     <string name="onboarding_welcome_greetings" translatable="false">你好|Hello|こんにちは|Bonjour|안녕하세요|Hola</string>

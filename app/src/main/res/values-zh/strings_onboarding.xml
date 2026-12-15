@@ -5,7 +5,7 @@
     <string name="disclaimer_intro">开始之前，请了解应用如何连接第三方服务、保存数据与请求权限</string>
     <string name="disclaimer_last_updated">更新于 2026 年 11 月 29 日</string>
     <string name="disclaimer_summary_content_title">内容来自第三方</string>
-    <string name="disclaimer_summary_content_body">NeriPlayer 用于浏览和播放你主动访问的平台内容，不托管音视频文件。</string>
+    <string name="disclaimer_summary_content_body">序用于浏览和播放你主动访问的平台内容，不托管音视频文件。</string>
     <string name="disclaimer_summary_data_title">数据默认留在设备</string>
     <string name="disclaimer_summary_data_body">设置、历史、下载记录、崩溃报告和本地诊断默认保存在设备中，不用于广告或行为画像。</string>
     <string name="disclaimer_summary_sync_title">同步由你决定</string>
@@ -238,4 +238,6 @@
     <string name="disclaimer_section4_bullet4">一起听默认连接 NeriPlayer 一起听服务，也可以切换为自建服务；加入房间后，昵称、播放状态和曲目信息会在房间成员之间同步。</string>
     <string name="disclaimer_section4_bullet5">初次设置中的动效推荐只读取设备型号、芯片、内存和屏幕刷新率，并在本机完成计算，不会上传。</string>
     <string name="disclaimer_section4_bullet6">自动检查更新默认关闭；开启后应用会在启动时从 GitHub 读取版本信息。手动检查或你选择更新时同样只访问 GitHub，不会上传设备或账号数据。</string>
+    <string name="onboarding_language_sample_zh" translatable="false">一切由此开始</string>
+    <string name="onboarding_language_sample_en" translatable="false">Everything starts here.</string>
 </resources>

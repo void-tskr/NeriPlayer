@@ -6,37 +6,25 @@ import moe.ouom.neriplayer.ui.screen.nowplaying.isNowPlayingPhoneLandscape
 
 internal enum class StartupChapter {
     Look,
-    Privacy,
-    Connect,
-    Playback,
-    Personalize,
-    Ready
+    Privacy
 }
 
 /**
- * 外观三步不涉及任何数据处理, 放在同意隐私说明之前, 让用户先用自己的语言读说明
+ * 引导只保留三步: 选语言、按设备选性能档位、说明权限与隐私。
+ * 界面风格已固定为简洁风格, 不再让用户选择。
  */
 internal enum class StartupStep(val chapter: StartupChapter) {
     Language(StartupChapter.Look),
-    Style(StartupChapter.Look),
     Motion(StartupChapter.Look),
-    Privacy(StartupChapter.Privacy),
-    Platforms(StartupChapter.Connect),
-    PlaybackSources(StartupChapter.Connect),
-    Permissions(StartupChapter.Connect),
-    PlaybackControls(StartupChapter.Playback),
-    Lyrics(StartupChapter.Playback),
-    Personalize(StartupChapter.Personalize),
-    BackupRestore(StartupChapter.Personalize),
-    LearningGuide(StartupChapter.Ready);
+    Permissions(StartupChapter.Privacy);
 
+    /** 权限说明是最后一步, 没有需要同意后才能进入的后续步骤 */
     val requiresConsent: Boolean
-        get() = ordinal > Privacy.ordinal
+        get() = ordinal > Permissions.ordinal
 }
 
 internal enum class StartupChoice(val step: StartupStep) {
     Language(StartupStep.Language),
-    Style(StartupStep.Style),
     Motion(StartupStep.Motion)
 }
 
@@ -44,9 +32,8 @@ internal enum class StartupChoice(val step: StartupStep) {
 internal fun isStartupTabletLandscape(isLandscape: Boolean, smallestScreenWidthDp: Int): Boolean =
     isLandscape && !isNowPlayingPhoneLandscape(isLandscape, smallestScreenWidthDp)
 
-/** 平板横屏的播放页把封面和完整歌词并排显示, 没有单独的歌词页, 歌词这一步并进播放界面 */
-internal fun startupStepsFor(tabletLandscape: Boolean): List<StartupStep> =
-    if (tabletLandscape) StartupStep.entries - StartupStep.Lyrics else StartupStep.entries
+/** 三步精简后的引导在所有屏幕形态下都保留全部步骤 */
+internal fun startupStepsFor(tabletLandscape: Boolean): List<StartupStep> = StartupStep.entries
 
 /** 旋转后当前步骤可能不在新序列里, 落到它之前最近的一步, 不让用户被推着往前走 */
 internal fun resolveStartupStepInSequence(step: StartupStep, steps: List<StartupStep>): StartupStep =
@@ -97,10 +84,11 @@ internal fun canNavigateStartupOnboardingBack(
     stepIndex: Int
 ): Boolean = !finishing && stepIndex > 0
 
+/** 权限说明是最后一步, 隐私同意门禁挂在这里: 同意之前不能继续完成引导 */
 internal fun canLeaveStartupStepForward(
     step: StartupStep,
     disclaimerAccepted: Boolean
-): Boolean = step != StartupStep.Privacy || disclaimerAccepted
+): Boolean = step != StartupStep.Permissions || disclaimerAccepted
 
 internal fun canEnterStartupStep(
     step: StartupStep,
@@ -108,12 +96,13 @@ internal fun canEnterStartupStep(
 ): Boolean = !step.requiresConsent || disclaimerAccepted
 
 // 同意要等完整说明收起才写入, 这段时间里用户可能已经返回上一步, 那时不能再把人拉去下一步
+// 权限说明是最后一步, 在这里同意就直接完成引导
 internal fun shouldAdvanceAfterStartupConsent(currentStep: StartupStep): Boolean =
-    currentStep == StartupStep.Privacy
+    currentStep == StartupStep.Permissions
 
 /** 已经做过的选择收进顶部胶囊, 当前步骤和完成页用各自的大卡片承接同一个共享元素 */
 internal fun isStartupChoiceInRail(choice: StartupChoice, currentStep: StartupStep): Boolean =
-    currentStep.ordinal > choice.step.ordinal && currentStep != StartupStep.LearningGuide
+    currentStep.ordinal > choice.step.ordinal
 
 internal const val STARTUP_PRIVACY_COUNTDOWN_SECONDS = 5
 

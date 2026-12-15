@@ -12,49 +12,53 @@ import org.junit.Test
 class StartupOnboardingFlowTest {
 
     @Test
-    fun `language, style and motion come first and privacy precedes every data step`() {
+    fun `onboarding keeps only language motion and permissions in order`() {
         val steps = StartupStep.entries
         assertEquals(
-            listOf(StartupStep.Language, StartupStep.Style, StartupStep.Motion, StartupStep.Privacy),
-            steps.take(4)
+            listOf(StartupStep.Language, StartupStep.Motion, StartupStep.Permissions),
+            steps
         )
-        assertEquals(StartupStep.LearningGuide, steps.last())
-        steps.filter { it.ordinal <= StartupStep.Privacy.ordinal }.forEach { assertFalse(it.requiresConsent) }
-        steps.filter { it.ordinal > StartupStep.Privacy.ordinal }.forEach { assertTrue(it.requiresConsent) }
+        assertEquals(StartupStep.Permissions, steps.last())
+        // 权限说明是最后一步，同意门禁挂在离开这一步之前，不需要先同意才能进入
+        steps.forEach { assertFalse(it.requiresConsent) }
     }
 
     @Test
-    fun `steps behind the privacy notice stay locked until it is accepted`() {
+    fun `permissions step cannot be left before the privacy notice is accepted`() {
         assertTrue(canEnterStartupStep(StartupStep.Motion, disclaimerAccepted = false))
-        assertTrue(canEnterStartupStep(StartupStep.Privacy, disclaimerAccepted = false))
-        assertFalse(canEnterStartupStep(StartupStep.Platforms, disclaimerAccepted = false))
-        assertTrue(canEnterStartupStep(StartupStep.Platforms, disclaimerAccepted = true))
-        assertFalse(canLeaveStartupStepForward(StartupStep.Privacy, disclaimerAccepted = false))
-        assertTrue(canLeaveStartupStepForward(StartupStep.Privacy, disclaimerAccepted = true))
-        assertTrue(canLeaveStartupStepForward(StartupStep.Style, disclaimerAccepted = false))
+        assertTrue(canEnterStartupStep(StartupStep.Permissions, disclaimerAccepted = false))
+        assertTrue(canEnterStartupStep(StartupStep.Permissions, disclaimerAccepted = true))
+        assertTrue(canLeaveStartupStepForward(StartupStep.Language, disclaimerAccepted = false))
+        assertTrue(canLeaveStartupStepForward(StartupStep.Motion, disclaimerAccepted = false))
+        assertFalse(canLeaveStartupStepForward(StartupStep.Permissions, disclaimerAccepted = false))
+        assertTrue(canLeaveStartupStepForward(StartupStep.Permissions, disclaimerAccepted = true))
+        assertTrue(shouldAdvanceAfterStartupConsent(StartupStep.Permissions))
+        assertFalse(shouldAdvanceAfterStartupConsent(StartupStep.Motion))
     }
 
     @Test
-    fun `chapters group consecutive steps for the segmented progress`() {
+    fun `chapters group the three steps for the segmented progress`() {
         val segments = startupChapterSegments()
         assertEquals(StartupChapter.entries, segments.map(StartupChapterSegment::chapter))
         assertEquals(StartupStep.entries.size, segments.sumOf(StartupChapterSegment::stepCount))
-        assertEquals(StartupChapterSegment(StartupChapter.Look, 0, 3), segments.first())
-        assertEquals(StartupChapterSegment(StartupChapter.Privacy, 3, 1), segments[1])
+        assertEquals(
+            listOf(
+                StartupChapterSegment(StartupChapter.Look, 0, 2),
+                StartupChapterSegment(StartupChapter.Privacy, 2, 1)
+            ),
+            segments
+        )
     }
 
     @Test
-    fun `only tablet landscape merges the lyrics step into now playing`() {
+    fun `every screen shape keeps all three steps`() {
         assertTrue(isStartupTabletLandscape(isLandscape = true, smallestScreenWidthDp = 800))
         assertFalse(isStartupTabletLandscape(isLandscape = false, smallestScreenWidthDp = 800))
-        // 手机横屏仍有单独的歌词页
+        // 手机横屏不再有单独的歌词步骤
         assertFalse(isStartupTabletLandscape(isLandscape = true, smallestScreenWidthDp = 411))
 
         assertEquals(StartupStep.entries, startupStepsFor(tabletLandscape = false))
-        val landscape = startupStepsFor(tabletLandscape = true)
-        assertEquals(StartupStep.entries - StartupStep.Lyrics, landscape)
-        val playback = startupChapterSegments(landscape).single { it.chapter == StartupChapter.Playback }
-        assertEquals(StartupChapterSegment(StartupChapter.Playback, 7, 1), playback)
+        assertEquals(StartupStep.entries, startupStepsFor(tabletLandscape = true))
     }
 
     @Test
@@ -75,14 +79,19 @@ class StartupOnboardingFlowTest {
     }
 
     @Test
-    fun `rotating away from the lyrics step falls back to now playing instead of skipping ahead`() {
-        val landscape = startupStepsFor(tabletLandscape = true)
-        val portrait = startupStepsFor(tabletLandscape = false)
-        assertEquals(StartupStep.PlaybackControls, resolveStartupStepInSequence(StartupStep.Lyrics, landscape))
-        assertEquals(StartupStep.Lyrics, resolveStartupStepInSequence(StartupStep.Lyrics, portrait))
-        StartupStep.entries.filter { it != StartupStep.Lyrics }.forEach { step ->
-            assertEquals(step, resolveStartupStepInSequence(step, landscape))
+    fun `a step missing from the sequence falls back to the closest earlier step`() {
+        val steps = startupStepsFor(tabletLandscape = false)
+        steps.forEach { step ->
+            assertEquals(step, resolveStartupStepInSequence(step, steps))
         }
+        assertEquals(
+            StartupStep.Motion,
+            resolveStartupStepInSequence(StartupStep.Permissions, steps - StartupStep.Permissions)
+        )
+        assertEquals(
+            StartupStep.Permissions,
+            resolveStartupStepInSequence(StartupStep.Language, listOf(StartupStep.Permissions))
+        )
     }
 
     @Test
@@ -102,14 +111,12 @@ class StartupOnboardingFlowTest {
     }
 
     @Test
-    fun `a choice joins the rail after its own step and leaves it on the finish page`() {
+    fun `a choice joins the rail after its own step`() {
         assertFalse(isStartupChoiceInRail(StartupChoice.Language, StartupStep.Language))
-        assertTrue(isStartupChoiceInRail(StartupChoice.Language, StartupStep.Style))
-        assertFalse(isStartupChoiceInRail(StartupChoice.Style, StartupStep.Style))
-        assertTrue(isStartupChoiceInRail(StartupChoice.Motion, StartupStep.Privacy))
-        StartupChoice.entries.forEach { choice ->
-            assertFalse(isStartupChoiceInRail(choice, StartupStep.LearningGuide))
-        }
+        assertTrue(isStartupChoiceInRail(StartupChoice.Language, StartupStep.Motion))
+        assertTrue(isStartupChoiceInRail(StartupChoice.Language, StartupStep.Permissions))
+        assertFalse(isStartupChoiceInRail(StartupChoice.Motion, StartupStep.Motion))
+        assertTrue(isStartupChoiceInRail(StartupChoice.Motion, StartupStep.Permissions))
     }
 
     @Test

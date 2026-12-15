@@ -76,15 +76,18 @@ class PreviewThemePolicyTest {
     }
 
     @Test
-    fun unknownStoredStyleFallsBackToMaterial() {
+    fun everyStoredStyleResolvesToClean() {
+        // Material You 已下线：旧安装里存过的 material / 未知值都回到简洁风格
         assertEquals(UiStyle.Clean, UiStyle.fromStorage("clean"))
-        assertEquals(UiStyle.Material, UiStyle.fromStorage(null))
-        assertEquals(UiStyle.Material, UiStyle.fromStorage("aurora"))
+        assertEquals(UiStyle.Clean, UiStyle.fromStorage("material"))
+        assertEquals(UiStyle.Clean, UiStyle.fromStorage(null))
+        assertEquals(UiStyle.Clean, UiStyle.fromStorage("aurora"))
+        assertEquals("clean", UiStyle.DEFAULT_STORAGE_VALUE)
     }
 
     @Test
-    fun designTokensFollowStyle() {
-        assertFalse(neriDesignTokensFor(UiStyle.Material).isClean)
+    fun designTokensAlwaysUseClean() {
+        assertTrue(neriDesignTokensFor(UiStyle.Material).isClean)
         assertTrue(neriDesignTokensFor(UiStyle.Clean).isClean)
         assertTrue(neriDesignTokensFor(UiStyle.Clean).pressScaleEnabled)
         assertTrue(CleanDesignTokens.cardShape is RoundedCornerShape)

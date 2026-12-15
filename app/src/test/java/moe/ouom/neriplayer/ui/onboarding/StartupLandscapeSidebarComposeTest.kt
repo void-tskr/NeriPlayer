@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.ui.Modifier
@@ -38,12 +37,11 @@ class StartupLandscapeSidebarComposeTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
 
     @Test
-    fun `landscape now playing description stays fully inside the sidebar`() {
+    fun `landscape motion description stays fully inside the sidebar`() {
         val steps = startupStepsFor(tabletLandscape = true)
-        val step = StartupStep.PlaybackControls
+        val step = StartupStep.Motion
         val summaries = listOf(
             StartupChoiceSummary(StartupChoice.Language, Icons.Rounded.Translate, "System"),
-            StartupChoiceSummary(StartupChoice.Style, Icons.Rounded.Palette, "Material You"),
             StartupChoiceSummary(StartupChoice.Motion, Icons.Rounded.Tune, "Immersive")
         )
         composeRule.setContent {
@@ -81,7 +79,7 @@ class StartupLandscapeSidebarComposeTest {
 
         val header = composeRule.onNodeWithTag(StartupOnboardingSidebarHeaderTag).fetchSemanticsNode()
         val description = composeRule.onNodeWithText(
-            context.getString(AppR.string.onboarding_controls_landscape_desc)
+            context.getString(AppR.string.onboarding_motion_desc)
         ).fetchSemanticsNode()
         // 滚动容器会裁剪 boundsInRoot, 被截断时也看不出来, 这里比较未裁剪的位置
         val headerBottom = header.positionInRoot.y + header.size.height

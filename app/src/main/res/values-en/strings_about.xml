@@ -2,7 +2,7 @@
 <resources>
     <!-- About -->
     <string name="about_app_footer">NeriPlayer • GPLv3 • Powered by You</string>
-    <string name="about_tagline">Music, played your way</string>
+    <string name="about_tagline">Everything starts here.</string>
     <string name="about_build_release">Release</string>
     <string name="about_build_debug">Debug</string>
     <string name="about_section_build">Build</string>

@@ -114,7 +114,6 @@ import moe.ouom.neriplayer.ui.screen.tab.settings.about.SettingsAboutHighlight
 import moe.ouom.neriplayer.ui.screen.tab.settings.about.settingsAboutPageItems
 import moe.ouom.neriplayer.ui.screen.tab.settings.update.AppUpdatePageHighlight
 import moe.ouom.neriplayer.ui.screen.tab.settings.update.settingsAppUpdatePageItems
-import moe.ouom.neriplayer.ui.screen.tab.settings.appearance.SettingsUiStyleSelector
 import moe.ouom.neriplayer.ui.screen.tab.settings.appearance.BackgroundImagePickerPort
 import moe.ouom.neriplayer.ui.screen.tab.settings.audio.AudioEffectsSettingsPage
 import moe.ouom.neriplayer.ui.screen.tab.settings.appearance.EnforceNowPlayingBackgroundExclusion
@@ -481,16 +480,7 @@ internal fun SettingsScreen(
                         },
 
                         SettingsPage.Theme to {
-                            miuixSettingsSectionCardItem(key = "${selectedPage.name}:ui_style") {
-                                SettingsUiStyleSelector(
-                                    modifier = Modifier.settingsHighlightTarget(
-                                        targetId = "setting:ui_style",
-                                        highlightTargetId = settingsHighlightTargetId,
-                                        highlightPulse = settingsHighlightPulse,
-                                        onHighlightFinished = onSettingsHighlightFinished
-                                    )
-                                )
-                            }
+                            // 界面风格已固定为 Clean 简洁风格，不再提供 Material You 切换入口
                             miuixSettingsSectionCardItem(key = "${selectedPage.name}:mode") {
                                 MiuixSettingsSectionIntro(
                                     title = stringResource(CoreCommonR.string.settings_theme_mode),

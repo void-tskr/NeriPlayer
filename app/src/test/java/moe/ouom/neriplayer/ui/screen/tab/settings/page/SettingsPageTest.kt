@@ -223,36 +223,30 @@ class SettingsPageTest {
 
     @Test
     fun themeSearchUsesSeparateColorCardAnchors() {
+        // 界面风格卡片已下线，主题页各卡片的滚动锚点整体前移一位
         assertEquals(
             1,
-            settingsSearchScrollAnchor(
-                page = SettingsPage.Theme,
-                targetId = "setting:ui_style"
-            ).itemIndex
-        )
-        assertEquals(
-            2,
             settingsSearchScrollAnchor(
                 page = SettingsPage.Theme,
                 targetId = "manual:theme_mode"
             ).itemIndex
         )
         assertEquals(
-            3,
+            2,
             settingsSearchScrollAnchor(
                 page = SettingsPage.Theme,
                 targetId = "setting:dynamic_color"
             ).itemIndex
         )
         assertEquals(
-            4,
+            3,
             settingsSearchScrollAnchor(
                 page = SettingsPage.Theme,
                 targetId = "manual:theme_palette_style"
             ).itemIndex
         )
         assertEquals(
-            5,
+            4,
             settingsSearchScrollAnchor(
                 page = SettingsPage.Theme,
                 targetId = "manual:theme_color_spec"

@@ -105,18 +105,6 @@ private fun startupAmbientAnchors(step: StartupStep): StartupAmbientAnchors {
         StartupChapter.Privacy -> StartupAmbientAnchors(
             Offset(0.82f, 0.1f), Offset(0.1f, 0.46f), Offset(0.7f, 0.96f)
         )
-        StartupChapter.Connect -> StartupAmbientAnchors(
-            Offset(0.5f - drift, 0.06f), Offset(0.96f, 0.62f + drift), Offset(0.04f, 0.82f)
-        )
-        StartupChapter.Playback -> StartupAmbientAnchors(
-            Offset(0.12f, 0.2f + drift), Offset(0.86f, 0.12f), Offset(0.56f, 0.9f)
-        )
-        StartupChapter.Personalize -> StartupAmbientAnchors(
-            Offset(0.88f, 0.24f), Offset(0.2f + drift, 0.08f), Offset(0.4f, 0.86f)
-        )
-        StartupChapter.Ready -> StartupAmbientAnchors(
-            Offset(0.5f, 0.18f), Offset(0.14f, 0.7f), Offset(0.9f, 0.76f)
-        )
     }
 }
 
@@ -186,10 +174,6 @@ internal fun startupChapterLabel(chapter: StartupChapter): String = stringResour
     when (chapter) {
         StartupChapter.Look -> AppR.string.onboarding_chapter_look
         StartupChapter.Privacy -> AppR.string.onboarding_chapter_privacy
-        StartupChapter.Connect -> AppR.string.onboarding_chapter_connect
-        StartupChapter.Playback -> AppR.string.onboarding_chapter_playback
-        StartupChapter.Personalize -> AppR.string.onboarding_chapter_personalize
-        StartupChapter.Ready -> AppR.string.onboarding_chapter_ready
     }
 )
 

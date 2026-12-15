@@ -120,6 +120,7 @@ object LocalAudioImportManager {
         LocalMediaMetadataRecoveryStore.recoverInterruptedWrites(context.applicationContext)
         val songs = mutableListOf<SongItem>()
         var failedCount = 0
+        var savedNonAudioCount = 0
         var withheldManagedCount = 0
         val managedDownloadGate = ManagedDownloadCandidatePublicationGate(
             snapshot = loadManagedDownloadSnapshotForScan(context),
@@ -153,6 +154,7 @@ object LocalAudioImportManager {
             if (!classifyExternalAsAudio(context, uri, displayName, mimeType)) {
                 // 不是音频：不当作歌曲，存进文件管理的工作区
                 val saved = saveExternalNonAudioToWorkspace(context, uri, displayName)
+                if (saved != null) savedNonAudioCount += 1
                 NPLogger.d(TAG, "external non-audio saved=${saved?.absolutePath} name=$displayName mime=$mimeType")
                 return@forEach
             }
@@ -234,7 +236,8 @@ object LocalAudioImportManager {
             songs = orderScannedSongs(songs),
             failedCount = failedCount,
             completed = true,
-            metadataDeferred = false
+            metadataDeferred = false,
+            savedNonAudioCount = savedNonAudioCount
         )
     }
 

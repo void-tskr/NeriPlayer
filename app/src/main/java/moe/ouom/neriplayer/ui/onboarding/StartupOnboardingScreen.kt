@@ -143,7 +143,7 @@ private const val STARTUP_FINISH_CELEBRATION_LEAD_MILLIS = 520L
 fun StartupOnboardingScreen(
     disclaimerAccepted: Boolean = true,
     onAcceptDisclaimer: () -> Unit = {},
-    initialUiStyle: UiStyle = UiStyle.Material,
+    initialUiStyle: UiStyle = UiStyle.Clean,
     onLanguageChanged: (LanguageManager.Language) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -186,12 +186,8 @@ fun StartupOnboardingScreen(
     val colorSpecValue by repo.themeColorSpecFlow.collectAsStateWithLifecycle(
         initialValue = ThemeDefaults.DEFAULT_COLOR_SPEC
     )
-    val storedUiStyle by repo.uiStyleFlow.collectAsStateWithLifecycle(initialValue = initialUiStyle)
-    var pendingUiStyle by remember { mutableStateOf<UiStyle?>(null) }
-    val uiStyle = pendingUiStyle ?: storedUiStyle
-    LaunchedEffect(storedUiStyle, pendingUiStyle) {
-        if (pendingUiStyle == storedUiStyle) pendingUiStyle = null
-    }
+    // 界面风格已固定为简洁风格: initialUiStyle 只为兼容宿主调用保留, 引导页始终走 Clean
+    val uiStyle = UiStyle.Clean
     val systemDark = isSystemInDarkTheme()
     var pendingFollowSystemDark by remember { mutableStateOf<Boolean?>(null) }
     var pendingForceDark by remember { mutableStateOf<Boolean?>(null) }
@@ -356,7 +352,6 @@ fun StartupOnboardingScreen(
     var permissionNavigationBlocked by remember { mutableStateOf(false) }
     var notificationPermissionWarningVisible by rememberSaveable { mutableStateOf(false) }
     var notificationPermissionWarningAttempts by rememberSaveable { mutableIntStateOf(0) }
-    var noPlatformWarningVisible by rememberSaveable { mutableStateOf(false) }
     fun showNotificationPermissionWarning() {
         if (
             !shouldShowStartupNotificationPermissionWarning(
@@ -432,24 +427,20 @@ fun StartupOnboardingScreen(
     var nowPlayingPreviewOpen by remember { mutableStateOf(false) }
     val miniPlayerAnchor = remember { StartupMiniPlayerAnchor() }
     var nowPlayingPreviewLyrics by remember { mutableStateOf(false) }
-    val previewStepActive = currentStep == StartupStep.PlaybackControls || currentStep == StartupStep.Lyrics
+    // 播放设置步骤已从引导移除, 预览层不会再打开; 保留状态让现有预览组合安全退场
+    val previewStepActive = false
     LaunchedEffect(previewStepActive) {
-        // 离开播放相关步骤时收起预览并暂停模拟播放, 不在后台一直跑帧
-        if (!previewStepActive) {
-            nowPlayingPreviewOpen = false
-            previewSource.setPlaying(false)
-        }
+        nowPlayingPreviewOpen = false
+        previewSource.setPlaying(false)
     }
     fun openNowPlayingPreview() {
-        nowPlayingPreviewLyrics = currentStep == StartupStep.Lyrics
+        nowPlayingPreviewLyrics = false
         nowPlayingPreviewOpen = true
     }
     var awaitingConsent by remember { mutableStateOf(false) }
     val privacyCountdown = rememberStartupPrivacyCountdown(
-        active = currentStep == StartupStep.Privacy && !disclaimerAccepted
+        active = currentStep == StartupStep.Permissions && !disclaimerAccepted
     )
-    val session = if (disclaimerAccepted) rememberStartupOnboardingSession() else null
-    val noPlatformConnected = session?.let { rememberStartupNoPlatformConnected(it) } ?: false
 
     var finishing by remember { mutableStateOf(false) }
     var celebrationOrigin by remember { mutableStateOf<Offset?>(null) }
@@ -467,32 +458,11 @@ fun StartupOnboardingScreen(
         lastStepChangeAt = SystemClock.uptimeMillis()
         selectedStep = steps[nextIndex]
     }
-    LaunchedEffect(disclaimerAccepted) {
-        if (!disclaimerAccepted || !awaitingConsent) return@LaunchedEffect
-        awaitingConsent = false
-        if (shouldAdvanceAfterStartupConsent(currentStep)) {
-            transitionToStep(steps.indexOf(StartupStep.Privacy) + 1)
-        }
-    }
-
     fun selectLanguage(language: LanguageManager.Language) {
         if (selectedLanguage == language) return
         selectedLanguageCode = language.code
         LanguageManager.setLanguage(context, language)
         onLanguageChanged(language)
-    }
-
-    fun requestStyleChange(style: UiStyle, origin: Offset, startRadius: Float) {
-        if (style == uiStyle) return
-        val previous = storedUiStyle
-        reveal.request(
-            origin = origin,
-            startRadius = startRadius,
-            coverColor = if (latestIsDarkTheme) Color(0xFF121212) else Color.White,
-            beforeApply = { pendingUiStyle = style },
-            apply = { repo.setUiStyle(style) },
-            onFailure = { pendingUiStyle = previous }
-        )
     }
 
     fun requestThemeToggle(origin: Offset, startRadius: Float) {
@@ -514,9 +484,9 @@ fun StartupOnboardingScreen(
     }
 
     fun answerPreviewThemePrompt() {
-        val chosen = uiStyle
         scope.launch {
-            runCatching { PreviewThemePromptRepository(context).answer(enable = chosen == UiStyle.Clean) }
+            // 界面风格固定为简洁风格, 预览主题询问不再出现, 直接标记为已同意
+            runCatching { PreviewThemePromptRepository(context).answer(enable = true) }
         }
     }
 
@@ -540,30 +510,12 @@ fun StartupOnboardingScreen(
         }
     }
 
-    fun goNextStep(origin: Offset? = null) {
-        if (!canNavigateStartupOnboardingStep(finishing, SystemClock.uptimeMillis() - lastStepChangeAt)) return
-        if (!shouldAdvanceStartupOnboarding(permissionRequestActive, permissionNavigationBlocked)) return
-        when (currentStep) {
-            StartupStep.Style -> answerPreviewThemePrompt()
-            StartupStep.Motion -> if (!motionTouched) applyMotionConfig(displayedMotionConfig)
-            StartupStep.Privacy -> if (!canLeaveStartupStepForward(currentStep, disclaimerAccepted)) {
-                if (privacyCountdown > 0 || awaitingConsent) return
-                awaitingConsent = true
-                if (policyOpen) {
-                    // 同意后会切到下一步, 完整说明不再收回到即将退场的入口卡片
-                    policyCollapseToEntry = false
-                    policyOpen = false
-                    // 同意后要创建平台会话, 那一帧比较重; 先让完整说明收完, 不和收起动画抢主线程
-                    scope.launch {
-                        delay((STARTUP_POLICY_DISMISS_MILLIS + STARTUP_POLICY_CONSENT_GAP_MILLIS).milliseconds)
-                        onAcceptDisclaimer()
-                    }
-                } else {
-                    onAcceptDisclaimer()
-                }
-                return
-            }
-            StartupStep.Permissions -> if (
+    LaunchedEffect(disclaimerAccepted) {
+        if (!disclaimerAccepted || !awaitingConsent) return@LaunchedEffect
+        awaitingConsent = false
+        if (shouldAdvanceAfterStartupConsent(currentStep)) {
+            // 权限说明是最后一步: 同意后直接完成引导; 通知权限还没授予时先按现有流程二次确认
+            if (
                 shouldShowStartupNotificationPermissionWarning(
                     permissionSupported = StartupNotificationPermission.isSupported(sdkInt),
                     permissionGranted = notificationPermissionGranted,
@@ -571,17 +523,50 @@ fun StartupOnboardingScreen(
                 )
             ) {
                 showNotificationPermissionWarning()
-                return
+            } else {
+                finishOnboarding(origin = null)
             }
-            StartupStep.Platforms -> if (noPlatformConnected) {
-                noPlatformWarningVisible = true
-                return
-            }
-            StartupStep.LearningGuide -> {
+        }
+    }
+
+    fun goNextStep(origin: Offset? = null) {
+        if (!canNavigateStartupOnboardingStep(finishing, SystemClock.uptimeMillis() - lastStepChangeAt)) return
+        if (!shouldAdvanceStartupOnboarding(permissionRequestActive, permissionNavigationBlocked)) return
+        when (currentStep) {
+            StartupStep.Language -> Unit
+            StartupStep.Motion -> if (!motionTouched) applyMotionConfig(displayedMotionConfig)
+            StartupStep.Permissions -> {
+                if (!canLeaveStartupStepForward(currentStep, disclaimerAccepted)) {
+                    if (privacyCountdown > 0 || awaitingConsent) return
+                    awaitingConsent = true
+                    if (policyOpen) {
+                        // 同意后直接完成引导, 完整说明不再收回到即将退场的入口卡片
+                        policyCollapseToEntry = false
+                        policyOpen = false
+                        // 同意后要写启动状态, 那一帧比较重; 先让完整说明收完, 不和收起动画抢主线程
+                        scope.launch {
+                            delay((STARTUP_POLICY_DISMISS_MILLIS + STARTUP_POLICY_CONSENT_GAP_MILLIS).milliseconds)
+                            onAcceptDisclaimer()
+                        }
+                    } else {
+                        onAcceptDisclaimer()
+                    }
+                    return
+                }
+                if (
+                    shouldShowStartupNotificationPermissionWarning(
+                        permissionSupported = StartupNotificationPermission.isSupported(sdkInt),
+                        permissionGranted = notificationPermissionGranted,
+                        attempts = notificationPermissionWarningAttempts
+                    )
+                ) {
+                    showNotificationPermissionWarning()
+                    return
+                }
+                // 权限说明是最后一步: 已同意时点击「进入序」完成引导
                 finishOnboarding(origin)
                 return
             }
-            else -> Unit
         }
         transitionToStep(stepIndex + 1)
     }
@@ -622,7 +607,6 @@ fun StartupOnboardingScreen(
 
     val choiceSummaries = listOf(
         StartupChoiceSummary(StartupChoice.Language, Icons.Rounded.Translate, startupLanguageShortLabel(selectedLanguage)),
-        StartupChoiceSummary(StartupChoice.Style, Icons.Rounded.Palette, startupStyleLabel(uiStyle)),
         StartupChoiceSummary(
             StartupChoice.Motion,
             startupMotionPresetIcon(selectedMotionPreset),
@@ -636,11 +620,6 @@ fun StartupOnboardingScreen(
             StartupStep.Language -> StartupLanguageStepBody(
                 selectedLanguage = selectedLanguage,
                 onSelectLanguage = ::selectLanguage
-            )
-            StartupStep.Style -> StartupStyleStepBody(
-                selectedStyle = uiStyle,
-                themeInputs = themeInputs,
-                onSelectStyle = ::requestStyleChange
             )
             StartupStep.Motion -> StartupMotionStepBody(
                 spec = deviceSpec,
@@ -656,105 +635,32 @@ fun StartupOnboardingScreen(
                 },
                 onConfigChange = ::applyMotionConfig
             )
-            StartupStep.Privacy -> StartupPrivacyStepBody(
-                accepted = disclaimerAccepted,
-                policyOpen = policyOpen,
-                onOpenPolicy = {
-                    policyCollapseToEntry = true
-                    policyOpen = true
-                }
-            )
-            StartupStep.Platforms -> session?.let { StartupPlatformsStepBody(it, isActive = sceneActive) }
-            StartupStep.PlaybackSources -> StartupPlaybackSourceContent(
-                autoSourceSwitchEnabled = neteaseAutoSourceSwitch,
-                localSourceFallbackEnabled = neteaseLocalSourceFallback,
-                onSetFallbackEnabled = { enabled -> scope.launch { repo.setNeteasePlaybackSourceFallback(enabled) } }
-            )
-            StartupStep.Permissions -> StartupPermissionContent(
-                notificationPermissionSupported = StartupNotificationPermission.isSupported(sdkInt),
-                notificationPermissionGranted = notificationPermissionGranted,
-                localMediaPermissionGranted = localMediaPermissionGranted,
-                onRequestNotificationPermission = ::requestNotificationPermission,
-                onRequestLocalMediaPermission = {
-                    permissionRequestActive = true
-                    permissionNavigationBlocked = true
-                    localMediaPermissionLauncher.launch(localMediaPermission)
-                },
-                updateCheck = StartupUpdateCheckOption(updateCheckEnabled) { enabled ->
-                    scope.launch { autoSettings.setUpdateCheckEnabled(enabled) }
-                }
-            )
-            StartupStep.PlaybackControls -> if (tabletLandscape) {
-                StartupNowPlayingLandscapeContent(
-                    preferences = playbackControlLayoutPreferences,
-                    lyricFontScale = lyricFontScales.lyricsPageLyric,
-                    onLyricFontScaleChange = { scale ->
-                        scope.launch { repo.setLyricFontScale(LyricFontScaleTarget.LYRICS_PAGE_LYRIC, scale) }
-                    },
-                    onPreferencesChange = { preferences ->
-                        scope.launch { repo.setPlaybackControlLayoutPreferences(preferences) }
-                    },
-                    onOpenPreview = ::openNowPlayingPreview
+            StartupStep.Permissions -> {
+                // 原「使用说明与隐私」页的三张卡片并入权限说明步: 内容来自第三方、数据默认留在设备、权限按需申请
+                StartupPrivacyStepBody(
+                    accepted = disclaimerAccepted,
+                    policyOpen = policyOpen,
+                    onOpenPolicy = {
+                        policyCollapseToEntry = true
+                        policyOpen = true
+                    }
                 )
-            } else {
-                StartupPlaybackControlsContent(
-                    preferences = playbackControlLayoutPreferences,
-                    coverLyricFontScale = lyricFontScales.coverLyric,
-                    onCoverLyricFontScaleChange = { scale ->
-                        scope.launch { repo.setLyricFontScale(LyricFontScaleTarget.COVER_LYRIC, scale) }
+                Spacer(Modifier.height(12.dp))
+                StartupPermissionContent(
+                    notificationPermissionSupported = StartupNotificationPermission.isSupported(sdkInt),
+                    notificationPermissionGranted = notificationPermissionGranted,
+                    localMediaPermissionGranted = localMediaPermissionGranted,
+                    onRequestNotificationPermission = ::requestNotificationPermission,
+                    onRequestLocalMediaPermission = {
+                        permissionRequestActive = true
+                        permissionNavigationBlocked = true
+                        localMediaPermissionLauncher.launch(localMediaPermission)
                     },
-                    onPreferencesChange = { preferences ->
-                        scope.launch { repo.setPlaybackControlLayoutPreferences(preferences) }
-                    },
-                    onOpenPreview = ::openNowPlayingPreview,
-                    immersiveMode = nowPlayingImmersiveMode,
-                    onImmersiveModeChange = ::setNowPlayingImmersiveMode
+                    updateCheck = StartupUpdateCheckOption(updateCheckEnabled) { enabled ->
+                        scope.launch { autoSettings.setUpdateCheckEnabled(enabled) }
+                    }
                 )
             }
-            StartupStep.Lyrics -> StartupLyricsContent(
-                preferences = playbackControlLayoutPreferences,
-                lyricFontScale = lyricFontScales.lyricsPageLyric,
-                onLyricFontScaleChange = { scale ->
-                    scope.launch { repo.setLyricFontScale(LyricFontScaleTarget.LYRICS_PAGE_LYRIC, scale) }
-                },
-                onPreferencesChange = { preferences ->
-                    scope.launch { repo.setPlaybackControlLayoutPreferences(preferences) }
-                },
-                onOpenPreview = ::openNowPlayingPreview
-            )
-            StartupStep.Personalize -> StartupPersonalizeStepBody(
-                pendingUiScale = appliedPendingUiScale,
-                onUiScaleChange = { pendingUiScale = it },
-                onUiScaleCommit = { scope.launch { repo.setUiDensityScale(pendingUiScale) } },
-                backgroundImageUri = backgroundImageUri,
-                backgroundImageBlur = effectiveBackgroundImageBlur,
-                backgroundImageAlpha = effectiveBackgroundImageAlpha,
-                onSelectBackground = {
-                    photoPickerLauncher.launchOrShowUnavailable(
-                        context,
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
-                onClearBackground = {
-                    pendingBackgroundImageBlur = null
-                    pendingBackgroundImageAlpha = null
-                    scope.launch {
-                        BackgroundImageStorage.deleteManagedBackground(context, backgroundImageUri)
-                        repo.setBackgroundImageUri(null)
-                    }
-                },
-                onBackgroundBlurChange = { pendingBackgroundImageBlur = it },
-                onBackgroundBlurCommit = { blur -> scope.launch { repo.setBackgroundImageBlur(blur) } },
-                onBackgroundAlphaChange = { pendingBackgroundImageAlpha = it },
-                onBackgroundAlphaCommit = { alpha -> scope.launch { repo.setBackgroundImageAlpha(alpha) } },
-                isDarkTheme = isDarkTheme,
-                onThemeToggleRequest = ::requestThemeToggle
-            )
-            StartupStep.BackupRestore -> session?.let { StartupBackupRestoreStepBody(it) }
-            StartupStep.LearningGuide -> StartupFinishStepBody(
-                summaries = choiceSummaries,
-                onChoiceClick = { choice -> transitionToStep(steps.indexOf(choice.step)) }
-            )
         }
     }
 
@@ -868,14 +774,18 @@ fun StartupOnboardingScreen(
                                                 backEnabled = canNavigateStartupOnboardingBack(finishing, stepIndex),
                                                 onBack = ::goBackStep,
                                                 primaryLabel = when (currentStep) {
-                                                    StartupStep.Privacy -> startupPrivacyAgreeLabel(disclaimerAccepted, privacyCountdown)
-                                                    StartupStep.LearningGuide -> stringResource(AppR.string.onboarding_learning_enter_app)
+                                                    StartupStep.Permissions -> if (disclaimerAccepted) {
+                                                        stringResource(AppR.string.onboarding_learning_enter_app)
+                                                    } else {
+                                                        startupPrivacyAgreeLabel(disclaimerAccepted, privacyCountdown)
+                                                    }
                                                     else -> stringResource(AppR.string.onboarding_action_next)
                                                 },
                                                 primaryEnabled = !finishing && !awaitingConsent &&
-                                                    (currentStep != StartupStep.Privacy || isStartupPrivacyAgreeEnabled(disclaimerAccepted, privacyCountdown)),
+                                                    (currentStep != StartupStep.Permissions ||
+                                                        isStartupPrivacyAgreeEnabled(disclaimerAccepted, privacyCountdown)),
                                                 onPrimary = { goNextStep() },
-                                                primaryProgress = if (currentStep == StartupStep.Privacy && !disclaimerAccepted) {
+                                                primaryProgress = if (currentStep == StartupStep.Permissions && !disclaimerAccepted) {
                                                     resolveStartupPrivacyCountdownProgress(privacyCountdown)
                                                 } else {
                                                     null
@@ -966,7 +876,7 @@ fun StartupOnboardingScreen(
                                     )
                                 }
                                 StartupPrivacyPolicyOverlay(
-                                    visible = policyOpen && currentStep == StartupStep.Privacy,
+                                    visible = policyOpen && currentStep == StartupStep.Permissions,
                                     onClose = { policyOpen = false },
                                     agreeLabel = startupPrivacyAgreeLabel(disclaimerAccepted, privacyCountdown),
                                     agreeEnabled = !awaitingConsent && isStartupPrivacyAgreeEnabled(disclaimerAccepted, privacyCountdown),
@@ -1029,13 +939,6 @@ fun StartupOnboardingScreen(
                     }
                 }
 
-                session?.let { activeSession ->
-                    StartupSessionDialogs(
-                        session = activeSession,
-                        backupStepActive = currentStep == StartupStep.BackupRestore,
-                        finishing = finishing
-                    )
-                }
                 if (notificationPermissionWarningVisible) {
                     StartupNotificationPermissionWarningDialog(
                         attempt = notificationPermissionWarningAttempts,
@@ -1049,15 +952,6 @@ fun StartupOnboardingScreen(
                                 }
                             }
                         }
-                    )
-                }
-                if (noPlatformWarningVisible) {
-                    StartupNoPlatformWarningDialog(
-                        onContinue = {
-                            noPlatformWarningVisible = false
-                            transitionToStep(stepIndex + 1)
-                        },
-                        onDismiss = { noPlatformWarningVisible = false }
                     )
                 }
                 if (enhancedAdvancedBlurPromptVisible) {
@@ -1082,54 +976,13 @@ internal fun startupHeroSpec(step: StartupStep, tabletLandscape: Boolean): Start
         null, 9,
         stringResource(AppR.string.onboarding_title), stringResource(AppR.string.onboarding_subtitle)
     )
-    StartupStep.Style -> StartupHeroSpec(
-        Icons.Rounded.Palette, 6,
-        stringResource(AppR.string.onboarding_style_title), stringResource(AppR.string.onboarding_style_desc)
-    )
     StartupStep.Motion -> StartupHeroSpec(
         Icons.Rounded.Animation, 8,
         stringResource(AppR.string.onboarding_motion_title), stringResource(AppR.string.onboarding_motion_desc)
     )
-    StartupStep.Privacy -> StartupHeroSpec(
-        Icons.Rounded.Shield, 5,
-        stringResource(AppR.string.disclaimer_title), stringResource(AppR.string.disclaimer_intro)
-    )
-    StartupStep.Platforms -> StartupHeroSpec(
-        Icons.Rounded.Hub, 7,
-        stringResource(AppR.string.onboarding_platforms_title), stringResource(AppR.string.onboarding_platforms_desc)
-    )
-    StartupStep.PlaybackSources -> StartupHeroSpec(
-        Icons.AutoMirrored.Rounded.AltRoute, 6,
-        stringResource(AppR.string.onboarding_playback_sources_title),
-        stringResource(AppR.string.onboarding_playback_sources_desc)
-    )
     StartupStep.Permissions -> StartupHeroSpec(
         Icons.Rounded.NotificationsActive, 4,
         stringResource(AppR.string.onboarding_permissions_title), stringResource(AppR.string.onboarding_permissions_desc)
-    )
-    StartupStep.PlaybackControls -> StartupHeroSpec(
-        Icons.Rounded.PlayCircle, 10,
-        stringResource(AppR.string.onboarding_controls_title),
-        stringResource(
-            if (tabletLandscape) AppR.string.onboarding_controls_landscape_desc else AppR.string.onboarding_controls_desc
-        )
-    )
-    StartupStep.Lyrics -> StartupHeroSpec(
-        Icons.Rounded.Subtitles, 8,
-        stringResource(AppR.string.onboarding_lyrics_title), stringResource(AppR.string.onboarding_lyrics_desc)
-    )
-    StartupStep.Personalize -> StartupHeroSpec(
-        Icons.Rounded.Brush, 12,
-        stringResource(AppR.string.onboarding_personalize_title), stringResource(AppR.string.onboarding_personalize_desc)
-    )
-    StartupStep.BackupRestore -> StartupHeroSpec(
-        Icons.Rounded.CloudSync, 6,
-        stringResource(AppR.string.onboarding_backup_restore_title),
-        stringResource(AppR.string.onboarding_backup_restore_desc)
-    )
-    StartupStep.LearningGuide -> StartupHeroSpec(
-        Icons.Rounded.Celebration, 12,
-        stringResource(AppR.string.onboarding_finish_title), stringResource(AppR.string.onboarding_finish_desc)
     )
 }
 

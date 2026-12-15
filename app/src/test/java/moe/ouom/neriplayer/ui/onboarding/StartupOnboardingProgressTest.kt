@@ -14,16 +14,16 @@ class StartupOnboardingProgressTest {
     fun stepTransitionKeepsBothPagesGlassActive() {
         // 旧页卡片在淡出期间必须保留玻璃底板, 否则前进后退会闪一下
         assertEquals(
-            setOf<Any>(StartupStep.Privacy, StartupStep.Platforms),
-            resolveStartupGlassNavigationOwners(StartupStep.Privacy, StartupStep.Platforms)
+            setOf<Any>(StartupStep.Motion, StartupStep.Permissions),
+            resolveStartupGlassNavigationOwners(StartupStep.Motion, StartupStep.Permissions)
         )
         assertEquals(
-            setOf<Any>(StartupStep.Platforms, StartupStep.Privacy),
-            resolveStartupGlassNavigationOwners(StartupStep.Platforms, StartupStep.Privacy)
+            setOf<Any>(StartupStep.Permissions, StartupStep.Motion),
+            resolveStartupGlassNavigationOwners(StartupStep.Permissions, StartupStep.Motion)
         )
         assertEquals(
-            setOf<Any>(StartupStep.Lyrics),
-            resolveStartupGlassNavigationOwners(StartupStep.Lyrics, StartupStep.Lyrics)
+            setOf<Any>(StartupStep.Permissions),
+            resolveStartupGlassNavigationOwners(StartupStep.Permissions, StartupStep.Permissions)
         )
     }
 
@@ -65,10 +65,9 @@ class StartupOnboardingProgressTest {
 
     @Test
     fun progressMatchesTheCurrentStepAcrossTheFlow() {
-        assertEquals(1f / 9f, calculateStartupOnboardingProgress(0, 9), 0.0001f)
-        assertEquals(4f / 9f, calculateStartupOnboardingProgress(3, 9), 0.0001f)
-        assertEquals(8f / 9f, calculateStartupOnboardingProgress(7, 9), 0.0001f)
-        assertEquals(1f, calculateStartupOnboardingProgress(8, 9), 0.0001f)
+        assertEquals(1f / 3f, calculateStartupOnboardingProgress(0, 3), 0.0001f)
+        assertEquals(2f / 3f, calculateStartupOnboardingProgress(1, 3), 0.0001f)
+        assertEquals(1f, calculateStartupOnboardingProgress(2, 3), 0.0001f)
     }
 
     @Test
@@ -229,8 +228,8 @@ class StartupOnboardingProgressTest {
     }
 
     @Test
-    fun consentOnlyAdvancesWhileUserStaysOnPrivacy() {
-        assertTrue(shouldAdvanceAfterStartupConsent(StartupStep.Privacy))
+    fun consentOnlyAdvancesWhileUserStaysOnPermissions() {
+        assertTrue(shouldAdvanceAfterStartupConsent(StartupStep.Permissions))
         assertFalse(shouldAdvanceAfterStartupConsent(StartupStep.Motion))
     }
 }

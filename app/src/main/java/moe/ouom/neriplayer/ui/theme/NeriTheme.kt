@@ -81,7 +81,7 @@ fun NeriTheme(
     paletteStyle: PaletteStyle = PaletteStyle.TonalSpot,
     colorSpec: ColorSpec.SpecVersion = ColorSpec.SpecVersion.Default,
     systemDark: Boolean? = null,
-    uiStyle: UiStyle = UiStyle.Material,
+    uiStyle: UiStyle = UiStyle.Clean,
     liquidGlass: Boolean = false,
     enhancedEffects: Boolean = false,
     animateColors: Boolean = true,
@@ -89,6 +89,8 @@ fun NeriTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    // Material You 已移除，整个 App 只走 Clean 简洁风格；保留 uiStyle 参数以兼容调用方
+    val appliedUiStyle = UiStyle.Clean
 
     val isDark = when {
         forceDark -> true
@@ -112,8 +114,8 @@ fun NeriTheme(
             )
         }
     }
-    val targetColorScheme = remember(accentColorScheme, uiStyle, isDark, neutralSurfaces) {
-        if (uiStyle == UiStyle.Clean && neutralSurfaces) {
+    val targetColorScheme = remember(accentColorScheme, appliedUiStyle, isDark, neutralSurfaces) {
+        if (appliedUiStyle == UiStyle.Clean && neutralSurfaces) {
             cleanColorScheme(accentColorScheme, isDark)
         } else {
             accentColorScheme
@@ -124,11 +126,11 @@ fun NeriTheme(
     } else {
         targetColorScheme
     }
-    val baseTokens = neriDesignTokensFor(uiStyle)
+    val baseTokens = neriDesignTokensFor(appliedUiStyle)
     val designTokens = remember(baseTokens, liquidGlass, enhancedEffects) {
         baseTokens.copy(
-            liquidGlass = liquidGlass && uiStyle == UiStyle.Clean,
-            enhancedEffects = enhancedEffects && uiStyle == UiStyle.Clean
+            liquidGlass = liquidGlass && appliedUiStyle == UiStyle.Clean,
+            enhancedEffects = enhancedEffects && appliedUiStyle == UiStyle.Clean
         )
     }
 
@@ -138,8 +140,8 @@ fun NeriTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = if (uiStyle == UiStyle.Clean) CleanTypography else NeriTypography,
-            shapes = if (uiStyle == UiStyle.Clean) CleanShapes else NeriShapes
+            typography = if (appliedUiStyle == UiStyle.Clean) CleanTypography else NeriTypography,
+            shapes = if (appliedUiStyle == UiStyle.Clean) CleanShapes else NeriShapes
         ) {
             // one provider for both styles: branching around content() would remount the
             // whole app (and its NavController) whenever the style changes
@@ -147,7 +149,7 @@ fun NeriTheme(
             val highlight = rememberUpdatedState(colorScheme.onSurface)
             val cleanIndication = remember { CleanPressIndication(highlight) }
             CompositionLocalProvider(
-                LocalIndication provides if (uiStyle == UiStyle.Clean) cleanIndication else materialIndication,
+                LocalIndication provides if (appliedUiStyle == UiStyle.Clean) cleanIndication else materialIndication,
                 content = content
             )
         }
