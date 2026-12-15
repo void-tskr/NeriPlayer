@@ -492,6 +492,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
             modifier = Modifier,
             icon = null,
             properties = DialogProperties(),
+            textBottomPadding = 0.dp,
             onDismissRequest = { deleteAlbum = null },
             title = { Text("删除相册") },
             text = {
@@ -540,22 +541,24 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
         }
         var chosen by remember(importUris) { mutableStateOf("全部照片") }
         var newName by remember(importUris) { mutableStateOf("") }
+        var newAlbumMode by remember(importUris) { mutableStateOf(false) }
         CleanAlertDialog(
             modifier = Modifier,
             icon = null,
             properties = DialogProperties(),
+            textBottomPadding = 0.dp,
             onDismissRequest = { pendingImportUris = null },
             title = { Text("导入到（${importUris.size} 张）") },
             text = {
                 Column(Modifier.fillMaxWidth()) {
                     Column(
                         Modifier
-                            .heightIn(max = 220.dp)
+                            .heightIn(max = 150.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         targets.forEach { name ->
-                            val selected = chosen == name && newName.isBlank()
+                            val selected = !newAlbumMode && chosen == name
                             Surface(
                                 shape = CircleShape,
                                 color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
@@ -565,7 +568,7 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
                                     .clip(CircleShape)
                                     .clickable {
                                         chosen = name
-                                        newName = ""
+                                        newAlbumMode = false
                                     }
                             ) {
                                 Row(
@@ -587,26 +590,47 @@ fun PrologueAlbumsScreen(modifier: Modifier = Modifier) {
                                 }
                             }
                         }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (newAlbumMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .clickable { newAlbumMode = true }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "＋ 新建相册",
+                                    fontSize = 14.sp,
+                                    color = if (newAlbumMode) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (newAlbumMode) {
+                                    Text("✓", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = newName,
-                        onValueChange = { newName = it },
-                        label = { Text("新建相册名（可空）", fontSize = 13.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (newName.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "将新建相册：${newName.trim()}",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    if (newAlbumMode) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = newName,
+                            onValueChange = { newName = it },
+                            label = { Text("相册名称", fontSize = 13.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                     Spacer(Modifier.height(16.dp))
                     ProloguePillButton("导入", primary = true) {
-                        val target = newName.ifBlank { chosen }
+                        val target = if (newAlbumMode) newName.trim().ifBlank { "新相册" } else chosen
                         val uris2 = importUris
                         pendingImportUris = null
                         scope.launch {
@@ -892,7 +916,6 @@ private fun AlbumDetailScreen(
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var createAlbumFromSelection by remember { mutableStateOf(false) }
-    var showAlbumMore by remember { mutableStateOf(false) }
     var moveDialog by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1054,9 +1077,11 @@ private fun AlbumDetailScreen(
 
     val albumActions = listOf(
         "删除" to Icons.Outlined.Delete,
-        "移动" to Icons.Outlined.Folder,
+        "压缩" to Icons.Outlined.Archive,
         "分享" to Icons.Outlined.Share,
-        "更多" to Icons.Outlined.MoreVert
+        "新建相册" to Icons.Outlined.Add,
+        "移动" to Icons.Outlined.Folder,
+        "导出" to Icons.Outlined.InsertDriveFile
     )
     val albumActionHandler: (Int) -> Unit = { index ->
         val picked = photos.filter { selected.contains(it.absolutePath) }
@@ -1118,23 +1143,9 @@ private fun AlbumDetailScreen(
     }
     LaunchedEffect(selecting, selected.size) {
         if (selecting && selected.isNotEmpty()) {
-            PrologueChrome.enter(albumActions) { idx ->
-                when (idx) {
-                    0 -> albumActionHandler(0)
-                    1 -> albumActionHandler(4)
-                    2 -> albumActionHandler(2)
-                    else -> showAlbumMore = true
-                }
-            }
+            PrologueChrome.enter(albumActions, albumActionHandler)
         } else {
             PrologueChrome.exit()
-        }
-    }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        DropdownMenu(expanded = showAlbumMore, onDismissRequest = { showAlbumMore = false }) {
-            MenuRow("压缩") { showAlbumMore = false; albumActionHandler(1) }
-            MenuRow("新建相册") { showAlbumMore = false; albumActionHandler(3) }
-            MenuRow("导出") { showAlbumMore = false; albumActionHandler(5) }
         }
     }
     DisposableEffect(Unit) {

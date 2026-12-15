@@ -78,7 +78,8 @@ internal fun CleanAlertDialog(
     text: @Composable (() -> Unit)?,
     properties: DialogProperties,
     neutralButton: @Composable (() -> Unit)? = null,
-    compact: Boolean = false
+    compact: Boolean = false,
+    textBottomPadding: androidx.compose.ui.unit.Dp = 22.dp
 ) {
     val enhanced = NeriDesign.tokens.enhancedEffects
     val motion = rememberCleanDialogMotion(enhanced, onDismissRequest)
@@ -153,7 +154,7 @@ internal fun CleanAlertDialog(
                                     Box(
                                         modifier = Modifier
                                             .weight(1f, fill = false)
-                                            .padding(bottom = 22.dp)
+                                            .padding(bottom = textBottomPadding)
                                             .align(if (centered) Alignment.CenterHorizontally else Alignment.Start)
                                     ) { textContent() }
                                 }

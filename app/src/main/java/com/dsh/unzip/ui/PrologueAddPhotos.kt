@@ -94,21 +94,17 @@ fun PrologueAddPhotosSheet(
 ) {
     val ctx = LocalContext.current
     var sources by remember { mutableStateOf<List<SourceAlbum>>(emptyList()) }
-    var localAlbums by remember { mutableStateOf<List<AlbumInfo>>(emptyList()) }
     LaunchedEffect(Unit) {
         sources = withContext(Dispatchers.IO) { querySourceAlbums(ctx) }
-        localAlbums = withContext(Dispatchers.IO) {
-            loadAlbums(ctx).filter { !it.builtin }
-        }
     }
 
     moe.ouom.neriplayer.ui.component.overlay.DensityScaledModalBottomSheet(
-        onDismissRequest = onDismiss
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 16.dp)
         ) {
@@ -121,45 +117,6 @@ fun PrologueAddPhotosSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Tile("全部照片", Icons.Outlined.Add, Modifier.weight(1f)) { onPickSource("全部") }
                         Tile("私密相册", Icons.Outlined.Lock, Modifier.weight(1f)) {}
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        "我的相册",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem(
-                        text = { Text("收藏", fontSize = 14.sp) },
-                        onClick = onOpenFavorites,
-                        trailingIcon = {
-                            Icon(
-                                Icons.Outlined.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    )
-                    localAlbums.take(6).forEach { al ->
-                        moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem(
-                            text = { Text(al.name, fontSize = 14.sp) },
-                            onClick = { onOpenAlbum(al.name) },
-                            trailingIcon = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        "${al.photos.size}",
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Icon(
-                                        Icons.Outlined.ChevronRight,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        )
                     }
                     Spacer(Modifier.height(16.dp))
                     Text(

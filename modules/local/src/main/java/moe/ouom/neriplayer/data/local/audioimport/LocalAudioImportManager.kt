@@ -149,6 +149,13 @@ object LocalAudioImportManager {
                 ?: sourceCopyInfo?.displayName
                 ?: uri.lastPathSegment
                 ?: uri.toString()
+            val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            if (!classifyExternalAsAudio(context, uri, displayName, mimeType)) {
+                // 不是音频：不当作歌曲，存进文件管理的工作区
+                val saved = saveExternalNonAudioToWorkspace(context, uri, displayName)
+                NPLogger.d(TAG, "external non-audio saved=${saved?.absolutePath} name=$displayName mime=$mimeType")
+                return@forEach
+            }
             val candidateReferences = buildList {
                 add(uri.toString())
                 sourceFile?.absolutePath?.let(::add)
@@ -1332,4 +1339,92 @@ private fun isAcceptableAudioName(displayName: String, mimeType: String?): Boole
     if (ext.isEmpty()) return false
     if (ext in KNOWN_AUDIO_EXTENSIONS) return true
     return !mimeType.isNullOrBlank() && mimeType.startsWith("audio/", ignoreCase = true)
+}
+
+
+private val NON_AUDIO_EXTENSIONS = setOf(
+    "apk", "apks", "apkm", "xapk", "aab", "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "iso",
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif", "tiff", "tif", "dng", "raw", "svg",
+    "mp4", "mkv", "mov", "avi", "webm", "flv", "wmv", "3gp", "m4v", "ts", "rmvb", "rm", "mpg", "mpeg",
+    "pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub", "lrc", "ini", "json",
+    "xml", "csv", "log", "html", "htm"
+)
+
+/** 外部导入先判真实类型：扩展名 → 文件头 → MIME。图片/安装包等一律不当作音频。 */
+private fun classifyExternalAsAudio(
+    context: Context,
+    uri: Uri,
+    displayName: String,
+    mimeType: String?
+): Boolean {
+    val ext = displayName.substringAfterLast('.', "").lowercase()
+    if (ext in KNOWN_AUDIO_EXTENSIONS) return true
+    if (ext in NON_AUDIO_EXTENSIONS) return false
+    val head = readHeadBytes(context, uri, 16)
+    if (head != null) {
+        if (sniffAudioMagic(head)) return true
+        if (sniffImageOrArchiveMagic(head)) return false
+    }
+    return !mimeType.isNullOrBlank() && mimeType.startsWith("audio/", ignoreCase = true)
+}
+
+private fun readHeadBytes(context: Context, uri: Uri, max: Int): ByteArray? = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        val buf = ByteArray(max)
+        var off = 0
+        while (off < max) {
+            val n = input.read(buf, off, max - off)
+            if (n <= 0) break
+            off += n
+        }
+        if (off <= 0) null else buf.copyOf(off)
+    }
+}.getOrNull()
+
+private fun sniffAudioMagic(head: ByteArray): Boolean {
+    fun ascii(at: Int, text: String): Boolean =
+        head.size >= at + text.length && String(head, at, text.length, Charsets.US_ASCII) == text
+    if (ascii(0, "ID3")) return true
+    if (ascii(0, "fLaC")) return true
+    if (ascii(0, "OggS")) return true
+    if (ascii(0, "MThd")) return true
+    if (ascii(0, "FORM") && ascii(8, "AIFF")) return true
+    if (ascii(0, "RIFF") && ascii(8, "WAVE")) return true
+    if (ascii(4, "ftyp")) return true
+    if (head.size >= 2 && head[0] == 0xFF.toByte() && (head[1].toInt() and 0xE0) == 0xE0) return true
+    return false
+}
+
+private fun sniffImageOrArchiveMagic(head: ByteArray): Boolean {
+    fun ascii(at: Int, text: String): Boolean =
+        head.size >= at + text.length && String(head, at, text.length, Charsets.US_ASCII) == text
+    if (head.size >= 3 && head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte()) return true
+    if (head.size >= 4 && head[0] == 0x89.toByte() && head[1] == 0x50.toByte() &&
+        head[2] == 0x4E.toByte() && head[3] == 0x47.toByte()
+    ) return true
+    if (ascii(0, "GIF8")) return true
+    if (ascii(0, "PK")) return true
+    return false
+}
+
+/** 非音频文件落到文件管理的工作区目录，重名自动加序号。 */
+private fun saveExternalNonAudioToWorkspace(context: Context, uri: Uri, displayName: String): File? {
+    val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "工作区").apply { mkdirs() }
+    val raw = displayName.substringAfterLast('/').ifBlank { "导入文件_${System.currentTimeMillis()}" }
+    var out = File(dir, raw)
+    var index = 1
+    while (out.exists()) {
+        val base = raw.substringBeforeLast('.', raw)
+        val ext = raw.substringAfterLast('.', "")
+        out = File(dir, if (ext.isEmpty()) "${base}_$index" else "${base}_$index.$ext")
+        index++
+    }
+    val ok = runCatching {
+        val input = context.contentResolver.openInputStream(uri) ?: return@runCatching false
+        input.use { source ->
+            out.outputStream().use { target -> source.copyTo(target) }
+        }
+        true
+    }.getOrDefault(false)
+    return if (ok) out else null
 }
