@@ -1,11 +1,11 @@
 package com.dsh.unzip.ui
 
 import android.app.Activity
+import android.content.DialogInterface
 import android.content.Context
 import android.content.ContextWrapper
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
-import android.hardware.fingerprint.FingerprintManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.CancellationSignal
@@ -148,14 +148,22 @@ internal object ProloguePrivateAuth {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_FACE)
 
-    fun biometricAvailable(ctx: Context): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val bm = ctx.getSystemService(BiometricManager::class.java)
-        bm?.canAuthenticate(BiometricManager.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
-    } else {
-        @Suppress("DEPRECATION")
-        val fm = ctx.getSystemService(FingerprintManager::class.java)
-        @Suppress("DEPRECATION")
-        fm?.isHardwareDetected == true && fm?.hasEnrolledFingerprints() == true
+    fun biometricAvailable(ctx: Context): Boolean {
+        val pm = ctx.packageManager
+        val hasHardware = pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm.hasSystemFeature(PackageManager.FEATURE_FACE))
+        if (!hasHardware) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ctx.getSystemService(BiometricManager::class.java)
+                ?.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            val bm = ctx.getSystemService(BiometricManager::class.java)
+            @Suppress("DEPRECATION")
+            bm?.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
+        } else {
+            true
+        }
     }
 
     fun biometricEnabled(ctx: Context): Boolean =
@@ -178,13 +186,16 @@ private fun requestBiometric(
     val activity = ctx.prologueActivity() ?: return false
     if (!ProloguePrivateAuth.biometricAvailable(ctx)) return false
     return try {
+        val executor = androidx.core.content.ContextCompat.getMainExecutor(activity)
         val prompt = BiometricPrompt.Builder(activity)
             .setTitle("私密相册")
             .setSubtitle("请验证指纹或人脸")
-            .setNegativeButtonText("使用密码")
-            .setConfirmationRequired(false)
+            .setNegativeButton(
+                "使用密码",
+                executor,
+                DialogInterface.OnClickListener { _, _ -> onFailed() }
+            )
             .build()
-        val executor = androidx.core.content.ContextCompat.getMainExecutor(activity)
         prompt.authenticate(
             CancellationSignal(),
             executor,
