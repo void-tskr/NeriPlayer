@@ -1,7 +1,6 @@
 package moe.ouom.neriplayer.ui.screen.tab.settings.appearance
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.Rect
@@ -247,7 +246,7 @@ private fun CropViewport.render(outFile: File) {
     val outW = 1080
     val outH = max(1, (outW * frameHeightPx / frameWidthPx).roundToInt())
     val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(out)
+    val canvas = android.graphics.Canvas(out)
     val src = Rect(
         srcLeft.roundToInt().coerceIn(0, bitmap.width),
         srcTop.roundToInt().coerceIn(0, bitmap.height),
