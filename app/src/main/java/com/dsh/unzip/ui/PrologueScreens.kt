@@ -955,7 +955,7 @@ fun PrologueAlbumsScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 gridItems(albums, key = { it.name + "|" + it.dir.absolutePath }) { info ->
-                    Box(Modifier.animateItem()) {
+                    Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
                         AlbumCard(
                             info = info,
                             onClick = { openAlbum = info },
@@ -2250,6 +2250,28 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     }
                 }
             }
+            IconButton(onClick = {
+                favoritesOnly = !favoritesOnly
+                Toast.makeText(
+                    ctx,
+                    if (favoritesOnly) "仅显示收藏" else "显示全部文件",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }) {
+                Icon(
+                    if (favoritesOnly) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                    contentDescription = "收藏",
+                    tint = if (favoritesOnly) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = { showTrash = true }) {
+                Icon(
+                    Icons.Outlined.Delete,
+                    contentDescription = "回收站",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Box {
                 IconButton(
                     onClick = { showCreate = true },
@@ -2352,28 +2374,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                         }
                     }
                 }
-            }
-            IconButton(onClick = {
-                favoritesOnly = !favoritesOnly
-                Toast.makeText(
-                    ctx,
-                    if (favoritesOnly) "仅显示收藏" else "显示全部文件",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }) {
-                Icon(
-                    if (favoritesOnly) Icons.Outlined.Star else Icons.Outlined.StarBorder,
-                    contentDescription = "收藏",
-                    tint = if (favoritesOnly) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(onClick = { showTrash = true }) {
-                Icon(
-                    Icons.Outlined.Delete,
-                    contentDescription = "回收站",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
 
@@ -2491,7 +2491,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxSize()
         ) {
             items(entries, key = { it.absolutePath }) { f ->
-                Box(Modifier.animateItem()) {
+                Box(Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
                 FileRow(
                     file = f,
                     selected = selected.contains(f.absolutePath),

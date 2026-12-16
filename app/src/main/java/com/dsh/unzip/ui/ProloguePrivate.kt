@@ -43,6 +43,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import moe.ouom.neriplayer.core.di.AppContainer
+import moe.ouom.neriplayer.ui.theme.background.CustomBackground
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import moe.ouom.neriplayer.ui.component.common.CleanSegmentedTabs
@@ -301,8 +305,8 @@ internal fun ProloguePrivateLockScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
     ) {
+        ProloguePrivateBackdrop(Modifier.fillMaxSize())
         Column(
             Modifier
                 .fillMaxSize()
@@ -483,8 +487,8 @@ internal fun ProloguePrivateSettingsScreen(onBack: () -> Unit) {
         Box(
             Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
         ) {
+            ProloguePrivateBackdrop(Modifier.fillMaxSize())
             if (changing) {
                 PrologueChangePasswordScreen(
                     onDone = { changing = false },
@@ -755,5 +759,29 @@ private fun PrologueChangePasswordScreen(
             }
         }
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+/** 私密相册这几个全屏覆盖层里复用 App 的自定义背景图（不显示为纯黑）。 */
+@Composable
+private fun ProloguePrivateBackdrop(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val repo = remember { AppContainer.settingsRepo }
+    val imageUri by repo.backgroundImageUriFlow.collectAsStateWithLifecycle(initialValue = null)
+    val blur by repo.backgroundImageBlurFlow.collectAsStateWithLifecycle(initialValue = 0f)
+    val darkAlpha by repo.backgroundImageAlphaFlow.collectAsStateWithLifecycle(initialValue = 0.2f)
+    val prefs = remember {
+        ctx.getSharedPreferences("prologue_bg_alpha", Context.MODE_PRIVATE)
+    }
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val effectiveAlpha = if (isDark) darkAlpha else prefs.getFloat("light", 1f)
+    Box(modifier.background(MaterialTheme.colorScheme.background)) {
+        if (imageUri != null) {
+            CustomBackground(
+                imageUri = imageUri,
+                blur = blur,
+                alpha = effectiveAlpha
+            )
+        }
     }
 }
