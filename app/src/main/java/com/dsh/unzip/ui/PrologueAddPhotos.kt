@@ -1,8 +1,13 @@
 package com.dsh.unzip.ui
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +30,7 @@ import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +60,18 @@ import moe.ouom.neriplayer.ui.component.overlay.rememberFrostedSnapshot
 import moe.ouom.neriplayer.ui.theme.NeriDesign
 
 data class SourceAlbum(val name: String, val count: Int, val cover: Uri?)
+
+private fun videoPermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= 33) arrayOf(
+        Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+    ) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+
+private fun hasVideoPermission(ctx: Context): Boolean {
+    val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO
+    else Manifest.permission.READ_EXTERNAL_STORAGE
+    return ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+}
 
 private fun querySourceAlbums(ctx: Context, videoMode: Boolean): List<SourceAlbum> {
     val map = LinkedHashMap<String, Pair<Int, Uri?>>()
@@ -91,7 +109,11 @@ fun PrologueAddPhotosSheet(
     val ctx = LocalContext.current
     var tab by remember { mutableStateOf(0) }
     var sources by remember { mutableStateOf<List<SourceAlbum>>(emptyList()) }
-    LaunchedEffect(tab) {
+    var videoGranted by remember { mutableStateOf(hasVideoPermission(ctx)) }
+    val videoPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { videoGranted = hasVideoPermission(ctx) }
+    LaunchedEffect(tab, videoGranted) {
         sources = withContext(Dispatchers.IO) { querySourceAlbums(ctx, tab == 1) }
     }
     val enhanced = NeriDesign.tokens.enhancedEffects
@@ -148,7 +170,22 @@ fun PrologueAddPhotosSheet(
                     modifier = Modifier.padding(horizontal = 20.dp)
                 )
                 Spacer(Modifier.height(10.dp))
-                if (sources.isEmpty()) {
+                if (tab == 1 && !videoGranted) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    ) {
+                        Text(
+                            "需要视频访问权限才能列出视频相册",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { videoPermissionLauncher.launch(videoPermissions()) }) {
+                            Text("去授权")
+                        }
+                    }
+                } else if (sources.isEmpty()) {
                     Text(
                         if (tab == 1) "没有读取到视频相册" else "没有读取到相册，请检查照片访问权限",
                         fontSize = 12.sp,

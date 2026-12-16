@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -283,7 +284,8 @@ internal object PrologueTrash {
 @Composable
 internal fun PrologueTrashScreen(
     bucket: PrologueTrash.Bucket,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    animateSelf: Boolean = true
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -292,11 +294,15 @@ internal fun PrologueTrashScreen(
     var refresh by remember(bucket) { mutableStateOf(0) }
     var clearConfirm by remember(bucket) { mutableStateOf(false) }
     var deleteForeverEntry by remember(bucket) { mutableStateOf<PrologueTrash.Entry?>(null) }
-    val enter = remember(bucket) { Animatable(1f) }
+    val enter = remember(bucket) { Animatable(if (animateSelf) 1f else 0f) }
     LaunchedEffect(bucket) {
-        enter.animateTo(0f, tween(260))
+        if (animateSelf) enter.animateTo(0f, tween(260))
     }
     fun goBack() {
+        if (!animateSelf) {
+            onBack()
+            return
+        }
         scope.launch {
             enter.animateTo(1f, tween(180))
             onBack()
@@ -518,13 +524,7 @@ private fun TrashRow(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "删除于 ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(entry.deletedAt))}",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-                Text(
-                    "原位置：${trashLocationLabel(entry.originalPath)}",
+                    "删除于 ${SimpleDateFormat("M月d日 HH:mm", Locale.US).format(Date(entry.deletedAt))} · ${trashLocationLabel(entry.originalPath)}",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -534,15 +534,17 @@ private fun TrashRow(
             Column(horizontalAlignment = Alignment.End) {
                 TextButton(
                     onClick = onRestore,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Text("恢复", fontSize = 12.sp)
+                    Text("恢复", fontSize = 13.sp)
                 }
                 TextButton(
                     onClick = onDeleteForever,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Text("永久删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    Text("永久删除", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                 }
             }
         }

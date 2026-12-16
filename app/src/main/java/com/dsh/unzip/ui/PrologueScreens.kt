@@ -62,6 +62,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Sort
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Movie
@@ -482,12 +483,13 @@ fun PrologueAlbumsScreen(
     AnimatedContent(
         targetState = screenKey,
         transitionSpec = {
+            // 整页推入推出，不做半透明交叉，避免两张内容叠在一起出残影
             if (targetState == "list") {
-                (fadeIn(androidx.compose.animation.core.tween(220)) + slideInHorizontally(androidx.compose.animation.core.tween(260)) { it / 5 }) togetherWith
-                    (fadeOut(androidx.compose.animation.core.tween(200)) + slideOutHorizontally(androidx.compose.animation.core.tween(220)) { it / 5 })
+                slideInHorizontally(androidx.compose.animation.core.tween(280)) { -it } togetherWith
+                    slideOutHorizontally(androidx.compose.animation.core.tween(280)) { it }
             } else {
-                (fadeIn(androidx.compose.animation.core.tween(220)) + slideInHorizontally(androidx.compose.animation.core.tween(260)) { it / 5 }) togetherWith
-                    (fadeOut(androidx.compose.animation.core.tween(180)) + slideOutHorizontally(androidx.compose.animation.core.tween(180)) { -it / 8 })
+                slideInHorizontally(androidx.compose.animation.core.tween(280)) { it } togetherWith
+                    slideOutHorizontally(androidx.compose.animation.core.tween(280)) { -it }
             }
         },
         label = "prologue_albums_screen"
@@ -513,6 +515,7 @@ fun PrologueAlbumsScreen(
             "trash" -> {
                 PrologueTrashScreen(
                     bucket = trashBucket,
+                    animateSelf = false,
                     onBack = {
                         showTrash = false
                         scope.launch { albums = withContext(Dispatchers.IO) { loadAlbums(ctx, imageRoot, videoRoot) } }
@@ -852,30 +855,71 @@ fun PrologueAlbumsScreen(
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                     }
                 }
-                Text(
-                    if (privateMode) "私密相册" else "相册",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Medium,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
-                )
+                ) {
+                    Text(
+                        if (privateMode) "私密相册" else "相册",
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    if (privateMode) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
                 if (privateMode) {
                     IconButton(onClick = { showPrivateSettings = true }) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "私密相册设置")
+                        Icon(
+                            Icons.Outlined.Settings,
+                            contentDescription = "私密相册设置",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 } else {
                     IconButton(onClick = { showPrivateLock = true }) {
-                        Icon(Icons.Outlined.Lock, contentDescription = "私密相册")
+                        Icon(
+                            Icons.Outlined.Lock,
+                            contentDescription = "私密相册",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 IconButton(onClick = { showTrash = true }) {
-                    Icon(Icons.Outlined.Delete, contentDescription = "回收站")
+                    Icon(
+                        Icons.Outlined.Delete,
+                        contentDescription = "回收站",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                IconButton(onClick = { showAddSheet = true }) {
-                    Icon(Icons.Outlined.Add, contentDescription = "导入图片")
+                IconButton(
+                    onClick = { showAddSheet = true },
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Outlined.Add,
+                            contentDescription = "导入图片",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
+            val photoTotal = albums.firstOrNull { it.builtin && it.name == "全部照片" }?.photos?.size ?: 0
             Text(
-                if (albums.isEmpty()) "还没有照片" else "${albums.size} 个相册 · ${albums.sumOf { it.photos.size }} 张照片",
+                if (albums.isEmpty()) "还没有照片" else "${albums.size} 个相册 · $photoTotal 张照片",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1065,17 +1109,7 @@ private fun AlbumDetailScreen(
     var moveDialog by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val enterX = remember { androidx.compose.animation.core.Animatable(1f) }
-    LaunchedEffect(Unit) {
-        enterX.animateTo(0f, androidx.compose.animation.core.tween(260))
-    }
-
-    val goBack: () -> Unit = {
-        scope.launch {
-            enterX.animateTo(1f, androidx.compose.animation.core.tween(180))
-            onBack()
-        }
-    }
+    val goBack: () -> Unit = { onBack() }
     BackHandler(enabled = selecting) {
         selecting = false
         selected = emptySet()
@@ -1086,10 +1120,6 @@ private fun AlbumDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.statusBars)
-            .graphicsLayer {
-                translationX = enterX.value * 60f
-                alpha = 1f - enterX.value
-            }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -2039,12 +2069,14 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     val root = if (inMusic) musicRoot else workspace
     var cwd by remember { mutableStateOf(workspace) }
     var entries by remember { mutableStateOf<List<File>>(emptyList()) }
+    var rawFiles by remember { mutableStateOf<List<File>>(emptyList()) }
     var sort by remember { mutableStateOf(SortMode.Default) }
     var favoritesOnly by remember { mutableStateOf(false) }
     var kind by remember { mutableStateOf(FileKind.All) }
     var busy by remember { mutableStateOf<String?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var showSort by remember { mutableStateOf(false) }
+    var showKind by remember { mutableStateOf(false) }
     var showTrash by remember { mutableStateOf(false) }
     var deleteTargets by remember { mutableStateOf<List<File>?>(null) }
     var confirmDirectDelete by remember { mutableStateOf<List<File>?>(null) }
@@ -2067,24 +2099,27 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         mutableStateOf(favPrefs.getStringSet("set", emptySet()) ?: emptySet())
     }
 
-    fun reload() {
-        val list = cwd.listFiles()?.toMutableList() ?: mutableListOf()
-        list.sortWith(
-            when (sort) {
-                SortMode.Name -> compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.US) }
-                SortMode.Date -> compareBy<File> { !it.isDirectory }.thenByDescending { it.lastModified() }
-                SortMode.Type -> compareBy<File> { !it.isDirectory }.thenBy { it.extension.lowercase(Locale.US) }
-                SortMode.Default -> compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) }
-            }
-        )
-        var filtered = if (favoritesOnly) list.filter { favs.contains(it.absolutePath) } else list
-        if (kind != FileKind.All) {
-            filtered = filtered.filter { kindOf(it) == kind }
-        }
-        entries = filtered
+    LaunchedEffect(cwd, refresh) {
+        rawFiles = withContext(Dispatchers.IO) { cwd.listFiles()?.toList().orEmpty() }
     }
-
-    LaunchedEffect(cwd, sort, favoritesOnly, kind, refresh, favs) { reload() }
+    LaunchedEffect(rawFiles, sort, favoritesOnly, kind, favs) {
+        entries = withContext(Dispatchers.IO) {
+            val list = rawFiles.toMutableList()
+            list.sortWith(
+                when (sort) {
+                    SortMode.Name -> compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.US) }
+                    SortMode.Date -> compareBy<File> { !it.isDirectory }.thenByDescending { it.lastModified() }
+                    SortMode.Type -> compareBy<File> { !it.isDirectory }.thenBy { it.extension.lowercase(Locale.US) }
+                    SortMode.Default -> compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) }
+                }
+            )
+            var filtered = if (favoritesOnly) list.filter { favs.contains(it.absolutePath) } else list
+            if (kind != FileKind.All) {
+                filtered = filtered.filter { kindOf(it) == kind }
+            }
+            filtered
+        }
+    }
 
     fun runTask(label: String, block: suspend () -> Unit) {
         busy = label
@@ -2169,10 +2204,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         lastDepth = depth
         navAnim.animateTo(0f, androidx.compose.animation.core.tween(260))
     }
-    LaunchedEffect(favoritesOnly, kind, sort) {
-        navAnim.snapTo(0.6f)
-        navAnim.animateTo(0f, androidx.compose.animation.core.tween(220))
-    }
 
     if (showTrash) {
         PrologueTrashScreen(bucket = PrologueTrash.Bucket.FILES, onBack = {
@@ -2195,12 +2226,132 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("文件管理", fontSize = 24.sp, fontWeight = FontWeight.Medium)
+                Text("文件管理", style = MaterialTheme.typography.headlineSmall)
                 Text(
                     (if (favoritesOnly) "收藏 · ${entries.size} 项" else "${entries.size} 项 · ${humanSize(entries.sumOf { if (it.isDirectory) 0L else it.length() })}"),
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            Box {
+                IconButton(onClick = { showSort = true }) {
+                    Icon(
+                        Icons.Outlined.Sort,
+                        contentDescription = "排序：${sort.label}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(expanded = showSort, onDismissRequest = { showSort = false }) {
+                    SortMode.values().forEach { mode ->
+                        MenuRow(mode.label + if (mode == sort) "  ✓" else "") {
+                            sort = mode
+                            showSort = false
+                        }
+                    }
+                }
+            }
+            Box {
+                IconButton(
+                    onClick = { showCreate = true },
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Outlined.Add,
+                            contentDescription = "新建",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                DropdownMenu(expanded = showCreate, onDismissRequest = { showCreate = false }) {
+                    if (FileClip.file != null || FileClip.files.isNotEmpty()) {
+                        MenuRow(if (FileClip.cut) "粘贴（移动）" else "粘贴（复制）") {
+                            showCreate = false
+                            val srcs = FileClip.files.ifEmpty { listOfNotNull(FileClip.file) }
+                            runTask("粘贴中…") {
+                                withContext(Dispatchers.IO) {
+                                    srcs.forEach { copyInto(it, cwd, FileClip.cut) }
+                                }
+                                if (FileClip.cut) {
+                                    FileClip.files = emptyList()
+                                    FileClip.file = null
+                                }
+                            }
+                        }
+                    }
+                    MenuRow("新建文件夹") {
+                        showCreate = false
+                        runTask("创建中…") {
+                            withContext(Dispatchers.IO) {
+                                var d = File(cwd, "新建文件夹")
+                                var i = 1
+                                while (d.exists()) d = File(cwd, "新建文件夹 ${i++}")
+                                d.mkdirs()
+                            }
+                        }
+                    }
+                    MenuRow("新建文本文件") {
+                        showCreate = false
+                        runTask("创建中…") {
+                            withContext(Dispatchers.IO) {
+                                var f = File(cwd, "新建文本.txt")
+                                var i = 1
+                                while (f.exists()) f = File(cwd, "新建文本 ${i++}.txt")
+                                f.writeText("")
+                            }
+                        }
+                    }
+                    MenuRow("从手机导入文件") {
+                        showCreate = false
+                        importPicker.launch(arrayOf("*/*"))
+                    }
+                    MenuRow("从文件导入压缩包") {
+                        showCreate = false
+                        importPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    }
+                    MenuRow("从相册导入") {
+                        showCreate = false
+                        showAlbumImport = true
+                    }
+                    MenuRow("压缩 / 解压设置") {
+                        showCreate = false
+                        showCompressSettings = true
+                    }
+                }
+                DropdownMenu(expanded = showAlbumImport, onDismissRequest = { showAlbumImport = false }) {
+                    val list = remember(showAlbumImport) { loadAlbums(ctx).filter { !it.builtin } }
+                    if (list.isEmpty()) {
+                        MenuRow("还没有相册") { showAlbumImport = false }
+                    } else {
+                        list.forEach { al ->
+                            MenuRow(al.name + "（${al.photos.size}）") {
+                                showAlbumImport = false
+                                scope.launch {
+                                    val n = withContext(Dispatchers.IO) {
+                                        al.photos.forEach { f ->
+                                            var out = File(cwd, f.name)
+                                            var i = 1
+                                            while (out.exists()) {
+                                                out = File(cwd, "${f.nameWithoutExtension}_${i++}.${f.extension}")
+                                            }
+                                            runCatching { f.copyTo(out, overwrite = false) }
+                                        }
+                                        al.photos.size
+                                    }
+                                    refresh++
+                                    Toast.makeText(ctx, "已从「${al.name}」导入 $n 张", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                }
             }
             IconButton(onClick = {
                 favoritesOnly = !favoritesOnly
@@ -2236,41 +2387,44 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         }
         Spacer(Modifier.height(8.dp))
 
-        // 面包屑
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val crumbs = remember(cwd, root) {
-                val list = mutableListOf<File>()
-                var cur: File? = cwd
-                while (cur != null && cur.absolutePath.startsWith(root.absolutePath)) {
-                    list.add(0, cur)
-                    if (cur == root) break
-                    cur = cur.parentFile
+        // 根目录时位置 chips 已经标出，不再重复面包屑
+        if (cwd != root) {
+            // 面包屑
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val crumbs = remember(cwd, root) {
+                    val list = mutableListOf<File>()
+                    var cur: File? = cwd
+                    while (cur != null && cur.absolutePath.startsWith(root.absolutePath)) {
+                        list.add(0, cur)
+                        if (cur == root) break
+                        cur = cur.parentFile
+                    }
+                    list
                 }
-                list
-            }
-            crumbs.forEachIndexed { index, dir ->
-                val label = if (dir == root) (if (inMusic) "音乐" else "我的空间") else dir.name
-                Text(
-                    label,
-                    fontSize = 13.sp,
-                    color = if (index == crumbs.lastIndex) MaterialTheme.colorScheme.onSurface
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clickable { cwd = dir }
-                        .padding(vertical = 4.dp)
-                )
-                if (index != crumbs.lastIndex) {
+                crumbs.forEachIndexed { index, dir ->
+                    val label = if (dir == root) (if (inMusic) "音乐" else "我的空间") else dir.name
                     Text(
-                        " › ",
+                        label,
                         fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        color = if (index == crumbs.lastIndex) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clickable { cwd = dir }
+                            .padding(vertical = 4.dp)
                     )
+                    if (index != crumbs.lastIndex) {
+                        Text(
+                            " › ",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
+                    }
                 }
             }
+            Spacer(Modifier.height(10.dp))
         }
-        Spacer(Modifier.height(10.dp))
 
         if (selected.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2280,155 +2434,36 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 }) { Text("全选") }
                 TextButton(onClick = { selected = emptySet() }) { Text("取消") }
             }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { showSort = true }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text("排序：${sort.label}", fontSize = 12.sp)
-                        }
-                    }
-                    DropdownMenu(expanded = showSort, onDismissRequest = { showSort = false }) {
-                        SortMode.values().forEach { mode ->
-                            MenuRow(mode.label + if (mode == sort) "  ✓" else "") {
-                                sort = mode
-                                showSort = false
-                            }
-                        }
-                    }
+        }
+        Box {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable { showKind = true }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("类型：${kind.label}", fontSize = 12.sp)
                 }
-                Spacer(Modifier.weight(1f))
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { showCreate = true }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("新建", fontSize = 12.sp)
-                        }
-                    }
-                    DropdownMenu(expanded = showCreate, onDismissRequest = { showCreate = false }) {
-                        if (FileClip.file != null || FileClip.files.isNotEmpty()) {
-                            MenuRow(if (FileClip.cut) "粘贴（移动）" else "粘贴（复制）") {
-                                showCreate = false
-                                val srcs = FileClip.files.ifEmpty { listOfNotNull(FileClip.file) }
-                                runTask("粘贴中…") {
-                                    withContext(Dispatchers.IO) {
-                                        srcs.forEach { copyInto(it, cwd, FileClip.cut) }
-                                    }
-                                    if (FileClip.cut) {
-                                        FileClip.files = emptyList()
-                                        FileClip.file = null
-                                    }
-                                }
-                            }
-                        }
-                        MenuRow("新建文件夹") {
-                            showCreate = false
-                            runTask("创建中…") {
-                                withContext(Dispatchers.IO) {
-                                    var d = File(cwd, "新建文件夹")
-                                    var i = 1
-                                    while (d.exists()) d = File(cwd, "新建文件夹 ${i++}")
-                                    d.mkdirs()
-                                }
-                            }
-                        }
-                        MenuRow("新建文本文件") {
-                            showCreate = false
-                            runTask("创建中…") {
-                                withContext(Dispatchers.IO) {
-                                    var f = File(cwd, "新建文本.txt")
-                                    var i = 1
-                                    while (f.exists()) f = File(cwd, "新建文本 ${i++}.txt")
-                                    f.writeText("")
-                                }
-                            }
-                        }
-                        MenuRow("从手机导入文件") {
-                            showCreate = false
-                            importPicker.launch(arrayOf("*/*"))
-                        }
-                        MenuRow("从文件导入压缩包") {
-                            showCreate = false
-                            importPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                        }
-                        MenuRow("从相册导入") {
-                            showCreate = false
-                            showAlbumImport = true
-                        }
-                        MenuRow("压缩 / 解压设置") {
-                            showCreate = false
-                            showCompressSettings = true
-                        }
-                    }
-                    DropdownMenu(expanded = showAlbumImport, onDismissRequest = { showAlbumImport = false }) {
-                        val list = remember(showAlbumImport) { loadAlbums(ctx).filter { !it.builtin } }
-                        if (list.isEmpty()) {
-                            MenuRow("还没有相册") { showAlbumImport = false }
-                        } else {
-                            list.forEach { al ->
-                                MenuRow(al.name + "（${al.photos.size}）") {
-                                    showAlbumImport = false
-                                    scope.launch {
-                                        val n = withContext(Dispatchers.IO) {
-                                            al.photos.forEach { f ->
-                                                var out = File(cwd, f.name)
-                                                var i = 1
-                                                while (out.exists()) {
-                                                    out = File(cwd, "${f.nameWithoutExtension}_${i++}.${f.extension}")
-                                                }
-                                                runCatching { f.copyTo(out, overwrite = false) }
-                                            }
-                                            al.photos.size
-                                        }
-                                        refresh++
-                                        Toast.makeText(ctx, "已从「${al.name}」导入 $n 张", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        }
+            }
+            DropdownMenu(expanded = showKind, onDismissRequest = { showKind = false }) {
+                FileKind.entries.take(6).forEach { k ->
+                    MenuRow(k.label + if (k == kind) "  ✓" else "") {
+                        kind = k
+                        showKind = false
                     }
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            FileKind.entries.take(6).forEach { k ->
-                SortChip(k.label, kind == k) { kind = k }
-            }
-        }
-
+        Spacer(Modifier.height(10.dp))
         if (entries.isEmpty()) {
             Column(
                 Modifier.fillMaxWidth().padding(top = 48.dp),

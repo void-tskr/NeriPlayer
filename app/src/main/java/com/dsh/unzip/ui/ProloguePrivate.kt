@@ -40,6 +40,15 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import moe.ouom.neriplayer.ui.component.common.CleanSegmentedTabs
+import moe.ouom.neriplayer.ui.screen.tab.settings.miuix.MiuixSettingsSwitch
+import moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard
+import moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionIntro
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -232,8 +241,9 @@ internal fun ProloguePrivateLockScreen(
     var input by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var biometricTried by remember { mutableStateOf(false) }
+    var setupLength by remember { mutableStateOf(6) }
     val pinLength = remember { ProloguePrivateAuth.pinLength(ctx) }
-    val targetLength = firstPin?.length ?: pinLength
+    val targetLength = firstPin?.length ?: if (setup) setupLength else pinLength
 
     fun finishSetup() {
         val pin = firstPin
@@ -281,6 +291,13 @@ internal fun ProloguePrivateLockScreen(
 
     BackHandler { onCancel() }
 
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
     Box(
         Modifier
             .fillMaxSize()
@@ -320,13 +337,25 @@ internal fun ProloguePrivateLockScreen(
             Spacer(Modifier.height(6.dp))
             Text(
                 when {
-                    setup -> "请设置 4-6 位数字密码"
+                    setup -> "请选择 4 位或 6 位密码"
                     else -> "解锁私密相册"
                 },
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(28.dp))
+            if (setup && firstPin == null) {
+                CleanSegmentedTabs(
+                    labels = listOf("4 位", "6 位"),
+                    selectedIndex = if (setupLength == 4) 0 else 1,
+                    onSelected = {
+                        setupLength = if (it == 0) 4 else 6
+                        input = ""
+                    },
+                    modifier = Modifier.width(200.dp)
+                )
+                Spacer(Modifier.height(18.dp))
+            }
             PinDots(count = targetLength, filled = input.length)
             if (message != null) {
                 Spacer(Modifier.height(12.dp))
@@ -347,17 +376,7 @@ internal fun ProloguePrivateLockScreen(
                     if (input.isNotEmpty()) input = input.dropLast(1)
                 }
             )
-            if (setup && firstPin == null) {
-                Spacer(Modifier.height(8.dp))
-                TextButton(
-                    enabled = input.length in 4..6,
-                    onClick = {
-                        firstPin = input
-                        input = ""
-                        message = "请再输入一次"
-                    }
-                ) { Text("下一步") }
-            } else if (setup && firstPin != null) {
+            if (setup && firstPin != null) {
                 Spacer(Modifier.height(8.dp))
                 TextButton(
                     enabled = input.length == firstPin?.length,
@@ -373,6 +392,7 @@ internal fun ProloguePrivateLockScreen(
             )
             Spacer(Modifier.height(12.dp))
         }
+    }
     }
 }
 
@@ -444,94 +464,122 @@ private fun PinKeypad(
     }
 }
 
-/** 私密相册设置：解锁方式开关 + 修改密码。 */
+/** 私密相册设置：解锁方式开关 + 修改密码（复用 App 设置页的卡片与行样式）。 */
 @Composable
 internal fun ProloguePrivateSettingsScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     var version by remember { mutableStateOf(0) }
     var changing by remember { mutableStateOf(false) }
+    val fingerprintAvailable = ProloguePrivateAuth.fingerprintAvailable(ctx)
+    val faceAvailable = ProloguePrivateAuth.faceAvailable(ctx)
 
-    if (changing) {
-        PrologueChangePasswordScreen(onDone = { changing = false }, onCancel = { changing = false })
-        return
-    }
-
-    BackHandler { onBack() }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 20.dp)
+    Dialog(
+        onDismissRequest = { if (changing) changing = false else onBack() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 6.dp)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
+            if (changing) {
+                PrologueChangePasswordScreen(
+                    onDone = { changing = false },
+                    onCancel = { changing = false }
+                )
+            } else {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(horizontal = 20.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                    ) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
+                        }
+                        Text(
+                            "私密相册设置",
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    MiuixSettingsSectionCard {
+                        MiuixSettingsSectionIntro(
+                            title = "解锁方式",
+                            description = "至少保留一种；生物识别不可用时仍会回到密码"
+                        )
+                        PrivateSwitchRow(
+                            icon = Icons.Outlined.Fingerprint,
+                            title = "指纹解锁",
+                            supporting = if (fingerprintAvailable) null else "本机不支持指纹",
+                            checked = ProloguePrivateAuth.isEnabled(
+                                ctx, ProloguePrivateAuth.METHOD_FINGERPRINT
+                            ),
+                            enabled = fingerprintAvailable,
+                            onCheckedChange = {
+                                ProloguePrivateAuth.setEnabled(
+                                    ctx, ProloguePrivateAuth.METHOD_FINGERPRINT, it
+                                )
+                                version++
+                            }
+                        )
+                        PrivateSwitchRow(
+                            icon = Icons.Outlined.Face,
+                            title = "人脸解锁",
+                            supporting = if (faceAvailable) null else "本机未开放人脸给应用",
+                            checked = ProloguePrivateAuth.isEnabled(
+                                ctx, ProloguePrivateAuth.METHOD_FACE
+                            ),
+                            enabled = faceAvailable,
+                            onCheckedChange = {
+                                ProloguePrivateAuth.setEnabled(
+                                    ctx, ProloguePrivateAuth.METHOD_FACE, it
+                                )
+                                version++
+                            }
+                        )
+                        PrivateSwitchRow(
+                            icon = Icons.Outlined.Lock,
+                            title = "密码解锁",
+                            supporting = null,
+                            checked = ProloguePrivateAuth.isEnabled(
+                                ctx, ProloguePrivateAuth.METHOD_PASSWORD
+                            ),
+                            enabled = true,
+                            onCheckedChange = {
+                                ProloguePrivateAuth.setEnabled(
+                                    ctx, ProloguePrivateAuth.METHOD_PASSWORD, it
+                                )
+                                version++
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(20.dp))
+                    MiuixSettingsSectionCard {
+                        ListItem(
+                            headlineContent = { Text("修改密码") },
+                            supportingContent = { Text("验证旧密码后设置新的 4 位或 6 位密码") },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier.clickable { changing = true }
+                        )
+                    }
+                }
             }
-            Text("私密相册设置", fontSize = 20.sp, fontWeight = FontWeight.Medium)
         }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "解锁方式",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
-        )
-
-        MethodRow(
-            label = "指纹解锁",
-            icon = Icons.Outlined.Fingerprint,
-            checked = ProloguePrivateAuth.isEnabled(ctx, ProloguePrivateAuth.METHOD_FINGERPRINT),
-            enabled = ProloguePrivateAuth.fingerprintAvailable(ctx),
-            note = if (ProloguePrivateAuth.fingerprintAvailable(ctx)) null else "本机不支持指纹",
-            onCheckedChange = { checked ->
-                ProloguePrivateAuth.setEnabled(ctx, ProloguePrivateAuth.METHOD_FINGERPRINT, checked)
-                version++
-            }
-        )
-        MethodRow(
-            label = "人脸解锁",
-            icon = Icons.Outlined.Face,
-            checked = ProloguePrivateAuth.isEnabled(ctx, ProloguePrivateAuth.METHOD_FACE),
-            enabled = ProloguePrivateAuth.faceAvailable(ctx),
-            note = if (ProloguePrivateAuth.faceAvailable(ctx)) null else "本机未开放人脸给应用",
-            onCheckedChange = { checked ->
-                ProloguePrivateAuth.setEnabled(ctx, ProloguePrivateAuth.METHOD_FACE, checked)
-                version++
-            }
-        )
-        MethodRow(
-            label = "密码解锁",
-            icon = Icons.Outlined.Lock,
-            checked = ProloguePrivateAuth.isEnabled(ctx, ProloguePrivateAuth.METHOD_PASSWORD),
-            enabled = true,
-            note = null,
-            onCheckedChange = { checked ->
-                ProloguePrivateAuth.setEnabled(ctx, ProloguePrivateAuth.METHOD_PASSWORD, checked)
-                version++
-            }
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "至少保留一种解锁方式。生物识别不可用时仍会回到密码。",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
-        Spacer(Modifier.height(18.dp))
-        TextButton(onClick = { changing = true }) { Text("修改密码") }
     }
 
     LaunchedEffect(version) {
         if (ProloguePrivateAuth.enabledCount(ctx) == 0) {
-            // 最后一种被关掉，自动把密码补回来，避免把自己锁在门外
             ProloguePrivateAuth.setEnabled(ctx, ProloguePrivateAuth.METHOD_PASSWORD, true)
             Toast.makeText(ctx, "至少保留一种解锁方式，已为你打开密码", Toast.LENGTH_SHORT).show()
         }
@@ -539,36 +587,38 @@ internal fun ProloguePrivateSettingsScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun MethodRow(
-    label: String,
+private fun PrivateSwitchRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    supporting: String?,
     checked: Boolean,
     enabled: Boolean,
-    note: String?,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(label, fontSize = 15.sp)
-            if (note != null) {
-                Text(note, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        NeriSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled
-        )
-    }
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = if (supporting != null) {
+            { Text(supporting) }
+        } else {
+            null
+        },
+        leadingContent = {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(24.dp)
+            )
+        },
+        trailingContent = {
+            MiuixSettingsSwitch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = enabled
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    )
 }
 
 /** 修改密码：验证旧密码 → 输入新密码（4-6 位）→ 再输一次。 */
@@ -583,9 +633,10 @@ private fun PrologueChangePasswordScreen(
     var firstPin by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     val oldLength = remember { ProloguePrivateAuth.pinLength(ctx) }
+    var newLength by remember { mutableStateOf(6) }
     val targetLength = when (stage) {
         0 -> oldLength
-        1 -> 6
+        1 -> newLength
         2 -> firstPin?.length ?: 6
         else -> 6
     }
@@ -624,9 +675,25 @@ private fun PrologueChangePasswordScreen(
         )
         if (stage == 1) {
             Spacer(Modifier.height(6.dp))
-            Text("4-6 位数字", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "选择 4 位或 6 位，再输入新密码",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         Spacer(Modifier.height(24.dp))
+        if (stage == 1) {
+            CleanSegmentedTabs(
+                labels = listOf("4 位", "6 位"),
+                selectedIndex = if (newLength == 4) 0 else 1,
+                onSelected = {
+                    newLength = if (it == 0) 4 else 6
+                    input = ""
+                },
+                modifier = Modifier.width(200.dp)
+            )
+            Spacer(Modifier.height(18.dp))
+        }
         PinDots(count = targetLength, filled = input.length)
         if (message != null) {
             Spacer(Modifier.height(12.dp))
@@ -639,7 +706,7 @@ private fun PrologueChangePasswordScreen(
                     if (input.length < targetLength) {
                         input += it
                         message = null
-                        if (input.length == targetLength && stage != 1) {
+                        if (input.length == targetLength) {
                             when (stage) {
                                 0 -> {
                                     if (ProloguePrivateAuth.verify(ctx, input)) {
@@ -649,6 +716,11 @@ private fun PrologueChangePasswordScreen(
                                         reset()
                                         message = "旧密码不正确"
                                     }
+                                }
+                                1 -> {
+                                    firstPin = input
+                                    stage = 2
+                                    reset()
                                 }
                                 2 -> {
                                     if (input == firstPin) {
@@ -670,17 +742,6 @@ private fun PrologueChangePasswordScreen(
             )
         }
         when (stage) {
-            1 -> {
-                Spacer(Modifier.height(8.dp))
-                TextButton(
-                    enabled = input.length in 4..6,
-                    onClick = {
-                        firstPin = input
-                        stage = 2
-                        reset()
-                    }
-                ) { Text("下一步") }
-            }
             2 -> {
                 Spacer(Modifier.height(8.dp))
                 TextButton(onClick = {

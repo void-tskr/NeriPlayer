@@ -668,10 +668,6 @@ internal fun SettingsPersonalizationBackgroundCard(
 
         LazyAnimatedVisibility(visible = backgroundImageUri != null) {
             Column {
-                MiuixSettingsTextButton(onClick = onClearBackgroundImage) {
-                    Text(stringResource(CoreCommonR.string.background_clear))
-                }
-
                 AutoSettingsListItem(
                     setting = AutoSettingsMetadata.requireSetting(AutoSettingsKeys.BACKGROUND_IMAGE_BLUR),
                     showDefaultIcon = false,
@@ -703,6 +699,14 @@ internal fun SettingsPersonalizationBackgroundCard(
                         )
                     }
                 )
+
+                // 危险动作放到卡片底部，用错误色，不跟主操作抢
+                MiuixSettingsTextButton(onClick = onClearBackgroundImage) {
+                    Text(
+                        stringResource(CoreCommonR.string.background_clear),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
         }
     }

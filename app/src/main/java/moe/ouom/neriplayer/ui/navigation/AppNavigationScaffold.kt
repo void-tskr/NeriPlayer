@@ -17,6 +17,24 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.luminance
+import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole
+import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassSurface
+import moe.ouom.neriplayer.ui.effect.glass.enhancedGlassRim
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -578,6 +596,8 @@ private fun AppMiniPlayerOverlay(
     val miniPlayerVisible = floatingPlaybackChromeVisible(
         requested = shouldShowMiniPlayer(miniPlayer.hasSong, showNowPlaying)
     )
+    var hidden by remember { mutableStateOf(false) }
+    val hideThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
     val tabletControls = rememberAdaptiveMiniPlayerActions(
         visible = miniPlayerVisible,
         offlineMode = offlineMode,
@@ -585,7 +605,7 @@ private fun AppMiniPlayerOverlay(
     )
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(
-            visible = miniPlayerVisible,
+            visible = miniPlayerVisible && !hidden,
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(bottom = bottomPadding)
@@ -612,6 +632,20 @@ private fun AppMiniPlayerOverlay(
                 playPauseEnabled = !controls.usbPreparing && lanControls.permissions.playPause,
                 skipEnabled = lanControls.permissions.seek,
                 modifier = Modifier.testTag("appMiniPlayer")
+                    .pointerInput(Unit) {
+                        var total = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { total = 0f },
+                            onDragEnd = {
+                                if (total > hideThresholdPx) hidden = true
+                                total = 0f
+                            },
+                            onDragCancel = { total = 0f }
+                        ) { change, dragAmount ->
+                            total += dragAmount
+                            if (dragAmount > 0f) change.consume()
+                        }
+                    }
                     .onGloballyPositioned { coordinates ->
                         onBoundsChanged(coordinates.boundsInRoot())
                     },
@@ -629,6 +663,83 @@ private fun AppMiniPlayerOverlay(
                 ),
                 isAudioRouteMuted = controls.routeMuted,
                 tabletControls = tabletControls
+            )
+        }
+        AnimatedVisibility(
+            visible = miniPlayerVisible && hidden,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(bottom = bottomPadding, start = 16.dp)
+                .zIndex(MINI_PLAYER_OVERLAY_Z_INDEX),
+            enter = fadeIn(animationSpec = tween(180)),
+            exit = fadeOut(animationSpec = tween(120))
+        ) {
+            MiniPlayerRestoreCapsule(onRestore = { hidden = false })
+        }
+    }
+}
+
+/** 迷你播放器收起后的小胶囊，复用底部 dock 的玻璃外壳样式。 */
+@Composable
+private fun MiniPlayerRestoreCapsule(onRestore: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.5f
+    val enhanced = NeriDesign.tokens.enhancedEffects
+    val upThresholdPx = with(LocalDensity.current) { 24.dp.toPx() }
+    AdvancedGlassSurface(
+        role = AdvancedGlassRole.BottomNavigation,
+        modifier = Modifier
+            .width(96.dp)
+            .height(64.dp)
+            .shadow(
+                elevation = if (enhanced) 26.dp else 18.dp,
+                shape = CircleShape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = 0.06f),
+                spotColor = Color.Black.copy(alpha = if (dark) 0.3f else 0.12f)
+            )
+            .then(
+                if (enhanced) Modifier.enhancedGlassRim(CircleShape, dark)
+                else Modifier.border(
+                    width = 0.5.dp,
+                    color = if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.7f),
+                    shape = CircleShape
+                )
+            )
+            .clip(CircleShape)
+            .pointerInput(Unit) {
+                var total = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { total = 0f },
+                    onDragEnd = {
+                        if (total < -upThresholdPx) onRestore()
+                        total = 0f
+                    },
+                    onDragCancel = { total = 0f }
+                ) { _, dragAmount -> total += dragAmount }
+            }
+            .clickable { onRestore() },
+        shape = CircleShape,
+        fallbackColor = colors.surfaceContainerLow,
+        tintColor = colors.surfaceContainerLow
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                androidx.compose.material.icons.Icons.Outlined.MusicNote,
+                contentDescription = "显示播放器",
+                tint = colors.onSurface,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                androidx.compose.material.icons.Icons.Outlined.KeyboardArrowUp,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
             )
         }
     }

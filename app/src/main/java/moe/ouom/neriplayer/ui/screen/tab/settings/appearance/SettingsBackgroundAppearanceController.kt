@@ -10,7 +10,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -163,10 +166,23 @@ internal fun rememberSettingsBackgroundImagePicker(
     val scope = rememberCoroutineScope()
     val owner = createBackgroundImageImportOwner(context, port)
     val handler = BackgroundImagePickerHandler(scope, owner)
+    // 选完图先进入自由裁剪，确认后才导入并设为背景
+    var cropUri by remember { mutableStateOf<Uri?>(null) }
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = handler.callback
+        onResult = { uri -> if (uri != null) cropUri = uri }
     )
+    val pendingCrop = cropUri
+    if (pendingCrop != null) {
+        BackgroundCropDialog(
+            sourceUri = pendingCrop,
+            onDismiss = { cropUri = null },
+            onConfirm = { cropped ->
+                cropUri = null
+                handler.onResult(Uri.fromFile(cropped))
+            }
+        )
+    }
     return BackgroundImagePickerAction(context, launcher).launch
 }
 
