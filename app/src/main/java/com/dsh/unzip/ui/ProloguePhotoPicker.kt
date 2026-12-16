@@ -58,49 +58,66 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 data class DevicePhoto(val uri: Uri, val bucket: String)
 
-private fun queryPhotos(ctx: Context): List<DevicePhoto> {
+private fun queryPhotos(ctx: Context, videoMode: Boolean): List<DevicePhoto> {
     val list = mutableListOf<DevicePhoto>()
-    val projection = arrayOf(
-        MediaStore.Images.Media._ID,
-        MediaStore.Images.Media.BUCKET_DISPLAY_NAME
-    )
-    val sort = MediaStore.Images.Media.DATE_ADDED + " DESC"
-    ctx.contentResolver.query(
-        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, null, null, sort
-    )?.use { c ->
-        val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-        val bucketCol = c.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+    val collection = if (videoMode) {
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+    } else {
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    }
+    val projection = arrayOf("_id", "bucket_display_name")
+    val sort = "date_added DESC"
+    ctx.contentResolver.query(collection, projection, null, null, sort)?.use { c ->
+        val idCol = c.getColumnIndexOrThrow("_id")
+        val bucketCol = c.getColumnIndex("bucket_display_name")
         while (c.moveToNext() && list.size < 5000) {
             val id = c.getLong(idCol)
-            val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-            val bucket = c.getString(bucketCol) ?: "其他"
+            val uri = ContentUris.withAppendedId(collection, id)
+            val bucket = if (bucketCol >= 0) c.getString(bucketCol) ?: "其他" else "其他"
             list.add(DevicePhoto(uri, bucket))
         }
     }
     return list
 }
 
-private fun hasImagePermission(ctx: Context): Boolean {
-    val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES
-    else Manifest.permission.READ_EXTERNAL_STORAGE
+private fun mediaPermissions(videoMode: Boolean): Array<String> {
+    return if (Build.VERSION.SDK_INT >= 33) {
+        val primary = if (videoMode) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_MEDIA_IMAGES
+        arrayOf(primary, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+    } else {
+        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+}
+
+private fun hasImagePermission(ctx: Context, videoMode: Boolean): Boolean {
+    val perm = if (Build.VERSION.SDK_INT >= 33) {
+        if (videoMode) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_MEDIA_IMAGES
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
     return ctx.checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
 }
 
 @Composable
 fun ProloguePhotoPicker(
     initialBucket: String? = null,
+    videoMode: Boolean = false,
     onClose: () -> Unit,
     onPicked: (List<Uri>) -> Unit
 ) {
     val ctx = LocalContext.current
     androidx.activity.compose.BackHandler(onBack = onClose)
-    var granted by remember { mutableStateOf(hasImagePermission(ctx)) }
+    var granted by remember { mutableStateOf(hasImagePermission(ctx, videoMode)) }
     var photos by remember { mutableStateOf<List<DevicePhoto>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -109,23 +126,19 @@ fun ProloguePhotoPicker(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        granted = result.values.any { it } || hasImagePermission(ctx)
+        granted = result.values.any { it } || hasImagePermission(ctx, videoMode)
     }
 
     LaunchedEffect(granted) {
         if (granted) {
             loading = true
-            photos = withContext(Dispatchers.IO) { queryPhotos(ctx) }
+            photos = withContext(Dispatchers.IO) { queryPhotos(ctx, videoMode) }
             loading = false
         }
     }
     LaunchedEffect(Unit) {
         if (!granted) {
-            val perms = if (Build.VERSION.SDK_INT >= 33) arrayOf(
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-            ) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-            permissionLauncher.launch(perms)
+            permissionLauncher.launch(mediaPermissions(videoMode))
         }
     }
 
@@ -147,7 +160,11 @@ fun ProloguePhotoPicker(
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "关闭")
             }
             Text(
-                if (selected.isEmpty()) "选择照片" else "已选 ${selected.size} 张",
+                if (selected.isEmpty()) {
+                    if (videoMode) "选择视频" else "选择照片"
+                } else {
+                    "已选 ${selected.size} ${if (videoMode) "个" else "张"}"
+                },
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.weight(1f)
@@ -166,14 +183,13 @@ fun ProloguePhotoPicker(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Text("需要照片访问权限才能显示手机相册", fontSize = 14.sp)
+                Text(
+                    if (videoMode) "需要视频访问权限才能显示手机视频" else "需要照片访问权限才能显示手机相册",
+                    fontSize = 14.sp
+                )
                 Spacer(Modifier.height(12.dp))
                 TextButton(onClick = {
-                    val perms = if (Build.VERSION.SDK_INT >= 33) arrayOf(
-                        Manifest.permission.READ_MEDIA_IMAGES,
-                        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-                    ) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-                    permissionLauncher.launch(perms)
+                    permissionLauncher.launch(mediaPermissions(videoMode))
                 }) { Text("去授权") }
             }
             return@Column
@@ -228,12 +244,52 @@ fun ProloguePhotoPicker(
                             selected = if (on) selected - key else selected + key
                         }
                 ) {
-                    AsyncImage(
-                        model = photo.uri,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    if (videoMode) {
+                        val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+                            initialValue = null,
+                            key1 = photo.uri
+                        ) {
+                            value = withContext(Dispatchers.IO) {
+                                if (Build.VERSION.SDK_INT >= 29) {
+                                    runCatching {
+                                        ctx.contentResolver.loadThumbnail(
+                                            photo.uri,
+                                            android.util.Size(160, 160),
+                                            null
+                                        ).asImageBitmap()
+                                    }.getOrNull()
+                                } else {
+                                    null
+                                }
+                            }
+                        }
+                        if (thumb != null) {
+                            Image(
+                                bitmap = thumb!!,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
+                                Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Outlined.VideoLibrary,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        AsyncImage(
+                            model = photo.uri,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     if (on) {
                         Box(
                             Modifier

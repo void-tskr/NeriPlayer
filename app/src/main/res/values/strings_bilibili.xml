@@ -4,7 +4,7 @@
     <string name="bili_web_login">哔哩哔哩网页登录</string>
     <string name="bili_qr_login">哔哩哔哩扫码登录</string>
     <string name="bili_qr_login_title">扫码连接你的哔哩哔哩账号</string>
-    <string name="bili_qr_login_subtitle">用哔哩哔哩客户端扫码并确认后，请立刻返回 NeriPlayer。</string>
+    <string name="bili_qr_login_subtitle">用哔哩哔哩客户端扫码并确认后，请立刻返回 序。</string>
     <string name="bili_qr_login_loading">正在生成二维码…</string>
     <string name="bili_qr_login_waiting">请使用哔哩哔哩客户端扫码登录</string>
     <string name="bili_qr_login_scanned">已扫码，请在手机上确认登录</string>

@@ -3,6 +3,8 @@ package com.dsh.unzip.ui
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,13 +48,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,10 +71,17 @@ import java.util.Locale
 import java.util.Properties
 
 /**
- * 序的回收站：文件放在 `externalFilesDir/回收站/`，名字为 `<时间>_<原名>`，
+ * 序的回收站，按来源分三份：相册、文件管理、私密相册。
+ * 每个桶放在 `externalFilesDir/回收站/<桶>/`，名字为 `<时间>_<原名>`，
  * 同名 `.meta` 记录原路径、原名与删除时间，用于恢复。
  */
 internal object PrologueTrash {
+    enum class Bucket(val dirName: String, val title: String) {
+        ALBUM("相册", "相册回收站"),
+        FILES("文件", "文件回收站"),
+        PRIVATE("私密", "私密相册回收站")
+    }
+
     private const val DIR_NAME = "回收站"
     private const val META_SUFFIX = ".meta"
     private const val KEY_PATH = "originalPath"
@@ -85,11 +98,15 @@ internal object PrologueTrash {
         val displayName: String get() = originalName.ifBlank { file.name }
     }
 
-    fun root(context: Context): File =
-        File(context.getExternalFilesDir(null) ?: context.filesDir, DIR_NAME).apply { mkdirs() }
+    private fun baseRoot(context: Context): File =
+        File(context.getExternalFilesDir(null) ?: context.filesDir, DIR_NAME)
 
-    fun list(context: Context): List<Entry> {
-        val dir = root(context)
+    fun root(context: Context, bucket: Bucket): File =
+        File(baseRoot(context), bucket.dirName).apply { mkdirs() }
+
+    fun list(context: Context, bucket: Bucket): List<Entry> {
+        migrateLegacy(context)
+        val dir = root(context, bucket)
         val files = dir.listFiles()?.filter { !isMetaSidecar(it) } ?: emptyList()
         return files.map { file ->
             val meta = readMeta(metaFile(file))
@@ -106,10 +123,11 @@ internal object PrologueTrash {
         }.sortedByDescending { it.deletedAt }
     }
 
-    /** 把文件或目录移入回收站，并写入原路径记录。 */
-    fun moveToTrash(context: Context, source: File): Boolean {
+    /** 把文件或目录移入指定桶，并写入原路径记录。 */
+    fun moveToTrash(context: Context, source: File, bucket: Bucket): Boolean {
         if (!source.exists()) return false
-        val dir = root(context)
+        migrateLegacy(context)
+        val dir = root(context, bucket)
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         var target = File(dir, "${stamp}_${source.name}")
         var index = 1
@@ -143,10 +161,10 @@ internal object PrologueTrash {
         return ok || !entry.file.exists()
     }
 
-    fun clear(context: Context): Int {
-        val dir = root(context)
+    fun clear(context: Context, bucket: Bucket): Int {
+        val dir = root(context, bucket)
         var count = 0
-        list(context).forEach { entry -> if (deleteForever(entry)) count++ }
+        list(context, bucket).forEach { entry -> if (deleteForever(entry)) count++ }
         // 清理没有对应文件的残余 .meta
         dir.listFiles()?.filter { it.isFile && it.name.endsWith(META_SUFFIX) }?.forEach { it.delete() }
         return count
@@ -203,6 +221,44 @@ internal object PrologueTrash {
         }
     }
 
+    /** 旧版本把条目都堆在 `回收站/` 根下；升级后按原路径归到各自的桶，不丢记录。 */
+    private fun migrateLegacy(context: Context) {
+        val base = baseRoot(context)
+        val children = base.listFiles() ?: return
+        if (children.none { it.isFile && !it.name.endsWith(META_SUFFIX) }) {
+            // 只剩残余 meta 或空目录，清理掉
+            children.filter { it.isFile && it.name.endsWith(META_SUFFIX) }.forEach { it.delete() }
+            return
+        }
+        val dirs = Bucket.entries.associateWith { root(context, it) }
+        children.forEach { child ->
+            if (!child.isFile || child.name.endsWith(META_SUFFIX)) return@forEach
+            val meta = readMeta(metaFile(child))
+            val bucket = bucketForPath(meta[KEY_PATH].orEmpty())
+            val target = uniqueInDir(dirs.getValue(bucket), child.name)
+            if (!moveFile(child, target)) return@forEach
+            val oldMeta = metaFile(child)
+            if (oldMeta.exists()) {
+                runCatching { moveFile(oldMeta, metaFile(target)) }
+            }
+        }
+    }
+
+    private fun bucketForPath(path: String): Bucket = when {
+        path.contains("/私密相册/") || path.endsWith("/私密相册") -> Bucket.PRIVATE
+        path.contains("/albums/") -> Bucket.ALBUM
+        else -> Bucket.FILES
+    }
+
+    private fun uniqueInDir(dir: File, name: String): File {
+        var target = File(dir, name)
+        var index = 1
+        while (target.exists() || metaFile(target).exists()) {
+            target = File(dir, "${name}_${index++}")
+        }
+        return target
+    }
+
     private fun writeMeta(meta: File, path: String, name: String, deletedAt: Long) {
         val properties = Properties()
         properties[KEY_PATH] = path
@@ -223,28 +279,45 @@ internal object PrologueTrash {
     }
 }
 
-/** 回收站全屏页，从相册页 / 文件管理页顶栏的垃圾桶图标进入。 */
+/** 回收站全屏页，每个来源有自己的一份。 */
 @Composable
-internal fun PrologueTrashScreen(onBack: () -> Unit) {
+internal fun PrologueTrashScreen(
+    bucket: PrologueTrash.Bucket,
+    onBack: () -> Unit
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var entries by remember { mutableStateOf<List<PrologueTrash.Entry>>(emptyList()) }
-    var loaded by remember { mutableStateOf(false) }
-    var refresh by remember { mutableStateOf(0) }
-    var clearConfirm by remember { mutableStateOf(false) }
-    var deleteForeverEntry by remember { mutableStateOf<PrologueTrash.Entry?>(null) }
+    var entries by remember(bucket) { mutableStateOf<List<PrologueTrash.Entry>>(emptyList()) }
+    var loaded by remember(bucket) { mutableStateOf(false) }
+    var refresh by remember(bucket) { mutableStateOf(0) }
+    var clearConfirm by remember(bucket) { mutableStateOf(false) }
+    var deleteForeverEntry by remember(bucket) { mutableStateOf<PrologueTrash.Entry?>(null) }
+    val enter = remember(bucket) { Animatable(1f) }
+    LaunchedEffect(bucket) {
+        enter.animateTo(0f, tween(260))
+    }
+    fun goBack() {
+        scope.launch {
+            enter.animateTo(1f, tween(180))
+            onBack()
+        }
+    }
 
-    LaunchedEffect(refresh) {
-        entries = withContext(Dispatchers.IO) { PrologueTrash.list(ctx) }
+    LaunchedEffect(refresh, bucket) {
+        entries = withContext(Dispatchers.IO) { PrologueTrash.list(ctx, bucket) }
         loaded = true
     }
 
-    BackHandler { onBack() }
+    BackHandler { goBack() }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.statusBars)
+            .graphicsLayer {
+                translationX = enter.value * 72.dp.toPx()
+                alpha = 1f - enter.value * 0.85f
+            }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -252,11 +325,11 @@ internal fun PrologueTrashScreen(onBack: () -> Unit) {
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = { goBack() }) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
             }
             Text(
-                "回收站",
+                bucket.title,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.weight(1f)
@@ -368,7 +441,7 @@ internal fun PrologueTrashScreen(onBack: () -> Unit) {
             properties = DialogProperties(),
             textBottomPadding = 0.dp,
             onDismissRequest = { clearConfirm = false },
-            title = { Text("清空回收站") },
+            title = { Text("清空${bucket.title}") },
             text = {
                 Column(Modifier.fillMaxWidth()) {
                     Text("回收站里的 ${entries.size} 项会被永久删除，清空后无法恢复。")
@@ -376,7 +449,7 @@ internal fun PrologueTrashScreen(onBack: () -> Unit) {
                     ProloguePillButton("清空回收站", danger = true) {
                         clearConfirm = false
                         scope.launch {
-                            withContext(Dispatchers.IO) { PrologueTrash.clear(ctx) }
+                            withContext(Dispatchers.IO) { PrologueTrash.clear(ctx, bucket) }
                             Toast.makeText(ctx, "已清空回收站", Toast.LENGTH_SHORT).show()
                             refresh++
                         }
@@ -413,16 +486,26 @@ private fun TrashRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surface),
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    trashIcon(entry),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (isTrashImage(entry)) {
+                    AsyncImage(
+                        model = entry.file,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        trashIcon(entry),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -466,14 +549,23 @@ private fun TrashRow(
     }
 }
 
+private fun isTrashImage(entry: PrologueTrash.Entry): Boolean {
+    if (entry.file.isDirectory) return false
+    val name = entry.displayName.lowercase(Locale.US)
+    return listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif")
+        .any { name.endsWith(it) }
+}
+
 private fun trashIcon(entry: PrologueTrash.Entry): ImageVector {
     if (entry.file.isDirectory) return Icons.Outlined.Folder
     val name = entry.displayName.lowercase(Locale.US)
     return when {
-        listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif").any { name.endsWith(it) } ->
-            Icons.Outlined.Image
+        listOf(".mp4", ".mkv", ".mov", ".avi", ".webm", ".3gp", ".m4v", ".flv", ".ts", ".wmv")
+            .any { name.endsWith(it) } -> Icons.Outlined.VideoLibrary
         listOf(".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".ape").any { name.endsWith(it) } ->
             Icons.Outlined.MusicNote
+        listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif").any { name.endsWith(it) } ->
+            Icons.Outlined.Image
         else -> Icons.Outlined.InsertDriveFile
     }
 }

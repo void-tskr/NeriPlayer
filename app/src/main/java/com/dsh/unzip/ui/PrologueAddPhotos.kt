@@ -12,27 +12,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,39 +34,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import moe.ouom.neriplayer.ui.component.common.CleanSegmentedTabs
+import moe.ouom.neriplayer.ui.component.common.NeriSheetDragHandle
+import moe.ouom.neriplayer.ui.component.overlay.DensityScaledModalBottomSheet
+import moe.ouom.neriplayer.ui.component.overlay.FrostedCardBackground
+import moe.ouom.neriplayer.ui.component.overlay.rememberFrostedSnapshot
+import moe.ouom.neriplayer.ui.theme.NeriDesign
 
 data class SourceAlbum(val name: String, val count: Int, val cover: Uri?)
 
-private fun querySourceAlbums(ctx: Context): List<SourceAlbum> {
+private fun querySourceAlbums(ctx: Context, videoMode: Boolean): List<SourceAlbum> {
     val map = LinkedHashMap<String, Pair<Int, Uri?>>()
-    val projection = arrayOf(
-        MediaStore.Images.Media._ID,
-        MediaStore.Images.Media.BUCKET_DISPLAY_NAME
-    )
+    val collection = if (videoMode) {
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+    } else {
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    }
+    val projection = arrayOf("_id", "bucket_display_name")
     ctx.contentResolver.query(
-        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        collection,
         projection, null, null,
-        MediaStore.Images.Media.DATE_ADDED + " DESC"
+        "date_added DESC"
     )?.use { c ->
-        val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-        val bucketCol = c.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+        val idCol = c.getColumnIndexOrThrow("_id")
+        val bucketCol = c.getColumnIndex("bucket_display_name")
         while (c.moveToNext()) {
-            val name = c.getString(bucketCol) ?: "其他"
+            val name = (if (bucketCol >= 0) c.getString(bucketCol) else null) ?: "其他"
             val id = c.getLong(idCol)
-            val uri = android.content.ContentUris.withAppendedId(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id
-            )
+            val uri = android.content.ContentUris.withAppendedId(collection, id)
             val old = map[name]
             map[name] = if (old == null) 1 to uri else (old.first + 1) to old.second
         }
@@ -87,101 +86,141 @@ private fun querySourceAlbums(ctx: Context): List<SourceAlbum> {
 @Composable
 fun PrologueAddPhotosSheet(
     onDismiss: () -> Unit,
-    onNewAlbum: () -> Unit,
-    onPickSource: (String) -> Unit,
-    onOpenAlbum: (String) -> Unit = {},
-    onOpenFavorites: () -> Unit = {}
+    onPick: (bucket: String, videos: Boolean) -> Unit
 ) {
     val ctx = LocalContext.current
+    var tab by remember { mutableStateOf(0) }
     var sources by remember { mutableStateOf<List<SourceAlbum>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        sources = withContext(Dispatchers.IO) { querySourceAlbums(ctx) }
+    LaunchedEffect(tab) {
+        sources = withContext(Dispatchers.IO) { querySourceAlbums(ctx, tab == 1) }
     }
+    val enhanced = NeriDesign.tokens.enhancedEffects
+    val frostedSnapshot = rememberFrostedSnapshot(enabled = enhanced)
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.5f
 
-    moe.ouom.neriplayer.ui.component.overlay.DensityScaledModalBottomSheet(
+    DensityScaledModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        containerColor = if (enhanced) Color.Transparent else colors.surfaceContainerHigh,
+        dragHandle = null
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 16.dp)
-        ) {
-            Text(
-                "添加照片",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
-            )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Tile("全部照片", Icons.Outlined.Add, Modifier.weight(1f)) { onPickSource("全部") }
-                        Tile("私密相册", Icons.Outlined.Lock, Modifier.weight(1f)) {}
+        Box(Modifier.fillMaxWidth()) {
+            if (enhanced) {
+                FrostedCardBackground(
+                    snapshot = frostedSnapshot,
+                    shape = NeriDesign.tokens.sheetShape,
+                    solidColor = colors.surfaceContainerHigh,
+                    frostTint = colors.surfaceContainerHigh.copy(
+                        alpha = if (dark) 0.84f else 0.8f
+                    ),
+                    blurRadius = 32.dp
+                )
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp)
+            ) {
+                NeriSheetDragHandle(Modifier.align(Alignment.CenterHorizontally))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                ) {
+                    Tile("全部图片", Icons.Outlined.PhotoLibrary, Modifier.weight(1f)) {
+                        onPick("全部", false)
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Tile("全部视频", Icons.Outlined.VideoLibrary, Modifier.weight(1f)) {
+                        onPick("全部", true)
+                    }
+                }
+                Text(
+                    "更多相册",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 20.dp, top = 18.dp, bottom = 8.dp)
+                )
+                CleanSegmentedTabs(
+                    labels = listOf("图片", "视频"),
+                    selectedIndex = tab,
+                    onSelected = { tab = it },
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+                Spacer(Modifier.height(10.dp))
+                if (sources.isEmpty()) {
                     Text(
-                        "更多相册",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        if (tab == 1) "没有读取到视频相册" else "没有读取到相册，请检查照片访问权限",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp)
                     )
-                    Spacer(Modifier.height(8.dp))
-                    if (sources.isEmpty()) {
-                        Text(
-                            "没有读取到相册，请检查照片访问权限",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.height(260.dp)
-                    ) {
-                        items(sources, key = { it.name }) { album ->
-                            Column(
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .height(260.dp)
+                ) {
+                    items(sources, key = { it.name }) { album ->
+                        Column(
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onPick(album.name, tab == 1) }
+                        ) {
+                            Box(
                                 Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onPickSource(album.name) }
+                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(1f)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (album.cover != null) {
-                                        AsyncImage(
-                                            model = album.cover,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                                        )
-                                    }
+                                if (album.cover != null) {
+                                    AsyncImage(
+                                        model = album.cover,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                                    )
+                                } else {
+                                    Icon(
+                                        if (tab == 1) Icons.Outlined.VideoLibrary else Icons.Outlined.PhotoLibrary,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    album.name,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    "${album.count}",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                album.name,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "${album.count}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
+                }
             }
         }
+    }
 }
 
 @Composable
-private fun Tile(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
+private fun Tile(
+    label: String,
+    icon: ImageVector,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
@@ -189,14 +228,16 @@ private fun Tile(label: String, icon: androidx.compose.ui.graphics.vector.ImageV
             .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        moe.ouom.neriplayer.ui.screen.tab.settings.page.MiuixSettingsSectionCard(
-            modifier = Modifier.size(64.dp).clip(RoundedCornerShape(16.dp))
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+            contentAlignment = Alignment.Center
         ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            }
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         }
         Spacer(Modifier.height(6.dp))
-        Text(label, fontSize = 12.sp)
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }

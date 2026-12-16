@@ -80,7 +80,7 @@
     <string name="onboarding_permission_granted">Allowed</string>
     <string name="onboarding_permissions_hint">You can skip either permission and change it later from the related feature or system settings.</string>
     <string name="onboarding_notification_permission_warning_title">Playback notifications are recommended</string>
-    <string name="onboarding_notification_permission_warning_desc">Declining notification permission may affect playback, including lock-screen controls and playback status. NeriPlayer will not send unrelated push notifications. Grant notification permission now?</string>
+    <string name="onboarding_notification_permission_warning_desc">Declining notification permission may affect playback, including lock-screen controls and playback status. 序 will not send unrelated push notifications. Grant notification permission now?</string>
     <string name="onboarding_notification_permission_request_again">Grant permission</string>
     <string name="onboarding_notification_permission_skip">Not now</string>
     <string name="onboarding_notification_permission_final_warning_title">Final confirmation: allow playback notifications?</string>
@@ -90,7 +90,7 @@
     <string name="onboarding_controls_title">Tune the Now Playing screen</string>
     <string name="onboarding_controls_desc">Choose the control size and placement. The preview updates immediately.</string>
     <string name="onboarding_controls_preview_song">Night Flight</string>
-    <string name="onboarding_controls_preview_artist">NeriPlayer</string>
+    <string name="onboarding_controls_preview_artist">序</string>
     <string name="onboarding_preview_hint_title">Live preview</string>
     <string name="onboarding_preview_hint_controls_desc">Tap or swipe up the mini player below to open the same player you get in the app. Changes apply instantly.</string>
     <string name="onboarding_preview_hint_lyrics_desc">Tap the mini player below to jump straight into the real lyrics page. Changes apply instantly.</string>
@@ -129,7 +129,7 @@
     <string name="onboarding_controls_preview_lyric_10">Keep the one before your eyes</string>
     <string name="onboarding_controls_preview_lyric_11">Where can longing find its name</string>
     <string name="onboarding_controls_preview_lyric_12">Let the new words meet the wine</string>
-    <string name="onboarding_learning_title">A quick tour of NeriPlayer</string>
+    <string name="onboarding_learning_title">A quick tour of 序</string>
     <string name="onboarding_learning_desc">These entry points help you find common features faster before you start using the app.</string>
     <string name="onboarding_learning_now_playing_title">Now Playing</string>
     <string name="onboarding_learning_now_playing_desc">Tap the mini player to open Now Playing, then swipe between the cover and lyrics pages.</string>
@@ -146,7 +146,7 @@
     <string name="onboarding_learning_queue_title">Playback queue</string>
     <string name="onboarding_learning_queue_desc">Open the queue from Now Playing to inspect tracks, drag to reorder, and use playback modes or the sleep timer.</string>
     <string name="onboarding_learning_enter_app">Enter 序</string>
-    <string name="disclaimer_section1_body">NeriPlayer is a local-first audio and video player for third-party content you choose to access, self-hosted or LAN music services you configure, and local files on your device. The app does not host, upload, or distribute media files. Online playback, search, sign-in, and downloads connect directly to the relevant platform or service you select.</string>
+    <string name="disclaimer_section1_body">序 is a local-first audio and video player for third-party content you choose to access, self-hosted or LAN music services you configure, and local files on your device. The app does not host, upload, or distribute media files. Online playback, search, sign-in, and downloads connect directly to the relevant platform or service you select.</string>
     <string name="disclaimer_section2_bullet1">Copyright and related rights in playable content belong to the original creators, rightsholders, or platforms.</string>
     <string name="disclaimer_section2_bullet2">You are responsible for confirming that content you access, download, share, or use has a lawful source and the necessary permissions.</string>
     <string name="disclaimer_section2_bullet3">Do not use the app to infringe third-party content, trademarks, privacy, or other lawful rights.</string>
@@ -236,7 +236,7 @@
     <string name="onboarding_finish_motion">Motion</string>
     <string name="disclaimer_section3_bullet4">Before enabling a third-party account or self-hosted service, review and accept its terms and privacy policy yourself.</string>
     <string name="disclaimer_section3_bullet5">Listening history sync is optional and off by default. When it is on, the IDs, listening time, and playback progress of NetEase Cloud Music songs and Bilibili videos you play are sent to that platform under your signed-in account and counted in its listening records or watch history.</string>
-    <string name="disclaimer_section4_bullet4">Listen Together connects to the NeriPlayer Listen Together service by default and can be switched to a self-hosted one. Inside a room, your nickname, playback state, and track details are shared with room members.</string>
+    <string name="disclaimer_section4_bullet4">Listen Together connects to the 序 Listen Together service by default and can be switched to a self-hosted one. Inside a room, your nickname, playback state, and track details are shared with room members.</string>
     <string name="disclaimer_section4_bullet5">The motion recommendation during setup reads only the device model, chipset, memory, and refresh rate, and is computed on this device. Nothing is uploaded.</string>
     <string name="disclaimer_section4_bullet6">Automatic update checks are off by default. When on, the app reads version info from GitHub at launch. Manual checks and updates you choose also contact only GitHub, and no device or account data is uploaded.</string>
     <string name="onboarding_language_sample_zh" translatable="false">一切由此开始</string>

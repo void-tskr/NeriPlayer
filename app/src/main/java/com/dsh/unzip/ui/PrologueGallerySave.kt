@@ -173,3 +173,167 @@ private fun sanitizeFileBase(raw: String): String {
         .trimEnd('.')
         .ifBlank { "image" }
 }
+
+// ---------------- 视频（BUG-18） ----------------
+
+private val VIDEO_EXTENSIONS = setOf(
+    "mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v", "flv", "ts", "wmv", "mpg", "mpeg"
+)
+
+/** 按扩展名判断是不是视频文件。 */
+internal fun isVideoFileName(name: String): Boolean =
+    name.substringAfterLast('.', "").lowercase(Locale.US) in VIDEO_EXTENSIONS
+
+/** 保存到系统相册后的结果：所在目录（如 Pictures/序）+ 文件名，用于提示。 */
+internal data class GallerySaveResult(val folder: String, val displayName: String)
+
+/**
+ * 把一张图或一个视频保存到手机系统相册：图片进 Pictures/序，视频进 Movies/序。
+ * Android 10+ 走 MediaStore，不需要存储权限；旧版本由调用方先拿 WRITE_EXTERNAL_STORAGE。
+ */
+internal fun saveMediaToGallery(context: Context, source: File): GallerySaveResult {
+    if (!source.isFile) throw IOException("文件不存在")
+    return if (isVideoFileName(source.name)) {
+        val extension = normalizeVideoExtension(source.extension)
+        val baseName = sanitizeFileBase(source.nameWithoutExtension)
+        val mimeType = videoMimeType(extension)
+        val relativePath = "${Environment.DIRECTORY_MOVIES}/$GALLERY_ALBUM_NAME"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val name = saveWithMediaStore(
+                context, source, baseName, extension, mimeType, relativePath,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            )
+            GallerySaveResult(relativePath, name)
+        } else {
+            val name = saveToLegacyDir(context, source, baseName, extension, mimeType, relativePath)
+            GallerySaveResult(relativePath, name)
+        }
+    } else {
+        val extension = normalizeImageExtension(source.extension)
+        val baseName = sanitizeFileBase(source.nameWithoutExtension)
+        val mimeType = imageMimeType(extension)
+        val relativePath = galleryRelativePath()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val name = saveWithMediaStore(
+                context, source, baseName, extension, mimeType, relativePath,
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            )
+            GallerySaveResult(relativePath, name)
+        } else {
+            val name = saveToLegacyDir(context, source, baseName, extension, mimeType, relativePath)
+            GallerySaveResult(relativePath, name)
+        }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun saveWithMediaStore(
+    context: Context,
+    source: File,
+    baseName: String,
+    extension: String,
+    mimeType: String,
+    relativePath: String,
+    collection: android.net.Uri
+): String {
+    val resolver = context.contentResolver
+    val displayName = uniqueDisplayName(baseName, extension, existingMediaNames(context, collection, relativePath))
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = resolver.insert(collection, values) ?: throw IOException("无法写入系统相册")
+    try {
+        resolver.openOutputStream(uri)?.use { output ->
+            source.inputStream().use { input -> input.copyTo(output) }
+        } ?: throw IOException("无法打开相册文件")
+        resolver.update(
+            uri,
+            ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+            null,
+            null
+        )
+        return displayName
+    } catch (error: Exception) {
+        runCatching { resolver.delete(uri, null, null) }
+        throw error
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun existingMediaNames(context: Context, collection: android.net.Uri, relativePath: String): Set<String> {
+    val names = mutableSetOf<String>()
+    runCatching {
+        context.contentResolver.query(
+            collection,
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+            "${MediaStore.MediaColumns.RELATIVE_PATH} IN (?, ?)",
+            arrayOf("$relativePath/", relativePath),
+            null
+        )?.use { cursor ->
+            val index = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            if (index >= 0) {
+                while (cursor.moveToNext()) {
+                    cursor.getString(index)?.let { names.add(it) }
+                }
+            }
+        }
+    }
+    runCatching {
+        val parts = relativePath.split('/')
+        val base = Environment.getExternalStoragePublicDirectory(parts.first())
+        val dir = if (parts.size > 1) File(base, parts.drop(1).joinToString("/")) else base
+        dir.listFiles()?.forEach { if (it.isFile) names.add(it.name) }
+    }
+    return names
+}
+
+@Suppress("DEPRECATION")
+private fun saveToLegacyDir(
+    context: Context,
+    source: File,
+    baseName: String,
+    extension: String,
+    mimeType: String,
+    relativePath: String
+): String {
+    val parts = relativePath.split('/')
+    val base = Environment.getExternalStoragePublicDirectory(parts.first())
+    val targetDir = (if (parts.size > 1) File(base, parts.drop(1).joinToString("/")) else base).apply {
+        if (!exists() && !mkdirs()) throw IOException("无法创建 $relativePath 目录")
+    }
+    val existing = targetDir.listFiles()?.filter { it.isFile }?.map { it.name }?.toSet() ?: emptySet()
+    val displayName = uniqueDisplayName(baseName, extension, existing)
+    val target = File(targetDir, displayName)
+    source.inputStream().use { input ->
+        target.outputStream().use { output -> input.copyTo(output) }
+    }
+    MediaScannerConnection.scanFile(
+        context,
+        arrayOf(target.absolutePath),
+        arrayOf(mimeType),
+        null
+    )
+    return displayName
+}
+
+private fun normalizeVideoExtension(extension: String): String {
+    val normalized = extension.lowercase(Locale.US)
+    return if (normalized in VIDEO_EXTENSIONS) normalized else "mp4"
+}
+
+private fun videoMimeType(extension: String): String = when (extension) {
+    "mkv" -> "video/x-matroska"
+    "mov" -> "video/quicktime"
+    "avi" -> "video/x-msvideo"
+    "webm" -> "video/webm"
+    "3gp" -> "video/3gpp"
+    "m4v" -> "video/x-m4v"
+    "flv" -> "video/x-flv"
+    "ts" -> "video/mp2t"
+    "wmv" -> "video/x-ms-wmv"
+    "mpg", "mpeg" -> "video/mpeg"
+    else -> "video/mp4"
+}

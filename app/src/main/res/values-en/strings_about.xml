@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- About -->
-    <string name="about_app_footer">NeriPlayer • GPLv3 • Powered by You</string>
+    <string name="about_app_footer">序 • GPLv3 • Powered by You</string>
     <string name="about_tagline">Everything starts here.</string>
     <string name="about_build_release">Release</string>
     <string name="about_build_debug">Debug</string>
@@ -16,5 +16,5 @@
     <string name="about_license_desc">GNU General Public License v3.0</string>
     <string name="about_third_party">Third-party licenses</string>
     <string name="about_third_party_desc">Open source components used in the app and their licenses</string>
-    <string name="about_copyright">© NeriPlayer developers</string>
+    <string name="about_copyright">© 序 developers</string>
 </resources>

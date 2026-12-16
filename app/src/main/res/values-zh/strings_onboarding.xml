@@ -80,7 +80,7 @@
     <string name="onboarding_permission_granted">已允许</string>
     <string name="onboarding_permissions_hint">你可以跳过任一授权，之后在相关功能或系统设置中再调整</string>
     <string name="onboarding_notification_permission_warning_title">建议允许播放通知</string>
-    <string name="onboarding_notification_permission_warning_desc">不授予通知权限可能影响播放体验，例如锁屏控制和播放状态显示。NeriPlayer 不会自动推送与播放无关的内容。要现在授予通知权限吗？</string>
+    <string name="onboarding_notification_permission_warning_desc">不授予通知权限可能影响播放体验，例如锁屏控制和播放状态显示。序 不会自动推送与播放无关的内容。要现在授予通知权限吗？</string>
     <string name="onboarding_notification_permission_request_again">去授予</string>
     <string name="onboarding_notification_permission_skip">暂不授予</string>
     <string name="onboarding_notification_permission_final_warning_title">最后确认：需要播放通知权限吗？</string>
@@ -90,7 +90,7 @@
     <string name="onboarding_controls_title">调整播放界面</string>
     <string name="onboarding_controls_desc">选择控件大小和位置，预览会立即反映你的选择</string>
     <string name="onboarding_controls_preview_song">夜航</string>
-    <string name="onboarding_controls_preview_artist">NeriPlayer</string>
+    <string name="onboarding_controls_preview_artist">序</string>
     <string name="onboarding_preview_hint_title">实机预览</string>
     <string name="onboarding_preview_hint_controls_desc">点按或上滑下方的迷你播放器，打开和应用里一模一样的播放页，调整会实时生效</string>
     <string name="onboarding_preview_hint_lyrics_desc">点按下方的迷你播放器会直接进入歌词页，和应用里一模一样，调整会实时生效</string>
@@ -146,7 +146,7 @@
     <string name="onboarding_learning_queue_title">播放队列</string>
     <string name="onboarding_learning_queue_desc">在正在播放页打开队列可以查看、拖动调整顺序，并使用播放模式和定时停止</string>
     <string name="onboarding_learning_enter_app">进入序</string>
-    <string name="disclaimer_section1_body">NeriPlayer 是本地优先的音视频播放器，用于整合和播放你主动访问的第三方平台内容、你配置的自建或局域网音乐服务，以及设备中的本地文件。应用不会托管、上传或分发音视频文件；在线播放、搜索、登录和下载会直接连接相应平台或你选择的服务。</string>
+    <string name="disclaimer_section1_body">序 是本地优先的音视频播放器，用于整合和播放你主动访问的第三方平台内容、你配置的自建或局域网音乐服务，以及设备中的本地文件。应用不会托管、上传或分发音视频文件；在线播放、搜索、登录和下载会直接连接相应平台或你选择的服务。</string>
     <string name="disclaimer_section2_bullet1">可播放内容的版权及相关权益归原作者、权利人或对应平台所有。</string>
     <string name="disclaimer_section2_bullet2">你应确认访问、下载、分享或使用内容的来源合法，并具备必要的使用权限。</string>
     <string name="disclaimer_section2_bullet3">请勿利用本应用侵犯第三方内容、商标、隐私或其他合法权益。</string>
@@ -235,7 +235,7 @@
     <string name="onboarding_finish_motion">动效</string>
     <string name="disclaimer_section3_bullet4">启用第三方账号或自建服务前，请自行阅读并确认其服务条款与隐私政策。</string>
     <string name="disclaimer_section3_bullet5">播放记录同步为可选功能，默认关闭；开启后，你收听的网易云音乐歌曲与哔哩哔哩视频的编号、收听时长和播放进度，会以你的登录身份发送给对应平台，计入其听歌记录或观看历史。</string>
-    <string name="disclaimer_section4_bullet4">一起听默认连接 NeriPlayer 一起听服务，也可以切换为自建服务；加入房间后，昵称、播放状态和曲目信息会在房间成员之间同步。</string>
+    <string name="disclaimer_section4_bullet4">一起听默认连接 序 一起听服务，也可以切换为自建服务；加入房间后，昵称、播放状态和曲目信息会在房间成员之间同步。</string>
     <string name="disclaimer_section4_bullet5">初次设置中的动效推荐只读取设备型号、芯片、内存和屏幕刷新率，并在本机完成计算，不会上传。</string>
     <string name="disclaimer_section4_bullet6">自动检查更新默认关闭；开启后应用会在启动时从 GitHub 读取版本信息。手动检查或你选择更新时同样只访问 GitHub，不会上传设备或账号数据。</string>
     <string name="onboarding_language_sample_zh" translatable="false">一切由此开始</string>
