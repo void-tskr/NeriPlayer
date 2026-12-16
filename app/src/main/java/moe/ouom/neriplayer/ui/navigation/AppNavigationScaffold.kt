@@ -598,7 +598,6 @@ private fun AppMiniPlayerOverlay(
         requested = shouldShowMiniPlayer(miniPlayer.hasSong, showNowPlaying)
     )
     var hidden by remember { mutableStateOf(false) }
-    val hideThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
     val tabletControls = rememberAdaptiveMiniPlayerActions(
         visible = miniPlayerVisible,
         offlineMode = offlineMode,
@@ -633,20 +632,6 @@ private fun AppMiniPlayerOverlay(
                 playPauseEnabled = !controls.usbPreparing && lanControls.permissions.playPause,
                 skipEnabled = lanControls.permissions.seek,
                 modifier = Modifier.testTag("appMiniPlayer")
-                    .pointerInput(Unit) {
-                        var total = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { total = 0f },
-                            onDragEnd = {
-                                if (total > hideThresholdPx) hidden = true
-                                total = 0f
-                            },
-                            onDragCancel = { total = 0f }
-                        ) { change, dragAmount ->
-                            total += dragAmount
-                            if (dragAmount > 0f) change.consume()
-                        }
-                    }
                     .onGloballyPositioned { coordinates ->
                         onBoundsChanged(coordinates.boundsInRoot())
                     },
@@ -654,6 +639,7 @@ private fun AppMiniPlayerOverlay(
                 onPrevious = { PlayerManager.previous() },
                 onNext = { PlayerManager.next() },
                 onExpand = onExpandNowPlaying,
+                onHide = { hidden = true },
                 enableBlur = miniPlayer.enableBlur,
                 offlineMode = offlineMode,
                 isPlaybackWaiting = resolvePlaybackWaiting(
