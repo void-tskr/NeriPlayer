@@ -298,6 +298,14 @@ internal class PrologueHerController(context: Context) {
         persist()
     }
 
+    /** 只清对话消息；人格、记忆、日记、设定和密钥全部保留。 */
+    fun clearMessages() {
+        streamJob?.cancel()
+        streamJob = null
+        streaming = false
+        update { it.copy(messages = emptyList()) }
+    }
+
     fun generateDiary() {
         if (busyLabel != null || streaming) return
         if (!PrologueHerAi.isConfigured(state)) {

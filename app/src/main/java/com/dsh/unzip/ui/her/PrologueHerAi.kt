@@ -23,6 +23,12 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+internal data class HerPromptMessage(
+    val role: String,
+    val content: String,
+    val images: List<String> = emptyList()
+)
+
 /**
  * OpenAI 兼容 Chat Completions 客户端。只用序自己的设置，不依赖后端。
  */
@@ -40,7 +46,11 @@ internal object PrologueHerAi {
         return cloud.enabled && cloud.baseUrl.isNotBlank() && cloud.model.isNotBlank()
     }
 
-    internal fun buildMessages(state: HerState, userText: String): List<Map<String, String>> {
+    internal fun buildMessages(
+        state: HerState,
+        userText: String,
+        userImages: List<String> = emptyList()
+    ): List<HerPromptMessage> {
         val persona = state.persona
         val name = persona.name.ifBlank { "她" }
         val now = java.time.ZonedDateTime.now()
@@ -75,13 +85,23 @@ internal object PrologueHerAi {
         }
         sb.append("请用自然、简短的日常对话回应，不要输出 Markdown 语法或长篇分点。")
 
-        val result = ArrayList<Map<String, String>>(state.messages.size + 3)
-        result += mapOf("role" to "system", "content" to sb.toString())
+        val result = ArrayList<HerPromptMessage>(state.messages.size + 3)
+        result += HerPromptMessage("system", sb.toString())
         state.messages
             .filter { it.content.isNotBlank() && it.role in setOf("user", "assistant") }
             .takeLast(HER_CHAT_CONTEXT_TURNS)
-            .forEach { result += mapOf("role" to it.role, "content" to it.content) }
-        result += mapOf("role" to "user", "content" to userText)
+            .forEach {
+                result += HerPromptMessage(
+                    role = it.role,
+                    content = it.content,
+                    images = it.images.orEmpty().take(4)
+                )
+            }
+        result += HerPromptMessage(
+            role = "user",
+            content = userText.ifBlank { if (userImages.isNotEmpty()) "[用户发来图片]" else "" },
+            images = userImages.take(4)
+        )
         return result
     }
 
@@ -121,10 +141,11 @@ internal object PrologueHerAi {
     internal fun streamChat(
         state: HerState,
         apiKey: String,
-        userText: String
+        userText: String,
+        images: List<String> = emptyList()
     ): Flow<String> {
         val cloud = state.settings.cloud
-        val messages = buildMessages(state, userText)
+        val messages = buildMessages(state, userText, images)
         return streamMessages(
             baseUrl = cloud.baseUrl,
             apiKey = apiKey,
@@ -139,7 +160,7 @@ internal object PrologueHerAi {
         baseUrl: String,
         apiKey: String,
         model: String,
-        messages: List<Map<String, String>>,
+        messages: List<HerPromptMessage>,
         temperature: Double,
         maxTokens: Int
     ): Flow<String> {
@@ -156,8 +177,27 @@ internal object PrologueHerAi {
             add("messages", JsonArray().apply {
                 messages.forEach { msg ->
                     add(JsonObject().apply {
-                        addProperty("role", msg["role"].orEmpty())
-                        addProperty("content", msg["content"].orEmpty())
+                        addProperty("role", msg.role)
+                        if (msg.images.isEmpty()) {
+                            addProperty("content", msg.content)
+                        } else {
+                            add("content", JsonArray().apply {
+                                if (msg.content.isNotBlank()) {
+                                    add(JsonObject().apply {
+                                        addProperty("type", "text")
+                                        addProperty("text", msg.content)
+                                    })
+                                }
+                                msg.images.forEach { imageUrl ->
+                                    add(JsonObject().apply {
+                                        addProperty("type", "image_url")
+                                        add("image_url", JsonObject().apply {
+                                            addProperty("url", imageUrl)
+                                        })
+                                    })
+                                }
+                            })
+                        }
                     })
                 }
             })
@@ -250,8 +290,8 @@ internal object PrologueHerAi {
     ): String {
         val cloud = state.settings.cloud
         val messages = listOf(
-            mapOf("role" to "system", "content" to system),
-            mapOf("role" to "user", "content" to prompt)
+            HerPromptMessage("system", system),
+            HerPromptMessage("user", prompt)
         )
         val builder = StringBuilder()
         streamMessages(

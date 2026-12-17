@@ -58,7 +58,6 @@ import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -91,6 +90,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import moe.ouom.neriplayer.ui.component.overlay.CleanAlertDialog
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -100,13 +101,16 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun PrologueHerScreen(
     onExit: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    entryToken: Int = 0,
+    entryBackdrop: Boolean = false
 ) {
     val context = LocalContext.current
     val controller = remember { PrologueHerController(context) }
     var tabIndex by rememberSaveable { mutableIntStateOf(HerTab.Chat.ordinal) }
     var subpage by rememberSaveable { mutableStateOf<String?>(null) }
     var input by rememberSaveable { mutableStateOf("") }
+    var confirmClear by remember { mutableStateOf(false) }
     val tab = HerTab.entries.getOrElse(tabIndex) { HerTab.Chat }
     val imeVisible = WindowInsets.isImeVisible
 
@@ -139,6 +143,13 @@ internal fun PrologueHerScreen(
     BackHandler(enabled = true) {
         if (subpage != null) subpage = null else onExit()
     }
+    // 每次真正进入“她”都回到默认对话；普通切换 tab / 旋转不触发。
+    LaunchedEffect(entryToken) {
+        tabIndex = HerTab.Chat.ordinal
+        subpage = null
+        input = ""
+        confirmClear = false
+    }
     LaunchedEffect(controller.loaded, controller.state.settings.backgroundEnabled) {
         if (!controller.loaded || !controller.state.settings.backgroundEnabled) return@LaunchedEffect
         while (isActive) {
@@ -148,7 +159,7 @@ internal fun PrologueHerScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        HerRoomBackground()
+        HerRoomBackground(entryBackdrop = entryBackdrop)
         if (subpage != null) {
             HerSubpage(
                 page = subpage!!,
@@ -167,6 +178,8 @@ internal fun PrologueHerScreen(
                     controller = controller,
                     name = controller.state.persona.name.ifBlank { "她" },
                     onBack = onExit,
+                    showClear = tab == HerTab.Chat && controller.state.messages.isNotEmpty(),
+                    onClear = { confirmClear = true },
                     onAvatarClick = {
                         tabIndex = HerTab.Settings.ordinal
                         subpage = "persona"
@@ -222,6 +235,26 @@ internal fun PrologueHerScreen(
             }
         }
     }
+
+    if (confirmClear) {
+        CleanAlertDialog(
+            onDismissRequest = { confirmClear = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    controller.clearMessages()
+                    confirmClear = false
+                }) { Text("清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+            },
+            icon = null,
+            title = { Text("清空对话？") },
+            text = { Text("只清除聊天记录；她的记忆、日记、人格、设定和 API Key 都会保留。") },
+            properties = DialogProperties(),
+            modifier = Modifier
+        )
+    }
 }
 
 @Composable
@@ -229,6 +262,8 @@ private fun HerHeader(
     controller: PrologueHerController,
     name: String,
     onBack: () -> Unit,
+    showClear: Boolean,
+    onClear: () -> Unit,
     onAvatarClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -274,6 +309,11 @@ private fun HerHeader(
             )
             Spacer(Modifier.height(1.dp))
             Text(status, fontSize = 11.5.sp, color = colors.onSurfaceVariant)
+        }
+        if (showClear) {
+            TextButton(onClick = onClear) {
+                Text("清空", fontSize = 12.sp, color = colors.onSurfaceVariant)
+            }
         }
     }
 }
@@ -669,7 +709,7 @@ private fun HerSpaceTab(controller: PrologueHerController) {
     val pending = controller.pendingSelfContent
     if (pending != null) {
         val old = self?.content.orEmpty()
-        AlertDialog(
+        CleanAlertDialog(
             onDismissRequest = { controller.discardPendingSelf() },
             title = { Text("她眼中的自己") },
             text = {
@@ -688,7 +728,10 @@ private fun HerSpaceTab(controller: PrologueHerController) {
             },
             dismissButton = {
                 TextButton(onClick = { controller.discardPendingSelf() }) { Text("先不要") }
-            }
+            },
+            icon = null,
+            properties = DialogProperties(),
+            modifier = Modifier
         )
     }
 }
@@ -861,7 +904,7 @@ private fun HerMemoryDialog(
     var content by remember(memory.id) { mutableStateOf(memory.content) }
     var kind by remember(memory.id) { mutableStateOf(memory.kind) }
     var importance by remember(memory.id) { mutableIntStateOf(memory.importance) }
-    AlertDialog(
+    CleanAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (isNew) "添加记忆" else "这件事") },
         text = {
@@ -909,14 +952,17 @@ private fun HerMemoryDialog(
                 Text("保存")
             }
         },
-        dismissButton = {
-            Row {
-                if (!isNew) {
-                    TextButton(onClick = onDelete) { Text("删除", color = colors.error) }
-                }
-                TextButton(onClick = onDismiss) { Text("取消") }
+        neutralButton = if (!isNew) {
+            {
+                TextButton(onClick = onDelete) { Text("删除", color = colors.error) }
             }
-        }
+        } else null,
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+        icon = null,
+        properties = DialogProperties(),
+        modifier = Modifier
     )
 }
 
@@ -1007,6 +1053,12 @@ private fun HerSettingsTab(
                             }
                         )
                     }
+                )
+                HerSettingRow(
+                    icon = Icons.Outlined.Notifications,
+                    title = "提醒频率",
+                    subtitle = "每 ${state.settings.activeIntervalMinutes / 60} 小时 · 每日 ${state.settings.activeDailyLimit} 次 · 免打扰 ${state.settings.activeQuietStart}:00–${state.settings.activeQuietEnd}:00",
+                    onClick = { onOpenSubpage("active") }
                 )
                 HerSettingRow(
                     icon = Icons.Outlined.Refresh,

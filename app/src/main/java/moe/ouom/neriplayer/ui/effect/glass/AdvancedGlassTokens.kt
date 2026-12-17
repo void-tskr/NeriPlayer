@@ -26,7 +26,8 @@ internal fun advancedGlassTokens(
             },
             edgeAlpha = if (liquid) 0.06f else 0.10f
         )
-        AdvancedGlassRole.BottomNavigation -> AdvancedGlassTokens(
+        AdvancedGlassRole.BottomNavigation,
+        AdvancedGlassRole.FloatingDock -> AdvancedGlassTokens(
             blurRadiusDp = adjustableRadiusDp ?: 28f,
             tintAlpha = if (liquid) {
                 if (isDarkTheme) 0.48f else 0.56f

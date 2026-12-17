@@ -33,7 +33,6 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,7 +58,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.google.gson.JsonParser
+import moe.ouom.neriplayer.ui.component.overlay.CleanAlertDialog
 
 @Composable
 internal fun HerSubpage(
@@ -73,6 +75,7 @@ internal fun HerSubpage(
         "persona" -> "人格"
         "examples" -> "对话实例"
         "qq" -> "QQ 机器人"
+        "active" -> "主动提醒"
         "data" -> "数据"
         else -> "设定"
     }
@@ -106,6 +109,7 @@ internal fun HerSubpage(
                 "persona" -> HerPersonaPage(controller)
                 "examples" -> HerExamplesPage(controller)
                 "qq" -> HerQqPage(controller)
+                "active" -> HerActivePage(controller)
                 "data" -> HerDataPage(controller, onExport, onImport)
             }
         }
@@ -345,7 +349,7 @@ private fun HerExamplesPage(controller: PrologueHerController) {
         var tags by remember(example.id) { mutableStateOf(example.tags.joinToString(", ")) }
         var starred by remember(example.id) { mutableStateOf(example.starred) }
         val isNew = examples.none { it.id == example.id }
-        AlertDialog(
+        CleanAlertDialog(
             onDismissRequest = { editing = null },
             title = { Text(if (isNew) "添加对话实例" else "编辑对话实例") },
             text = {
@@ -397,13 +401,16 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                     }
                 ) { Text("保存") }
             },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } },
+            icon = null,
+            properties = DialogProperties(),
+            modifier = Modifier
         )
     }
     if (importDialog) {
         var text by remember { mutableStateOf("") }
         var errorText by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
+        CleanAlertDialog(
             onDismissRequest = { importDialog = false },
             title = { Text("导入 JSONL") },
             text = {
@@ -460,7 +467,10 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                     importDialog = false
                 }) { Text("导入") }
             },
-            dismissButton = { TextButton(onClick = { importDialog = false }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { importDialog = false }) { Text("取消") } },
+            icon = null,
+            properties = DialogProperties(),
+            modifier = Modifier
         )
     }
 }
@@ -535,6 +545,8 @@ private fun HerQqPage(controller: PrologueHerController) {
     var secret by rememberSaveable { mutableStateOf("") }
     var owner by rememberSaveable { mutableStateOf(qq.ownerOpenId) }
     var active by rememberSaveable { mutableStateOf(qq.activeEnabled) }
+    var groupEnabled by rememberSaveable { mutableStateOf(qq.groupEnabled) }
+    var groupWhitelist by rememberSaveable { mutableStateOf(qq.groupWhitelist) }
     val secretSaved = remember { controller.qqSecretSaved() }
     Column(
         modifier = Modifier
@@ -568,6 +580,18 @@ private fun HerQqPage(controller: PrologueHerController) {
                 }
                 Switch(checked = active, onCheckedChange = { active = it })
             }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("群聊：只回 @她", fontSize = 13.sp)
+                    Text(
+                        "群消息只留内存上下文，不写私聊记录、记忆和日记",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = groupEnabled, onCheckedChange = { groupEnabled = it })
+            }
         }
         HerGlassCard {
             OutlinedTextField(
@@ -595,9 +619,21 @@ private fun HerQqPage(controller: PrologueHerController) {
                 label = { Text("主人 OpenID（可选）") },
                 supportingText = { Text("只响应这个用户的 QQ 消息；首次可从好友/消息事件获取") }
             )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = groupWhitelist,
+                onValueChange = { groupWhitelist = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 4,
+                label = { Text("允许群 OpenID（逗号分隔）") },
+                supportingText = {
+                    Text("留空会自动记下第一个 @她的群；群上下文只在内存，服务重启即清空")
+                }
+            )
         }
         Text(
-            "QQ 官方接口需要 q.qq.com 的 AppID/AppSecret 并完成平台配置。主动消息受平台频率与用户开关限制；不支持 QQ 空间。",
+            "QQ 官方接口需要 q.qq.com 的 AppID/AppSecret 并完成平台配置。主动消息受平台频率与用户开关限制；群聊只响应 @她，群消息不进入私聊数据库、记忆或日记。",
             fontSize = 11.5.sp,
             lineHeight = 18.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -610,7 +646,9 @@ private fun HerQqPage(controller: PrologueHerController) {
                         enabled = enabled,
                         appId = appId.trim(),
                         ownerOpenId = owner.trim(),
-                        activeEnabled = active
+                        activeEnabled = active,
+                        groupEnabled = groupEnabled,
+                        groupWhitelist = groupWhitelist.trim()
                     ),
                     secret
                 )
@@ -618,6 +656,95 @@ private fun HerQqPage(controller: PrologueHerController) {
             },
             modifier = Modifier.fillMaxWidth().height(48.dp)
         ) { Text("保存") }
+    }
+}
+
+@Composable
+private fun HerActivePage(controller: PrologueHerController) {
+    val context = LocalContext.current
+    val settings = controller.state.settings
+    var intervalHours by rememberSaveable {
+        mutableIntStateOf((settings.activeIntervalMinutes / 60).coerceAtLeast(1))
+    }
+    var dailyLimit by rememberSaveable { mutableIntStateOf(settings.activeDailyLimit) }
+    var quietStart by rememberSaveable { mutableIntStateOf(settings.activeQuietStart) }
+    var quietEnd by rememberSaveable { mutableIntStateOf(settings.activeQuietEnd) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        HerGlassCard {
+            Text("主动提醒节奏", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "只有「主动提醒」和「保持在线」都开着时才会生效。",
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(
+                value = intervalHours.toString(),
+                onValueChange = { intervalHours = it.filter(Char::isDigit).toIntOrNull() ?: 1 },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("主动间隔（小时，1–24）") },
+                supportingText = { Text("距上次聊天和上次主动消息都超过这个时间") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = dailyLimit.toString(),
+                onValueChange = { dailyLimit = it.filter(Char::isDigit).toIntOrNull() ?: 1 },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("每日上限（次，1–10）") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = quietStart.toString(),
+                    onValueChange = { quietStart = it.filter(Char::isDigit).toIntOrNull()?.coerceIn(0, 23) ?: 0 },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("免打扰开始") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+                OutlinedTextField(
+                    value = quietEnd.toString(),
+                    onValueChange = { quietEnd = it.filter(Char::isDigit).toIntOrNull()?.coerceIn(0, 23) ?: 0 },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("免打扰结束") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = {
+                    controller.saveSettings(
+                        controller.state.settings.copy(
+                            activeIntervalMinutes = intervalHours.coerceIn(1, 24) * 60,
+                            activeDailyLimit = dailyLimit.coerceIn(1, 10),
+                            activeQuietStart = quietStart.coerceIn(0, 23),
+                            activeQuietEnd = quietEnd.coerceIn(0, 23)
+                        )
+                    )
+                    Toast.makeText(context, "主动提醒设置已保存", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) { Text("保存") }
+        }
+        Text(
+            "免打扰按小时计算，例如 23 到 8 表示 23:00–08:00。",
+            fontSize = 11.5.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
     }
 }
 

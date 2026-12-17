@@ -238,6 +238,12 @@ internal class MainTabLayerTransitionState internal constructor(
         )
     }
 
+    /** 立即切到目标场景，不播放主 tab 的滑动/缩放动画；圆形揭示只在外面做。 */
+    fun jumpTo(targetRoute: String) {
+        visitedRoutes.add(targetRoute)
+        controller.jumpTo(targetRoute, restored = false)
+    }
+
     fun beginPredictiveBack(targetRoute: String): Boolean = controller.beginPredictiveBack(
         targetRoute = targetRoute,
         restored = !visitedRoutes.add(targetRoute)
@@ -577,6 +583,23 @@ internal class MainTabLayerTransitionController(
                 }
             }
         }
+    }
+
+    fun jumpTo(targetRoute: String, restored: Boolean = false) {
+        generation++
+        transitionJob?.cancel()
+        transitionJob = null
+        fromRouteState = null
+        toRouteState = targetRoute
+        directionState = 1
+        progressState = 1f
+        targetSceneRestoredState = restored
+        targetSceneRestorationToken = 0L
+        runningState = false
+        awaitingIncomingScenePreparation = false
+        pendingTransitionStart = null
+        queuedTransitionRequest = null
+        predictiveBackActive = false
     }
 
     fun request(targetRoute: String, restored: Boolean = false) {

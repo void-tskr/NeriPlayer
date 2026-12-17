@@ -341,6 +341,7 @@ private fun BoxScope.GlassEdgeLayer(
 private fun advancedGlassRoleColor(role: AdvancedGlassRole): Color = when (role) {
     AdvancedGlassRole.MiniPlayer -> MaterialTheme.colorScheme.secondaryContainer
     AdvancedGlassRole.BottomNavigation,
+    AdvancedGlassRole.FloatingDock,
     AdvancedGlassRole.NavigationRail,
     AdvancedGlassRole.ScreenTopTab,
     AdvancedGlassRole.SettingsGroup,

@@ -50,8 +50,16 @@ internal object PrologueHerStore {
         val file = stateFile(context)
         if (!file.isFile) return HerState()
         return runCatching {
-            gson.fromJson(PrologueHerCrypto.decryptText(file.readBytes()), HerState::class.java)
+            val state = gson.fromJson(PrologueHerCrypto.decryptText(file.readBytes()), HerState::class.java)
                 ?: HerState()
+            // 1.2.0 的数据没有主动提醒间隔字段；Gson 缺字段会落成 0，这里补回默认值。
+            if (state.settings.activeIntervalMinutes <= 0) {
+                state.copy(
+                    settings = state.settings.copy(activeIntervalMinutes = 360)
+                )
+            } else {
+                state
+            }
         }.getOrDefault(HerState())
     }
 
@@ -151,7 +159,13 @@ internal object PrologueHerStore {
                             state = gson.fromJson(
                                 String(bytes, Charsets.UTF_8),
                                 HerState::class.java
-                            )
+                            )?.let { imported ->
+                                if (imported.settings.activeIntervalMinutes <= 0) {
+                                    imported.copy(
+                                        settings = imported.settings.copy(activeIntervalMinutes = 360)
+                                    )
+                                } else imported
+                            }
                         }
                         zip.closeEntry()
                         entry = zip.nextEntry

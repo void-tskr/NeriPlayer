@@ -29,9 +29,11 @@ internal data class HerChatMessage(
     val role: String = "user",
     val content: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    /** local / qq */
+    /** local / qq / group */
     val source: String = "local",
-    val proactive: Boolean = false
+    val proactive: Boolean = false,
+    /** 用户发来的图片 URL（QQ 图片/表情附件）；只用于多模态请求。 */
+    val images: List<String>? = emptyList()
 )
 
 internal data class HerMemory(
@@ -74,7 +76,11 @@ internal data class HerQQConfig(
     val enabled: Boolean = false,
     val appId: String = "",
     val ownerOpenId: String = "",
-    val activeEnabled: Boolean = false
+    val activeEnabled: Boolean = false,
+    /** QQ 群聊 B 方案：只在被 @ 时回复，群上下文只存内存。 */
+    val groupEnabled: Boolean = false,
+    /** 允许的群 group_openid，逗号分隔；留空时首个 @ 她的群会自动记入。 */
+    val groupWhitelist: String = ""
 )
 
 internal data class HerSettings(
@@ -83,6 +89,7 @@ internal data class HerSettings(
     /** 序内主动提醒（本地通知） */
     val activeEnabled: Boolean = false,
     val activeDailyLimit: Int = 2,
+    val activeIntervalMinutes: Int = 360,
     val activeQuietStart: Int = 23,
     val activeQuietEnd: Int = 8,
     /** 常驻服务开关：QQ / 主动提醒需要 */

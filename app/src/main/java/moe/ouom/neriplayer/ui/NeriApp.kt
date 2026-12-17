@@ -1331,6 +1331,9 @@ private fun NeriAppContent(
             var previousMainTabBeforeHer by rememberSaveable(navHostStartDestination) {
                 mutableStateOf(Destinations.Albums.route)
             }
+            var herEntryToken by rememberSaveable(navHostStartDestination) {
+                mutableIntStateOf(0)
+            }
             var pendingMainTabRoute by remember(navHostStartDestination) {
                 mutableStateOf<String?>(null)
             }
@@ -1364,14 +1367,20 @@ private fun NeriAppContent(
                     visibleMainTabGlassOwners +
                         MainTabGlassOwner(selectedMainTabRoute)
             }
-            fun navigateToMainTab(route: String) {
+            fun navigateToMainTab(route: String, instant: Boolean = false) {
                 if (route == Destinations.Her.route && selectedMainTabRoute != Destinations.Her.route) {
                     previousMainTabBeforeHer = selectedMainTabRoute
+                    herEntryToken++
+                }
+                if (instant) {
+                    mainTabTransitionState.jumpTo(route)
                 }
                 if (selectedMainTabRoute != route) {
                     selectedMainTabRoute = route
                 }
-                mainTabTransitionState.request(route)
+                if (!instant) {
+                    mainTabTransitionState.request(route)
+                }
                 if (
                     !shouldDispatchMainTabNavigation(
                         currentRoute = currentRoute,
@@ -1394,12 +1403,12 @@ private fun NeriAppContent(
                 if (currentRoute == Destinations.Her.route) return
                 if (herRevealCaptureInFlight) return
                 if (themeRevealOriginWindow != null) {
-                    navigateToMainTab(Destinations.Her.route)
+                    navigateToMainTab(Destinations.Her.route, instant = true)
                     return
                 }
                 val origin = com.dsh.unzip.ui.her.PrologueHerDockAnchor.centerInWindow
                 if (origin == null) {
-                    navigateToMainTab(Destinations.Her.route)
+                    navigateToMainTab(Destinations.Her.route, instant = true)
                     return
                 }
                 val captureView = activity?.window?.decorView?.rootView ?: rootView.rootView
@@ -1429,7 +1438,7 @@ private fun NeriAppContent(
                                 herRevealFallbackColorArgb = currentThemeBackgroundArgb
                                 herRevealReverse = false
                             }
-                            navigateToMainTab(Destinations.Her.route)
+                            navigateToMainTab(Destinations.Her.route, instant = true)
                         }
                     }
                 }
@@ -1441,12 +1450,12 @@ private fun NeriAppContent(
                     .takeIf { it != Destinations.Her.route }
                     ?: Destinations.Albums.route
                 if (themeRevealOriginWindow != null) {
-                    navigateToMainTab(backRoute)
+                    navigateToMainTab(backRoute, instant = true)
                     return
                 }
                 val origin = com.dsh.unzip.ui.her.PrologueHerDockAnchor.centerInWindow
                 if (origin == null || herRevealSnapshot != null) {
-                    navigateToMainTab(backRoute)
+                    navigateToMainTab(backRoute, instant = true)
                     return
                 }
                 val captureView = activity?.window?.decorView?.rootView ?: rootView.rootView
@@ -1476,7 +1485,7 @@ private fun NeriAppContent(
                                 herRevealFallbackColorArgb = currentThemeBackgroundArgb
                                 herRevealReverse = true
                             }
-                            navigateToMainTab(backRoute)
+                            navigateToMainTab(backRoute, instant = true)
                         }
                     }
                 }
@@ -1852,7 +1861,9 @@ private fun NeriAppContent(
                         sceneDepth = 0
                     ) {
                         com.dsh.unzip.ui.her.PrologueHerScreen(
-                            onExit = ::closeHerWithReveal
+                            onExit = ::closeHerWithReveal,
+                            entryToken = herEntryToken,
+                            entryBackdrop = herRevealSnapshot != null && !herRevealReverse
                         )
                     }
                 }
@@ -2142,7 +2153,10 @@ private fun NeriAppContent(
                             originInWindow = herRevealOrigin,
                             modifier = Modifier.fillMaxSize(),
                             reverse = herRevealReverse,
-                            durationMillis = if (herRevealReverse) 320 else 380,
+                            durationMillis = if (herRevealReverse) 420 else 560,
+                            outsideScrimColor = Color.Black.copy(
+                                alpha = if (herRevealReverse) 0f else 0.22f
+                            ),
                             onFinished = {
                                 herRevealSnapshot = null
                                 herRevealOriginWindow = null

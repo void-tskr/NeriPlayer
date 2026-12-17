@@ -72,6 +72,7 @@ fun ThemeRevealOverlay(
     startRadiusPx: Float = 1f,
     reverse: Boolean = false,
     durationMillis: Int = 720,
+    outsideScrimColor: Color = Color.Transparent,
     onFinished: () -> Unit
 ) {
     var containerOffsetInWindow by remember { mutableStateOf(Offset.Zero) }
@@ -149,6 +150,14 @@ fun ThemeRevealOverlay(
                                 center = origin,
                                 style = Stroke(width = ringWidth + 1f)
                             )
+                            if (outsideScrimColor.alpha > 0f) {
+                                drawCircle(
+                                    color = outsideScrimColor,
+                                    radius = radius + ringWidth / 2f,
+                                    center = origin,
+                                    style = Stroke(width = ringWidth + 1f)
+                                )
+                            }
                         }
                     }
                 }

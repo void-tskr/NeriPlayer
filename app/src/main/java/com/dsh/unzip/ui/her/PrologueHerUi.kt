@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,11 +74,19 @@ internal val HerKindLabels = mapOf(
 )
 
 @Composable
-internal fun HerRoomBackground(modifier: Modifier = Modifier) {
+internal fun HerRoomBackground(
+    modifier: Modifier = Modifier,
+    entryBackdrop: Boolean = false
+) {
     val colors = MaterialTheme.colorScheme
     val hasBackground = LocalHasCustomBackground.current
     val dark = colors.surface.luminance() < 0.5f
     val primary = colors.primary
+    val entryAlpha by animateFloatAsState(
+        targetValue = if (entryBackdrop) 1f else 0f,
+        animationSpec = tween(300),
+        label = "her_entry_backdrop"
+    )
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -94,6 +105,20 @@ internal fun HerRoomBackground(modifier: Modifier = Modifier) {
                 } else {
                     // 自定义背景图下只留很轻的中性压暗，别和壁纸打架
                     drawRect(Color.Black.copy(alpha = if (dark) 0.06f else 0.02f))
+                }
+                if (entryAlpha > 0.01f) {
+                    // 进入时给圆形揭示一个独立底色；揭示结束后淡出，露出用户壁纸。
+                    drawRect(colors.background, alpha = entryAlpha)
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                primary.copy(alpha = (if (dark) 0.18f else 0.11f) * entryAlpha),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.08f),
+                            radius = size.width * 1.05f
+                        )
+                    )
                 }
             }
     )
@@ -160,7 +185,7 @@ internal fun HerDock(
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         AdvancedGlassSurface(
-            role = AdvancedGlassRole.BottomNavigation,
+            role = AdvancedGlassRole.FloatingDock,
             shape = CircleShape,
             fallbackColor = colors.surfaceContainerLow,
             tintColor = colors.surfaceContainerLow,

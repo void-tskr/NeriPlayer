@@ -56,7 +56,8 @@ internal fun canSampleAdvancedGlassBackdrop(
     val roleEnabled = when (role) {
         AdvancedGlassRole.MiniPlayer,
         AdvancedGlassRole.NavigationRail,
-        AdvancedGlassRole.BottomNavigation -> controller.isBaseBlurEnabled
+        AdvancedGlassRole.BottomNavigation,
+        AdvancedGlassRole.FloatingDock -> controller.isBaseBlurEnabled
         else -> controller.isEnabled && controller.advancedBlurQuality.supports(role)
     }
     return roleEnabled && glassDepth == 0 && advancedGlassTokens(role, false).samplesBackdrop

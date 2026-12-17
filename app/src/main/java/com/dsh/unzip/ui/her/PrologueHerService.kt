@@ -38,13 +38,15 @@ class PrologueHerService : Service() {
     private var qqClient: PrologueQQClient? = null
     private var loopJob: Job? = null
     private var started = false
+    /** QQ 群聊 B 方案：每群只保留内存临时上下文，绝不写入 state.messages。 */
+    private val groupBuffers = mutableMapOf<String, MutableList<HerChatMessage>>()
 
     private val prefs by lazy { getSharedPreferences("prologue_her_service", Context.MODE_PRIVATE) }
 
     override fun onCreate() {
         super.onCreate()
         createChannels()
-        startForegroundCompat("她在线", "正在醒来…")
+        startForegroundCompat("她", "在序里")
         started = true
         loopJob = scope.launch {
             runRuntime()
@@ -95,8 +97,9 @@ class PrologueHerService : Service() {
             appSecret = secrets.qqAppSecret,
             scope = scope,
             onMessage = { message -> handleIncoming(message) },
+            onGroupMessage = { message -> handleGroupIncoming(message) },
             onFriendAdded = { openId -> handleFriendAdded(openId) },
-            onStatus = { status -> updateOnlineNotification(status) }
+            onStatus = { _ -> }
         )
         qqClient = client
         client.start()
@@ -110,7 +113,6 @@ class PrologueHerService : Service() {
                     this,
                     state.copy(settings = state.settings.copy(qq = state.settings.qq.copy(ownerOpenId = openId)))
                 )
-                updateOnlineNotification("已绑定 QQ 主人")
             }
         }
     }
@@ -132,7 +134,12 @@ class PrologueHerService : Service() {
             val content = message.content.trim()
             if (content.isBlank()) return
             val base = current
-            val userMessage = HerChatMessage(role = "user", content = content, source = "qq")
+            val userMessage = HerChatMessage(
+                role = "user",
+                content = content,
+                source = "qq",
+                images = message.images
+            )
             current = current.withMessage(userMessage)
             PrologueHerStore.save(this, current)
 
@@ -141,7 +148,8 @@ class PrologueHerService : Service() {
             } else {
                 try {
                     val builder = StringBuilder()
-                    PrologueHerAi.streamChat(base, secrets.apiKey, content).collect { builder.append(it) }
+                    PrologueHerAi.streamChat(base, secrets.apiKey, content, message.images)
+                        .collect { builder.append(it) }
                     builder.toString().trim().ifBlank { "我刚刚走神了，你再跟我说一遍？" }
                 } catch (e: CancellationException) {
                     throw e
@@ -153,8 +161,67 @@ class PrologueHerService : Service() {
                 HerChatMessage(role = "assistant", content = reply, source = "qq")
             )
             PrologueHerStore.save(this, current)
-            val sent = qqClient?.sendPrivate(message.openId, reply, message.msgId) == true
-            if (!sent) updateOnlineNotification("回复发送失败")
+            qqClient?.sendPrivate(message.openId, reply, message.msgId)
+        }
+    }
+
+    /**
+     * 群聊 B 方案：只回 @，临时上下文仅在内存；不写私聊 state，不碰记忆/日记/主动提醒。
+     */
+    private suspend fun handleGroupIncoming(message: QqGroupIncomingMessage) {
+        chatMutex.withLock {
+            var state = PrologueHerStore.load(this)
+            val secrets = PrologueHerStore.loadSecrets(this)
+            val qq = state.settings.qq
+            if (!qq.enabled || !qq.groupEnabled) return
+            val whitelist = qq.groupWhitelist
+                .split(',', '，', ' ', '\n')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            if (whitelist.isEmpty()) {
+                state = state.copy(
+                    settings = state.settings.copy(
+                        qq = qq.copy(groupWhitelist = message.groupOpenId)
+                    )
+                )
+                PrologueHerStore.save(this, state)
+            } else if (message.groupOpenId !in whitelist) {
+                return
+            }
+            val content = message.content.trim()
+            if (content.isBlank()) return
+            val buffer = groupBuffers.getOrPut(message.groupOpenId) { mutableListOf() }
+            val cutoff = System.currentTimeMillis() - 30 * 60_000L
+            buffer.removeAll { it.createdAt < cutoff }
+            while (buffer.size > 10) buffer.removeAt(0)
+            // 群里只用群内临时上下文；不注入任何私聊消息/记忆/日记。
+            val groupState = state.copy(
+                messages = buffer.toList(),
+                memories = emptyList()
+            )
+            buffer += HerChatMessage(
+                role = "user",
+                content = content,
+                source = "group",
+                images = message.images
+            )
+            val reply = if (!PrologueHerAi.isConfigured(state)) {
+                "我现在还没接通模型，等她在序里设置好再聊。"
+            } else {
+                try {
+                    val builder = StringBuilder()
+                    PrologueHerAi.streamChat(groupState, secrets.apiKey, content, message.images)
+                        .collect { builder.append(it) }
+                    builder.toString().trim().ifBlank { "我刚刚走神了，你再说一遍？" }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    "我现在有点没回过神来…"
+                }
+            }
+            buffer += HerChatMessage(role = "assistant", content = reply, source = "group")
+            while (buffer.size > 12) buffer.removeAt(0)
+            qqClient?.sendGroup(message.groupOpenId, reply, message.msgId)
         }
     }
 
@@ -217,10 +284,12 @@ class PrologueHerService : Service() {
         } else 0
         val limit = state.settings.activeDailyLimit.coerceAtLeast(1)
         if (count >= limit) return
+        val intervalMs = state.settings.activeIntervalMinutes
+            .coerceIn(15, 24 * 60) * 60_000L
         val lastMessageAt = state.messages.lastOrNull()?.createdAt ?: 0L
-        if (System.currentTimeMillis() - lastMessageAt < 3 * 60 * 60_000L) return
+        if (System.currentTimeMillis() - lastMessageAt < intervalMs) return
         val lastProactiveAt = prefs.getLong(KEY_LAST_PROACTIVE, 0L)
-        if (System.currentTimeMillis() - lastProactiveAt < 6 * 60 * 60_000L) return
+        if (System.currentTimeMillis() - lastProactiveAt < intervalMs) return
         val name = state.persona.name.ifBlank { "她" }
         val memories = state.memories.sortedByDescending { it.importance }.take(5)
             .joinToString("\n") { "- ${it.content}" }
@@ -312,10 +381,12 @@ class PrologueHerService : Service() {
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     private fun updateOnlineNotification(status: String) {
         val manager = getSystemService(NotificationManager::class.java)
         runCatching {
-            manager.notify(NOTIFICATION_ID_ONLINE, buildOnlineNotification("她", status))
+            // 常驻通知只显示稳定文案，QQ 握手/连接状态不暴露给用户。
+            manager.notify(NOTIFICATION_ID_ONLINE, buildOnlineNotification("她", "在序里"))
         }
     }
 

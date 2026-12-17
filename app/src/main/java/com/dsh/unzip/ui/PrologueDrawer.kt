@@ -1,6 +1,5 @@
 package com.dsh.unzip.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,7 +38,6 @@ import androidx.compose.ui.unit.sp
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassSurface
 import moe.ouom.neriplayer.ui.effect.glass.enhancedGlassRim
-import moe.ouom.neriplayer.ui.theme.LocalHasCustomBackground
 import moe.ouom.neriplayer.ui.theme.NeriDesign
 
 /**
@@ -84,14 +82,13 @@ internal fun PrologueDrawerContent(
     val colors = MaterialTheme.colorScheme
     val dark = colors.surface.luminance() < 0.5f
     val shape = RoundedCornerShape(topEnd = 30.dp, bottomEnd = 30.dp)
-    val hasBackground = LocalHasCustomBackground.current
     val enhanced = NeriDesign.tokens.enhancedEffects
     AdvancedGlassSurface(
-        role = AdvancedGlassRole.NavigationRail,
+        // 侧边栏在 ModalNavigationDrawer 的内容层之外，使用 content backdrop
+        // 可以把抽屉后面的页面真正模糊掉，同时不再需要盖一层不透明底板。
+        role = AdvancedGlassRole.BottomNavigation,
         shape = shape,
-        fallbackColor = colors.surfaceContainerLow.copy(
-            alpha = if (hasBackground) 0.62f else 0.94f
-        ),
+        fallbackColor = colors.surfaceContainerLow.copy(alpha = 0.94f),
         tintColor = colors.surfaceContainerLow,
         modifier = Modifier
             .fillMaxHeight()
@@ -105,7 +102,6 @@ internal fun PrologueDrawerContent(
             Modifier
                 .fillMaxHeight()
                 .fillMaxWidth()
-                .background(colors.surfaceContainerLow.copy(alpha = if (hasBackground) 0.90f else 0.94f))
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 20.dp)
