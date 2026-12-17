@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -152,6 +151,7 @@ internal fun PrologueNotesEditorPane(
     var isNew by remember { mutableStateOf(initiallyNew) }
     var saveState by remember { mutableStateOf(NoteSaveState.SAVED) }
     var exiting by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
     var savedKey by remember {
         mutableStateOf(
             NoteDraftKey(
@@ -227,6 +227,7 @@ internal fun PrologueNotesEditorPane(
     }
 
     suspend fun persistCurrent(): Boolean {
+        if (deleting) return false
         val text = body.text
         val newMeta = meta.copy(
             title = title.text,
@@ -265,7 +266,7 @@ internal fun PrologueNotesEditorPane(
             preview = false
             return
         }
-        if (exiting) return
+        if (deleting || exiting) return
         if (isNew && title.text.isBlank() && body.text.isBlank()) {
             onBack()
             return
@@ -355,7 +356,8 @@ internal fun PrologueNotesEditorPane(
     BackHandler { requestExit() }
 
     // 600ms 自动保存；新笔记在完全空白时不落盘。
-    LaunchedEffect(draftKey) {
+    LaunchedEffect(draftKey, deleting) {
+        if (deleting) return@LaunchedEffect
         if (draftKey == savedKey) return@LaunchedEffect
         if (isNew && title.text.isBlank() && body.text.isBlank()) return@LaunchedEffect
         saveState = NoteSaveState.SAVING
@@ -848,14 +850,17 @@ internal fun PrologueNotesEditorPane(
                 TextButton(onClick = {
                     showDeleteConfirm = false
                     if (isNew) {
+                        deleting = true
                         onDeleted()
                     } else {
+                        deleting = true
                         scope.launch {
                             val count = PrologueNotesStore.softDelete(context, listOf(meta.id))
-                            if (count > 0 || !isNew) {
+                            if (count > 0) {
                                 Toast.makeText(context, "已移到回收站", Toast.LENGTH_SHORT).show()
                                 onDeleted()
                             } else {
+                                deleting = false
                                 Toast.makeText(context, "删除失败", Toast.LENGTH_SHORT).show()
                             }
                         }

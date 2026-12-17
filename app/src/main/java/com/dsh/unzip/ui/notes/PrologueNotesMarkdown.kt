@@ -518,7 +518,7 @@ private fun NoteEncryptedImage(
     val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = mediaId) {
         value = withContext(Dispatchers.IO) {
             PrologueNotesStore.loadMedia(context, mediaId)?.let { bytes ->
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                decodeNoteImage(bytes, maxDimension = 2048)
             }
         }
     }
@@ -551,7 +551,7 @@ private fun NoteFullscreenImage(mediaId: String, onDismiss: () -> Unit) {
     val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = mediaId) {
         value = withContext(Dispatchers.IO) {
             PrologueNotesStore.loadMedia(context, mediaId)?.let { bytes ->
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                decodeNoteImage(bytes, maxDimension = 4096)
             }
         }
     }
@@ -596,4 +596,16 @@ private fun NoteFullscreenImage(mediaId: String, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+/** 按最大边长采样解码，避免大图在预览里直接把内存撑爆。 */
+private fun decodeNoteImage(bytes: ByteArray, maxDimension: Int): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) {
+        sample *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
 }

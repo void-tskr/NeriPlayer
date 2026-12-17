@@ -725,6 +725,7 @@ internal fun PrologueNotesScreen(
                     search = searchActive,
                     hasAnyNote = activeNoteCount > 0,
                     hasFilter = folderFilter != NotesFolderFilter.All || tagFilters.isNotEmpty(),
+                    tagOnly = tagFilters.isNotEmpty() && folderFilter == NotesFolderFilter.All,
                     onWriteFirst = { openNewNote() },
                     onClearSearch = { exitSearch() },
                     onClearFilter = {
@@ -1313,6 +1314,7 @@ private fun NoteListEmptyState(
     search: Boolean,
     hasAnyNote: Boolean,
     hasFilter: Boolean,
+    tagOnly: Boolean,
     onWriteFirst: () -> Unit,
     onClearSearch: () -> Unit,
     onClearFilter: () -> Unit
@@ -1362,16 +1364,20 @@ private fun NoteListEmptyState(
             }
             hasFilter -> {
                 Icon(
-                    Icons.Outlined.Folder,
+                    if (tagOnly) Icons.Outlined.Label else Icons.Outlined.Folder,
                     contentDescription = null,
                     tint = colors.onSurfaceVariant.copy(alpha = 0.45f),
                     modifier = Modifier.size(44.dp)
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("这个分类还没有笔记", fontSize = 17.sp, color = colors.onSurface)
+                Text(
+                    if (tagOnly) "这个标签还没有笔记" else "这个分类还没有笔记",
+                    fontSize = 17.sp,
+                    color = colors.onSurface
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "换个分类，或查看全部笔记",
+                    if (tagOnly) "换个标签，或查看全部笔记" else "换个分类，或查看全部笔记",
                     fontSize = 13.sp,
                     color = colors.onSurfaceVariant
                 )
