@@ -224,6 +224,7 @@ import moe.ouom.neriplayer.ui.effect.glass.rememberVisualEffectsDeviceProfile
 import moe.ouom.neriplayer.ui.navigation.LocalPredictiveBackPreviewEnabled
 import moe.ouom.neriplayer.ui.navigation.PredictiveBackPreviewGate
 import moe.ouom.neriplayer.ui.theme.reveal.shouldReverseThemeReveal
+import moe.ouom.neriplayer.ui.component.common.ThemeRevealOverlay
 import moe.ouom.neriplayer.ui.theme.LocalHasCustomBackground
 import moe.ouom.neriplayer.ui.theme.reveal.AppThemeRevealOverlayHost
 import moe.ouom.neriplayer.ui.theme.reveal.THEME_REVEAL_WATCHDOG_DELAY_MILLIS
@@ -546,6 +547,11 @@ private fun NeriAppContent(
     var themeRevealCaptureInFlight by remember { mutableStateOf(false) }
     var themeRevealCaptureJob by remember { mutableStateOf<Job?>(null) }
     var themeRevealCaptureToken by remember { mutableIntStateOf(0) }
+    var herRevealSnapshot by remember { mutableStateOf<ImageBitmap?>(null) }
+    var herRevealOriginWindow by remember { mutableStateOf<Offset?>(null) }
+    var herRevealFallbackColorArgb by remember { mutableStateOf<Int?>(null) }
+    var herRevealCaptureInFlight by remember { mutableStateOf(false) }
+    var herRevealCaptureToken by remember { mutableIntStateOf(0) }
     var themeModeWriteInFlight by remember { mutableStateOf(false) }
     var pendingBackgroundImageAlpha by remember { mutableStateOf<Float?>(null) }
     var exitArmed by remember { mutableStateOf(false) }
@@ -1382,9 +1388,56 @@ private fun NeriAppContent(
                     restoreState = true
                 }
             }
+            fun openHerWithReveal() {
+                if (currentRoute == Destinations.Her.route) return
+                if (herRevealCaptureInFlight) return
+                if (themeRevealOriginWindow != null) {
+                    navigateToMainTab(Destinations.Her.route)
+                    return
+                }
+                val origin = com.dsh.unzip.ui.her.PrologueHerDockAnchor.centerInWindow
+                if (origin == null) {
+                    navigateToMainTab(Destinations.Her.route)
+                    return
+                }
+                val captureView = activity?.window?.decorView?.rootView ?: rootView.rootView
+                val captureToken = herRevealCaptureToken + 1
+                herRevealCaptureToken = captureToken
+                herRevealCaptureInFlight = true
+                scope.launch {
+                    var snapshot: ImageBitmap? = null
+                    try {
+                        awaitStableDraw(captureView)
+                        snapshot = runCatching {
+                            captureThemeRevealSnapshot(
+                                activity = activity,
+                                fallbackView = captureView
+                            )
+                        }.getOrNull()
+                    } finally {
+                        if (herRevealCaptureToken == captureToken) {
+                            herRevealCaptureInFlight = false
+                            val lifecycleActive = lifecycleOwner.lifecycle.currentState
+                                .isAtLeast(Lifecycle.State.STARTED)
+                            val activityValid = activity == null ||
+                                (!activity.isFinishing && !activity.isDestroyed)
+                            if (snapshot != null && lifecycleActive && activityValid) {
+                                herRevealSnapshot = snapshot
+                                herRevealOriginWindow = origin
+                                herRevealFallbackColorArgb = currentThemeBackgroundArgb
+                            }
+                            navigateToMainTab(Destinations.Her.route)
+                        }
+                    }
+                }
+            }
             val mainTabReselectDispatcher = remember { MainTabReselectDispatcher() }
             // 只有底栏/侧栏点击才区分重复点击，快捷方式等程序化跳转保持原有切换语义
             fun onMainTabClicked(route: String) {
+                if (route == Destinations.Her.route) {
+                    openHerWithReveal()
+                    return
+                }
                 if (route == Destinations.Home.route || route == Destinations.Library.route) {
                     val target = if (currentRoute == route) {
                         if (route == Destinations.Home.route) Destinations.Library.route
@@ -2033,6 +2086,24 @@ private fun NeriAppContent(
                         startRadiusPx = themeRevealStartRadiusPx,
                         onFinished = finishThemeReveal
                     )
+
+                    val herRevealOrigin = herRevealOriginWindow
+                    if (herRevealSnapshot != null && herRevealOrigin != null) {
+                        ThemeRevealOverlay(
+                            snapshot = herRevealSnapshot,
+                            fallbackColor = Color(
+                                herRevealFallbackColorArgb ?: currentThemeBackgroundArgb
+                            ),
+                            originInWindow = herRevealOrigin,
+                            modifier = Modifier.fillMaxSize(),
+                            durationMillis = 380,
+                            onFinished = {
+                                herRevealSnapshot = null
+                                herRevealOriginWindow = null
+                                herRevealFallbackColorArgb = null
+                            }
+                        )
+                    }
 
                     AppTrafficRiskDialogHost(
                         request = pendingTrafficRiskDownloadRequest.takeIf { canShowGlobalDialogs },

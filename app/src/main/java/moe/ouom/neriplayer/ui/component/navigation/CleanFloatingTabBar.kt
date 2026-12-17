@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -174,7 +175,13 @@ internal fun CleanFloatingTabBar(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .onGloballyPositioned { tabDrag.reportItem(index, it) }
+                            .onGloballyPositioned {
+                                tabDrag.reportItem(index, it)
+                                if (dest == Destinations.Her) {
+                                    com.dsh.unzip.ui.her.PrologueHerDockAnchor.centerInWindow =
+                                        it.boundsInWindow().center
+                                }
+                            }
                             .semantics {
                                 role = Role.Tab
                                 this.selected = selected

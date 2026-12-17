@@ -77,6 +77,7 @@ import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material3.CircularProgressIndicator
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenu
 import moe.ouom.neriplayer.ui.component.overlay.DropdownMenuItem
@@ -467,6 +468,16 @@ fun HomeScreen(
             }
             LargeTopAppBar(
                 title = { Text(appBarTitle, modifier = Modifier.padding(start = appBarTitleInset)) },
+                navigationIcon = {
+                    HapticIconButton(
+                        onClick = { com.dsh.unzip.ui.PrologueDrawer.open() }
+                    ) {
+                        Icon(
+                            Icons.Outlined.Menu,
+                            contentDescription = "打开菜单"
+                        )
+                    }
+                },
                 modifier = Modifier.scrollToTopOnTitleBarTap {
                     scrollMainTabToTop(topAppBarState) { gridState.scrollToTopForReselect() }
                 },

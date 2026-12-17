@@ -50,6 +50,11 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/** 全局 dock 中「她」图标的窗口坐标中心，供进入房间的锚点扩散使用。 */
+internal object PrologueHerDockAnchor {
+    var centerInWindow: Offset? = null
+}
+
 internal enum class HerTab(val label: String, val icon: ImageVector) {
     Chat("对话", Icons.Outlined.ChatBubbleOutline),
     Space("空间", Icons.Outlined.MenuBook),

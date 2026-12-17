@@ -1,5 +1,6 @@
 package com.dsh.unzip.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -103,6 +104,8 @@ internal fun PrologueDrawerContent(
         Column(
             Modifier
                 .fillMaxHeight()
+                .fillMaxWidth()
+                .background(colors.surfaceContainerLow.copy(alpha = if (hasBackground) 0.90f else 0.94f))
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 20.dp)
