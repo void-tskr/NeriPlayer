@@ -27,4 +27,5 @@
     <string name="nav_albums">相册</string>
     <string name="nav_notes">笔记</string>
     <string name="nav_files">文件管理</string>
+    <string name="nav_her">她</string>
 </resources>

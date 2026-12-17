@@ -1320,6 +1320,9 @@ private fun NeriAppContent(
             var selectedMainTabRoute by rememberSaveable(navHostStartDestination) {
                 mutableStateOf(navHostStartDestination)
             }
+            var previousMainTabBeforeHer by rememberSaveable(navHostStartDestination) {
+                mutableStateOf(Destinations.Albums.route)
+            }
             var pendingMainTabRoute by remember(navHostStartDestination) {
                 mutableStateOf<String?>(null)
             }
@@ -1354,6 +1357,9 @@ private fun NeriAppContent(
                         MainTabGlassOwner(selectedMainTabRoute)
             }
             fun navigateToMainTab(route: String) {
+                if (route == Destinations.Her.route && selectedMainTabRoute != Destinations.Her.route) {
+                    previousMainTabBeforeHer = selectedMainTabRoute
+                }
                 if (selectedMainTabRoute != route) {
                     selectedMainTabRoute = route
                 }
@@ -1735,10 +1741,28 @@ private fun NeriAppContent(
                         }
                     }
                 }
+                val herContent: @Composable () -> Unit = {
+                    navigationSceneRenderer.RenderMainTabNavigationScene(
+                        revealTopFraction = 0f,
+                        contentTranslationYFraction = 0f,
+                        contentScale = 1f,
+                        sceneDepth = 0
+                    ) {
+                        com.dsh.unzip.ui.her.PrologueHerScreen(
+                            onExit = {
+                                navigateToMainTab(
+                                    previousMainTabBeforeHer.takeIf { it != Destinations.Her.route }
+                                        ?: Destinations.Albums.route
+                                )
+                            }
+                        )
+                    }
+                }
                 when (route) {
                     Destinations.Albums.route -> albumsContent()
                     Destinations.Notes.route -> notesContent()
                     Destinations.Files.route -> filesContent()
+                    Destinations.Her.route -> herContent()
                     else -> selectMainTabRouteContent(
                         route = route,
                         home = homeContent,
@@ -1827,7 +1851,7 @@ private fun NeriAppContent(
                             backgroundImageUri = backgroundImageUri
                         ),
                         miniPlayer = AppMiniPlayerPresentation(
-                            song = currentSong,
+                            song = if (navigationVisibility.currentRoute == Destinations.Her.route) null else currentSong,
                             coverUrl = displayCoverUrl,
                             visualCoverUrl = playbackVisualCoverUrl,
                             songVisualKey = currentSongVisualKey,

@@ -2,6 +2,7 @@ package moe.ouom.neriplayer.ui
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.MusicNote
@@ -72,6 +73,7 @@ internal fun appMainTabItems(
         Destinations.Albums to Icons.Outlined.PhotoLibrary,
         musicEntry,
         Destinations.Notes to Icons.Outlined.EditNote,
-        Destinations.Files to Icons.Outlined.Folder
+        Destinations.Files to Icons.Outlined.Folder,
+        Destinations.Her to Icons.Outlined.ChatBubbleOutline
     )
 }

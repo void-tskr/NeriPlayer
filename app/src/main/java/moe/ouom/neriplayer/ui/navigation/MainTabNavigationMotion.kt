@@ -22,6 +22,7 @@ private val MAIN_TAB_ROUTES = listOf(
     Destinations.Home.route,
     Destinations.Notes.route,
     Destinations.Files.route,
+    Destinations.Her.route,
     Destinations.Settings.route,
     Destinations.Library.route,
     Destinations.Explore.route,

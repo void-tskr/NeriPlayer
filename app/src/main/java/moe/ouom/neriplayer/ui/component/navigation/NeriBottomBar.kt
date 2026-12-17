@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.animation.core.Animatable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.MusicNote
@@ -207,6 +208,7 @@ internal fun cleanSelectedTabIcon(destination: Destinations): ImageVector? = whe
     Destinations.Albums.route -> Icons.Rounded.PhotoLibrary
     Destinations.Notes.route -> Icons.Rounded.EditNote
     Destinations.Files.route -> Icons.Rounded.Folder
+    Destinations.Her.route -> Icons.Rounded.ChatBubble
     Destinations.Explore.route -> Icons.Rounded.Search
     Destinations.Library.route -> Icons.Rounded.LibraryMusic
     Destinations.Settings.route -> Icons.Rounded.Settings

@@ -195,6 +195,7 @@ internal fun AppNavigationScaffold(
     }
 
     val configuration = LocalConfiguration.current
+    val isHerRoute = bottomBar.currentDestination?.route == Destinations.Her.route
     val dragBoundsOwner = remember { AppDragBoundsOwner() }
     val yieldsToIme = cleanFloatingChromeYieldsToIme()
     val selectionChrome = com.dsh.unzip.ui.PrologueChrome
@@ -234,10 +235,11 @@ internal fun AppNavigationScaffold(
     CompositionLocalProvider(LocalMiniPlayerHeight provides reservedMiniPlayerHeight) {
         AppFeedbackHostEffect(snackbarHostState)
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val useNavigationRail = shouldUseAppNavigationRail(configuration.smallestScreenWidthDp, maxWidth)
+            val useNavigationRail = shouldUseAppNavigationRail(configuration.smallestScreenWidthDp, maxWidth) &&
+                !isHerRoute
             ModalNavigationDrawer(
                 drawerState = drawerState,
-                gesturesEnabled = !bottomBar.showNowPlaying && !selectionMode,
+                gesturesEnabled = !bottomBar.showNowPlaying && !selectionMode && !isHerRoute,
                 scrimColor = Color.Black.copy(alpha = 0.35f),
                 drawerContent = {
                     com.dsh.unzip.ui.PrologueDrawerContent(
@@ -276,7 +278,9 @@ internal fun AppNavigationScaffold(
                     )
                 },
                 bottomBar = {
-                    if (!useNavigationRail && selectionVisible) {
+                    if (isHerRoute) {
+                        // 她的房间用自己的 dock；全局 dock 让位。
+                    } else if (!useNavigationRail && selectionVisible) {
                         val actionDests = listOf(
                             moe.ouom.neriplayer.navigation.Destinations.PrologueAction0,
                             moe.ouom.neriplayer.navigation.Destinations.PrologueAction1,

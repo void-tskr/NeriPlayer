@@ -262,6 +262,14 @@ private fun NavGraphBuilder.registerHomeTabRoutes(
         popExitTransition = { mainTabExitTransition(coherentFeedbackEnabled) }
     ) {}
 
+    composable(
+        Destinations.Her.route,
+        enterTransition = { mainTabEnterTransition(coherentFeedbackEnabled) },
+        exitTransition = { mainTabExitTransition(coherentFeedbackEnabled) },
+        popEnterTransition = { mainTabEnterTransition(coherentFeedbackEnabled) },
+        popExitTransition = { mainTabExitTransition(coherentFeedbackEnabled) }
+    ) {}
+
 }
 
 private fun NavGraphBuilder.registerNeteaseDetailRoutes(
