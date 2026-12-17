@@ -126,7 +126,7 @@ internal object PrologueHerStore {
                             .put("version", EXPORT_VERSION)
                             .put("exportedAt", System.currentTimeMillis())
                         zip.putNextEntry(ZipEntry("manifest.json"))
-                        zip.write(prettyGson.toJson(manifest).toByteArray(Charsets.UTF_8))
+                        zip.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
                         zip.closeEntry()
                         zip.putNextEntry(ZipEntry("her.json"))
                         zip.write(prettyGson.toJson(state).toByteArray(Charsets.UTF_8))

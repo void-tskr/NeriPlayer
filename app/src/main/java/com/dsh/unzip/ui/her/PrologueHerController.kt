@@ -84,6 +84,17 @@ internal class PrologueHerController(context: Context) {
         error = null
     }
 
+    /** 后台服务写入了 QQ 消息时，让已经打开的「她」页面跟上；不打断正在进行的回复。 */
+    fun refreshFromDisk() {
+        if (!loaded || streaming || busyLabel != null) return
+        scope.launch {
+            val latest = PrologueHerStore.load(appContext)
+            if (!streaming && busyLabel == null && latest != state) {
+                state = latest
+            }
+        }
+    }
+
     fun apiKeySaved(): Boolean = apiKey.isNotBlank()
 
     fun currentApiKey(): String = apiKey

@@ -31,6 +31,12 @@
     <init>(...);
 }
 
+# “她”的本地数据通过 Gson 反射读写；release 混淆时必须保留字段名和构造器
+-keepclassmembers,allowoptimization class com.dsh.unzip.ui.her.** {
+    <fields>;
+    <init>(...);
+}
+
 # kotlinx.serialization 主要靠生成代码，补一个 Companion serializer 兜底更稳
 -keepclassmembers class **$Companion {
     kotlinx.serialization.KSerializer serializer(...);

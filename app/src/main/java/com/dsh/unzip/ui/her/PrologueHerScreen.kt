@@ -92,6 +92,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -136,6 +138,13 @@ internal fun PrologueHerScreen(
     }
     BackHandler(enabled = true) {
         if (subpage != null) subpage = null else onExit()
+    }
+    LaunchedEffect(controller.loaded, controller.state.settings.backgroundEnabled) {
+        if (!controller.loaded || !controller.state.settings.backgroundEnabled) return@LaunchedEffect
+        while (isActive) {
+            delay(10_000)
+            controller.refreshFromDisk()
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
