@@ -399,6 +399,27 @@ fun PrologueAlbumsScreen(
     var showPrivateLock by remember { mutableStateOf(false) }
     var privateOpen by remember { mutableStateOf(false) }
     var showPrivateSettings by remember { mutableStateOf(false) }
+    var vaultLease by remember { mutableStateOf<ProloguePrivateVault.Lease?>(null) }
+    var vaultReady by remember { mutableStateOf(!privateMode) }
+    var leavingPrivate by remember { mutableStateOf(false) }
+    LaunchedEffect(privateMode) {
+        if (privateMode) {
+            vaultLease = ProloguePrivateVault.acquireLease(ctx)
+            vaultReady = true
+        }
+    }
+    fun leavePrivate() {
+        if (leavingPrivate) return
+        leavingPrivate = true
+        scope.launch {
+            val lease = vaultLease
+            vaultLease = null
+            if (lease != null) {
+                withContext(Dispatchers.IO) { lease.release() }
+            }
+            onExitPrivate?.invoke()
+        }
+    }
     val openPrivateRequest = PrologueDrawer.openPrivateAlbum
     LaunchedEffect(openPrivateRequest) {
         if (openPrivateRequest && !privateMode) {
@@ -463,7 +484,8 @@ fun PrologueAlbumsScreen(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris -> if (uris.isNotEmpty()) pendingUris = uris }
 
-    LaunchedEffect(PrologueRefresh.version) {
+    LaunchedEffect(PrologueRefresh.version, vaultReady) {
+        if (privateMode && !vaultReady) return@LaunchedEffect
         albums = withContext(Dispatchers.IO) {
             if (!privateMode) {
                 val legacy = legacyAlbumsRoot(ctx)
@@ -480,7 +502,30 @@ fun PrologueAlbumsScreen(
     }
 
     BackHandler(enabled = !showPicker && pendingUris == null) {
-        if (privateMode) onExitPrivate?.invoke() else PrologueNav.requestExit?.invoke()
+        if (privateMode) leavePrivate() else PrologueNav.requestExit?.invoke()
+    }
+    if (leavingPrivate) {
+        Dialog(
+            onDismissRequest = {},
+            properties = DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            )
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp)
+                ) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text("正在锁定私密相册…", fontSize = 14.sp)
+                }
+            }
+        }
     }
 
     val album = openAlbum
@@ -860,7 +905,7 @@ fun PrologueAlbumsScreen(
             Spacer(Modifier.height(18.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (privateMode) {
-                    IconButton(onClick = { onExitPrivate?.invoke() }) {
+                    IconButton(onClick = { leavePrivate() }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                     }
                 } else {
@@ -1446,8 +1491,7 @@ private fun AlbumDetailScreen(
                     val picked = album.photos.filter { selected.contains(it.absolutePath) }
                     moveDialog = false
                     scope.launch {
-                        withContext(Dispatchers.IO) {
-                            val destDir = (if (target == "私密相册") prologuePrivateRoot(ctx) else File(imageRoot, target)).apply { mkdirs() }
+                        val moveInto: (File) -> Unit = { destDir ->
                             picked.forEach { f ->
                                 var out = File(destDir, f.name)
                                 var i = 1
@@ -1456,6 +1500,15 @@ private fun AlbumDetailScreen(
                                 }
                                 f.copyTo(out, overwrite = false)
                                 f.delete()
+                            }
+                        }
+                        withContext(Dispatchers.IO) {
+                            if (target == "私密相册") {
+                                ProloguePrivateVault.withSession(ctx) { privateRoot ->
+                                    moveInto(privateRoot)
+                                }
+                            } else {
+                                moveInto(File(imageRoot, target).apply { mkdirs() })
                             }
                         }
                         selected = emptySet()
@@ -1866,17 +1919,24 @@ private fun PhotoViewerDialog(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
-                                    runCatching {
-                                        val dir = prologuePrivateRoot(ctx)
-                                        var out = File(dir, addTarget.name)
-                                        var i = 1
-                                        while (out.exists()) {
-                                            out = File(dir, "${addTarget.nameWithoutExtension}_${i++}.${addTarget.extension}")
-                                        }
-                                        addTarget.copyTo(out, overwrite = false)
-                                    }
-                                    Toast.makeText(ctx, "已添加到「私密相册」", Toast.LENGTH_SHORT).show()
                                     addToAlbumFor = null
+                                    scope.launch {
+                                        val ok = runCatching {
+                                            ProloguePrivateVault.withSession(ctx) { privateRoot ->
+                                                var out = File(privateRoot, addTarget.name)
+                                                var i = 1
+                                                while (out.exists()) {
+                                                    out = File(privateRoot, "${addTarget.nameWithoutExtension}_${i++}.${addTarget.extension}")
+                                                }
+                                                addTarget.copyTo(out, overwrite = false)
+                                            }
+                                        }.isSuccess
+                                        Toast.makeText(
+                                            ctx,
+                                            if (ok) "已添加到「私密相册」" else "添加失败",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 }
                                 .padding(horizontal = 4.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically

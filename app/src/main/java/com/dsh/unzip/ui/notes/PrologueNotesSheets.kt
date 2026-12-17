@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -64,6 +65,7 @@ import moe.ouom.neriplayer.ui.theme.NeriDesign
  * 笔记模块统一的底部弹层外壳：沿用 AddPhotos 的磨砂处理与干净的 30dp 圆角，
  * 标题和拖拽条由这里提供，内容区自己控制滚动。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NotesSheet(
     onDismissRequest: () -> Unit,

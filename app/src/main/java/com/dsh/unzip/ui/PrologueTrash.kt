@@ -102,8 +102,10 @@ internal object PrologueTrash {
     private fun baseRoot(context: Context): File =
         File(context.getExternalFilesDir(null) ?: context.filesDir, DIR_NAME)
 
-    fun root(context: Context, bucket: Bucket): File =
-        File(baseRoot(context), bucket.dirName).apply { mkdirs() }
+    fun root(context: Context, bucket: Bucket): File = when (bucket) {
+        Bucket.PRIVATE -> ProloguePrivateVault.sessionTrashRoot(context).apply { mkdirs() }
+        else -> File(baseRoot(context), bucket.dirName).apply { mkdirs() }
+    }
 
     fun list(context: Context, bucket: Bucket): List<Entry> {
         migrateLegacy(context)

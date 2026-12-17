@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Delete
@@ -55,24 +56,79 @@ import moe.ouom.neriplayer.ui.component.overlay.CleanAlertDialog
  */
 @Composable
 internal fun PrologueTrashHubScreen(onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(0) }
     var unlockedPrivate by remember { mutableStateOf(false) }
     var showPrivateLock by remember { mutableStateOf(false) }
+    var privateAcquiring by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
+    var vaultLease by remember { mutableStateOf<ProloguePrivateVault.Lease?>(null) }
+    val requestClose: () -> Unit = {
+        if (!closing) {
+            closing = true
+            scope.launch {
+                val lease = vaultLease
+                vaultLease = null
+                if (lease != null) {
+                    runCatching { withContext(Dispatchers.IO) { lease.release() } }
+                }
+                onClose()
+            }
+        }
+    }
 
     if (showPrivateLock) {
         ProloguePrivateLockScreen(
             onCancel = { showPrivateLock = false },
             onUnlocked = {
                 showPrivateLock = false
-                unlockedPrivate = true
-                tab = 3
+                privateAcquiring = true
+                scope.launch {
+                    val lease = runCatching { ProloguePrivateVault.acquireLease(ctx) }.getOrNull()
+                    privateAcquiring = false
+                    if (lease != null) {
+                        vaultLease = lease
+                        unlockedPrivate = true
+                        tab = 3
+                    } else {
+                        Toast.makeText(ctx, "解锁私密内容失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         )
         return
     }
+    if (privateAcquiring || closing) {
+        Dialog(
+            onDismissRequest = {},
+            properties = DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            )
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp)
+                ) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                    Text(
+                        if (privateAcquiring) "正在解锁私密内容…" else "正在锁定…",
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
+        return
+    }
 
     Dialog(
-        onDismissRequest = onClose,
+        onDismissRequest = requestClose,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
@@ -92,7 +148,7 @@ internal fun PrologueTrashHubScreen(onClose: () -> Unit) {
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
-                    IconButton(onClick = onClose) {
+                    IconButton(onClick = requestClose) {
                         Icon(
                             Icons.AutoMirrored.Outlined.ArrowBack,
                             contentDescription = "返回"
@@ -136,7 +192,7 @@ internal fun PrologueTrashHubScreen(onClose: () -> Unit) {
                             .fillMaxWidth()
                             .weight(1f)
                     ) {
-                        moe.ouom.neriplayer.ui.notes.PrologueNotesTrashContent(
+                        com.dsh.unzip.ui.notes.PrologueNotesTrashContent(
                             modifier = Modifier.fillMaxSize(),
                             onChanged = { PrologueRefresh.bump() }
                         )

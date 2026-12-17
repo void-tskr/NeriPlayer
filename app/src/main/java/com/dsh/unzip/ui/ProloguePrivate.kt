@@ -80,9 +80,9 @@ import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
-/** 私密相册的独立存储目录。 */
+/** 私密相册的独立存储目录：加密保险箱打开期间的工作目录（会话明文，退出时重新加密）。 */
 internal fun prologuePrivateRoot(ctx: Context): File =
-    File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "私密相册").apply { mkdirs() }
+    ProloguePrivateVault.sessionAlbumRoot(ctx)
 
 /** 私密相册的密码/解锁方式存储。密码只存随机盐 + PBKDF2 哈希。 */
 internal object ProloguePrivateAuth {

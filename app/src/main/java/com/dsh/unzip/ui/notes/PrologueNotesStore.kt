@@ -568,7 +568,7 @@ internal object PrologueNotesStore {
     }
 
     /**
-     * 导出 zip：`notes.json`（明文笔记元数据、正文、分类和标签）+ `media/*`（明文图片）。
+     * 导出 zip：`notes.json`（明文笔记元数据、正文、分类和标签）+ `media` 目录（明文图片）。
      * 只导出未进回收站的笔记。锁定笔记也会被导出成明文，界面需要事先明确确认。
      */
     suspend fun exportZip(context: Context, output: OutputStream): Boolean =
