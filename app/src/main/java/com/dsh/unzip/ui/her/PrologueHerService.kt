@@ -80,7 +80,7 @@ class PrologueHerService : Service() {
             updateOnlineNotification("在序里")
             startQqIfNeeded(state, secrets)
         }
-        while (isActive) {
+        while (scope.isActive) {
             delay(5 * 60_000L)
             runPeriodicTasks()
         }

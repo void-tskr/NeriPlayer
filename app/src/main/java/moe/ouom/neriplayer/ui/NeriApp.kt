@@ -553,6 +553,7 @@ private fun NeriAppContent(
     var herRevealFallbackColorArgb by remember { mutableStateOf<Int?>(null) }
     var herRevealCaptureInFlight by remember { mutableStateOf(false) }
     var herRevealCaptureToken by remember { mutableIntStateOf(0) }
+    var herRevealReverse by remember { mutableStateOf(false) }
     var themeModeWriteInFlight by remember { mutableStateOf(false) }
     var pendingBackgroundImageAlpha by remember { mutableStateOf<Float?>(null) }
     var exitArmed by remember { mutableStateOf(false) }
@@ -1426,8 +1427,56 @@ private fun NeriAppContent(
                                 herRevealSnapshot = snapshot
                                 herRevealOriginWindow = origin
                                 herRevealFallbackColorArgb = currentThemeBackgroundArgb
+                                herRevealReverse = false
                             }
                             navigateToMainTab(Destinations.Her.route)
+                        }
+                    }
+                }
+            }
+            fun closeHerWithReveal() {
+                if (currentRoute != Destinations.Her.route) return
+                if (herRevealCaptureInFlight) return
+                val backRoute = previousMainTabBeforeHer
+                    .takeIf { it != Destinations.Her.route }
+                    ?: Destinations.Albums.route
+                if (themeRevealOriginWindow != null) {
+                    navigateToMainTab(backRoute)
+                    return
+                }
+                val origin = com.dsh.unzip.ui.her.PrologueHerDockAnchor.centerInWindow
+                if (origin == null || herRevealSnapshot != null) {
+                    navigateToMainTab(backRoute)
+                    return
+                }
+                val captureView = activity?.window?.decorView?.rootView ?: rootView.rootView
+                val captureToken = herRevealCaptureToken + 1
+                herRevealCaptureToken = captureToken
+                herRevealCaptureInFlight = true
+                scope.launch {
+                    var snapshot: ImageBitmap? = null
+                    try {
+                        awaitStableDraw(captureView)
+                        snapshot = runCatching {
+                            captureThemeRevealSnapshot(
+                                activity = activity,
+                                fallbackView = captureView
+                            )
+                        }.getOrNull()
+                    } finally {
+                        if (herRevealCaptureToken == captureToken) {
+                            herRevealCaptureInFlight = false
+                            val lifecycleActive = lifecycleOwner.lifecycle.currentState
+                                .isAtLeast(Lifecycle.State.STARTED)
+                            val activityValid = activity == null ||
+                                (!activity.isFinishing && !activity.isDestroyed)
+                            if (snapshot != null && lifecycleActive && activityValid) {
+                                herRevealSnapshot = snapshot
+                                herRevealOriginWindow = origin
+                                herRevealFallbackColorArgb = currentThemeBackgroundArgb
+                                herRevealReverse = true
+                            }
+                            navigateToMainTab(backRoute)
                         }
                     }
                 }
@@ -1803,12 +1852,7 @@ private fun NeriAppContent(
                         sceneDepth = 0
                     ) {
                         com.dsh.unzip.ui.her.PrologueHerScreen(
-                            onExit = {
-                                navigateToMainTab(
-                                    previousMainTabBeforeHer.takeIf { it != Destinations.Her.route }
-                                        ?: Destinations.Albums.route
-                                )
-                            }
+                            onExit = ::closeHerWithReveal
                         )
                     }
                 }
@@ -2097,11 +2141,13 @@ private fun NeriAppContent(
                             ),
                             originInWindow = herRevealOrigin,
                             modifier = Modifier.fillMaxSize(),
-                            durationMillis = 380,
+                            reverse = herRevealReverse,
+                            durationMillis = if (herRevealReverse) 320 else 380,
                             onFinished = {
                                 herRevealSnapshot = null
                                 herRevealOriginWindow = null
                                 herRevealFallbackColorArgb = null
+                                herRevealReverse = false
                             }
                         )
                     }
