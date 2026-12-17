@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,12 +36,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -70,7 +74,11 @@ private fun videoPermissions(): Array<String> =
 private fun hasVideoPermission(ctx: Context): Boolean {
     val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO
     else Manifest.permission.READ_EXTERNAL_STORAGE
-    return ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+    if (ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED) return true
+    // Android 14+ 的部分授权也能读取用户选中的视频，不再一直显示“去授权”
+    return Build.VERSION.SDK_INT >= 34 &&
+        ctx.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+        PackageManager.PERMISSION_GRANTED
 }
 
 private fun querySourceAlbums(ctx: Context, videoMode: Boolean): List<SourceAlbum> {
@@ -217,12 +225,19 @@ fun PrologueAddPhotosSheet(
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (album.cover != null) {
-                                    AsyncImage(
-                                        model = album.cover,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                                    )
+                                    if (tab == 1) {
+                                        VideoAlbumCover(
+                                            uri = album.cover,
+                                            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                                        )
+                                    } else {
+                                        AsyncImage(
+                                            model = album.cover,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                                        )
+                                    }
                                 } else {
                                     Icon(
                                         if (tab == 1) Icons.Outlined.VideoLibrary else Icons.Outlined.PhotoLibrary,
@@ -276,5 +291,40 @@ private fun Tile(
         }
         Spacer(Modifier.height(6.dp))
         Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** 视频相册的封面：Coil 解不了视频 URI，改用系统缩略图 API。 */
+@Composable
+private fun VideoAlbumCover(uri: Uri, modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = uri) {
+        value = withContext(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                runCatching {
+                    ctx.contentResolver.loadThumbnail(uri, android.util.Size(160, 160), null)
+                        .asImageBitmap()
+                }.getOrNull()
+            } else {
+                null
+            }
+        }
+    }
+    val bitmap = thumb
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.Outlined.VideoLibrary,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

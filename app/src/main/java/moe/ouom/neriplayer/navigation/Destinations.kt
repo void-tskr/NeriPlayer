@@ -35,6 +35,7 @@ sealed class Destinations(val route: String, val labelResId: Int) {
     data object Settings : Destinations("settings", AppR.string.nav_settings)
     data object Albums : Destinations("albums", AppR.string.nav_albums)
     data object Files : Destinations("files", AppR.string.nav_files)
+    data object Notes : Destinations("notes", AppR.string.nav_notes)
 
     // 相册多选操作栏（复用 CleanFloatingTabBar）
     data object PrologueAction0 : Destinations("prologue_action_0", AppR.string.prologue_action_delete)

@@ -66,7 +66,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-data class DevicePhoto(val uri: Uri, val bucket: String)
+data class DevicePhoto(val uri: Uri, val bucket: String, val durationMs: Long = 0L)
 
 private fun queryPhotos(ctx: Context, videoMode: Boolean): List<DevicePhoto> {
     val list = mutableListOf<DevicePhoto>()
@@ -75,16 +75,27 @@ private fun queryPhotos(ctx: Context, videoMode: Boolean): List<DevicePhoto> {
     } else {
         MediaStore.Images.Media.EXTERNAL_CONTENT_URI
     }
-    val projection = arrayOf("_id", "bucket_display_name")
+    val projection = if (videoMode) {
+        arrayOf("_id", "bucket_display_name", "duration")
+    } else {
+        arrayOf("_id", "bucket_display_name")
+    }
     val sort = "date_added DESC"
     ctx.contentResolver.query(collection, projection, null, null, sort)?.use { c ->
         val idCol = c.getColumnIndexOrThrow("_id")
         val bucketCol = c.getColumnIndex("bucket_display_name")
+        val durationCol = if (videoMode) c.getColumnIndex("duration") else -1
         while (c.moveToNext() && list.size < 5000) {
             val id = c.getLong(idCol)
             val uri = ContentUris.withAppendedId(collection, id)
             val bucket = if (bucketCol >= 0) c.getString(bucketCol) ?: "其他" else "其他"
-            list.add(DevicePhoto(uri, bucket))
+            list.add(
+                DevicePhoto(
+                    uri = uri,
+                    bucket = bucket,
+                    durationMs = if (durationCol >= 0) c.getLong(durationCol) else 0L
+                )
+            )
         }
     }
     return list
@@ -105,7 +116,13 @@ private fun hasImagePermission(ctx: Context, videoMode: Boolean): Boolean {
     } else {
         Manifest.permission.READ_EXTERNAL_STORAGE
     }
-    return ctx.checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    if (ctx.checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        return true
+    }
+    // Android 14+ 只授权了部分照片/视频时，拿到的就是这部分选择
+    return Build.VERSION.SDK_INT >= 34 &&
+        ctx.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
 }
 
 @Composable
@@ -288,6 +305,18 @@ fun ProloguePhotoPicker(
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    if (videoMode && photo.durationMs > 0) {
+                        Text(
+                            formatVideoDuration(photo.durationMs),
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp)
+                                .background(Color(0x99000000), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
                         )
                     }
                     if (on) {

@@ -471,7 +471,7 @@ internal fun PrologueTrashScreen(
 }
 
 @Composable
-private fun TrashRow(
+internal fun TrashRow(
     entry: PrologueTrash.Entry,
     onRestore: () -> Unit,
     onDeleteForever: () -> Unit

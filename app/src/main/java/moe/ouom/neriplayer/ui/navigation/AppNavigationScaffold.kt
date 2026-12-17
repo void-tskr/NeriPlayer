@@ -47,6 +47,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -194,6 +199,22 @@ internal fun AppNavigationScaffold(
     val yieldsToIme = cleanFloatingChromeYieldsToIme()
     val selectionChrome = com.dsh.unzip.ui.PrologueChrome
     val selectionMode = selectionChrome.active
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
+    var showTrashHub by remember { mutableStateOf(false) }
+    val drawerOpenToken = com.dsh.unzip.ui.PrologueDrawer.openToken
+    var handledDrawerToken by remember { mutableIntStateOf(drawerOpenToken) }
+    LaunchedEffect(drawerOpenToken) {
+        if (drawerOpenToken != handledDrawerToken) {
+            handledDrawerToken = drawerOpenToken
+            drawerState.open()
+        }
+    }
+    LaunchedEffect(bottomBar.showNowPlaying, selectionMode) {
+        if ((bottomBar.showNowPlaying || selectionMode) && drawerState.isOpen) {
+            drawerState.close()
+        }
+    }
     // 让迷你播放条先播完自己的收起动画，再切换操作栏，避免动画被硬切
     var selectionVisible by remember { mutableStateOf(false) }
     LaunchedEffect(selectionMode) {
@@ -214,6 +235,34 @@ internal fun AppNavigationScaffold(
         AppFeedbackHostEffect(snackbarHostState)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val useNavigationRail = shouldUseAppNavigationRail(configuration.smallestScreenWidthDp, maxWidth)
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                gesturesEnabled = !bottomBar.showNowPlaying && !selectionMode,
+                scrimColor = Color.Black.copy(alpha = 0.35f),
+                drawerContent = {
+                    com.dsh.unzip.ui.PrologueDrawerContent(
+                        onSettings = {
+                            drawerScope.launch { drawerState.close() }
+                            com.dsh.unzip.ui.PrologueDrawer.openSettingsHome = true
+                            onMainTabSelected(Destinations.Settings.route)
+                        },
+                        onPrivateAlbum = {
+                            drawerScope.launch { drawerState.close() }
+                            com.dsh.unzip.ui.PrologueDrawer.openPrivateAlbum = true
+                            onMainTabSelected(Destinations.Albums.route)
+                        },
+                        onTrash = {
+                            drawerScope.launch { drawerState.close() }
+                            showTrashHub = true
+                        },
+                        onAbout = {
+                            drawerScope.launch { drawerState.close() }
+                            com.dsh.unzip.ui.PrologueDrawer.openAbout = true
+                            onMainTabSelected(Destinations.Settings.route)
+                        }
+                    )
+                }
+            ) {
             Scaffold(
                 containerColor = Color.Transparent,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -307,6 +356,15 @@ internal fun AppNavigationScaffold(
                             content = content
                         )
                     }
+                }
+            }
+                if (showTrashHub) {
+                    com.dsh.unzip.ui.PrologueTrashHubScreen(
+                        onClose = {
+                            showTrashHub = false
+                            com.dsh.unzip.ui.PrologueRefresh.bump()
+                        }
+                    )
                 }
             }
         }

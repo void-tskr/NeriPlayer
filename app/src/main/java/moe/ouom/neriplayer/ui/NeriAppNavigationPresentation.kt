@@ -9,6 +9,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -70,7 +71,7 @@ internal fun appMainTabItems(
     return listOf(
         Destinations.Albums to Icons.Outlined.PhotoLibrary,
         musicEntry,
-        Destinations.Files to Icons.Outlined.Folder,
-        Destinations.Settings to Icons.Outlined.Settings
+        Destinations.Notes to Icons.Outlined.EditNote,
+        Destinations.Files to Icons.Outlined.Folder
     )
 }

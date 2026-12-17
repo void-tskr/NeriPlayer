@@ -12,6 +12,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
@@ -71,6 +72,7 @@ import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
@@ -397,6 +399,13 @@ fun PrologueAlbumsScreen(
     var showPrivateLock by remember { mutableStateOf(false) }
     var privateOpen by remember { mutableStateOf(false) }
     var showPrivateSettings by remember { mutableStateOf(false) }
+    val openPrivateRequest = PrologueDrawer.openPrivateAlbum
+    LaunchedEffect(openPrivateRequest) {
+        if (openPrivateRequest && !privateMode) {
+            PrologueDrawer.openPrivateAlbum = false
+            showPrivateLock = true
+        }
+    }
     if (!privateMode && showPrivateLock) {
         ProloguePrivateLockScreen(
             onCancel = { showPrivateLock = false },
@@ -454,7 +463,7 @@ fun PrologueAlbumsScreen(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris -> if (uris.isNotEmpty()) pendingUris = uris }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(PrologueRefresh.version) {
         albums = withContext(Dispatchers.IO) {
             if (!privateMode) {
                 val legacy = legacyAlbumsRoot(ctx)
@@ -854,6 +863,14 @@ fun PrologueAlbumsScreen(
                     IconButton(onClick = { onExitPrivate?.invoke() }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                     }
+                } else {
+                    IconButton(onClick = { PrologueDrawer.open() }) {
+                        Icon(
+                            Icons.Outlined.Menu,
+                            contentDescription = "打开菜单",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -881,21 +898,13 @@ fun PrologueAlbumsScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                } else {
-                    IconButton(onClick = { showPrivateLock = true }) {
+                    IconButton(onClick = { showTrash = true }) {
                         Icon(
-                            Icons.Outlined.Lock,
-                            contentDescription = "私密相册",
+                            Icons.Outlined.Delete,
+                            contentDescription = "回收站",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
-                IconButton(onClick = { showTrash = true }) {
-                    Icon(
-                        Icons.Outlined.Delete,
-                        contentDescription = "回收站",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
                 IconButton(
                     onClick = { showAddSheet = true },
@@ -1000,7 +1009,25 @@ private fun AlbumCard(
                     contentAlignment = Alignment.Center
                 ) {
                     val cover = info.photos.firstOrNull()
-                    if (cover != null) {
+                    if (cover != null && kindOf(cover) == FileKind.Video) {
+                        val videoThumb = rememberVideoThumbInfo(cover)
+                        val coverBitmap = videoThumb.bitmap
+                        if (coverBitmap != null) {
+                            Image(
+                                bitmap = coverBitmap,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                Icons.Outlined.Movie,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    } else if (cover != null) {
                         AsyncImage(
                             model = cover,
                             contentDescription = null,
@@ -1103,6 +1130,7 @@ private fun AlbumDetailScreen(
         androidx.compose.runtime.mutableStateListOf<File>().apply { addAll(album.photos) }
     }
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
+    var videoToPlay by remember { mutableStateOf<File?>(null) }
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var createAlbumFromSelection by remember { mutableStateOf(false) }
@@ -1199,6 +1227,8 @@ private fun AlbumDetailScreen(
                                 if (selecting) {
                                     selected = if (isSelected) selected - photo.absolutePath
                                     else selected + photo.absolutePath
+                                } else if (isVideo) {
+                                    videoToPlay = photo
                                 } else {
                                     viewerIndex = photos.indexOf(photo)
                                 }
@@ -1210,11 +1240,40 @@ private fun AlbumDetailScreen(
                         )
                 ) {
                     if (isVideo) {
-                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Outlined.Movie,
+                        val videoThumb = rememberVideoThumbInfo(photo)
+                        val videoBitmap = videoThumb.bitmap
+                        if (videoBitmap != null) {
+                            Image(
+                                bitmap = videoBitmap,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
+                                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Movie,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (videoThumb.durationMs > 0) {
+                            Text(
+                                formatVideoDuration(videoThumb.durationMs),
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(4.dp)
+                                    .background(
+                                        Color(0x99000000),
+                                        RoundedCornerShape(4.dp)
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
                             )
                         }
                     } else {
@@ -1455,6 +1514,14 @@ private fun AlbumDetailScreen(
                 }) { Text("创建") }
             },
             dismissButton = { TextButton(onClick = { createAlbumFromSelection = false }) { Text("取消") } }
+        )
+    }
+
+    val playingVideo = videoToPlay
+    if (playingVideo != null) {
+        PrologueVideoPlayerDialog(
+            file = playingVideo,
+            onClose = { videoToPlay = null }
         )
     }
 
@@ -2079,6 +2146,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     var showKind by remember { mutableStateOf(false) }
     var showTrash by remember { mutableStateOf(false) }
     var deleteTargets by remember { mutableStateOf<List<File>?>(null) }
+    var videoToPlay by remember { mutableStateOf<File?>(null) }
     var confirmDirectDelete by remember { mutableStateOf<List<File>?>(null) }
     var showCompressSettings by remember { mutableStateOf(false) }
     var showAlbumImport by remember { mutableStateOf(false) }
@@ -2099,7 +2167,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
         mutableStateOf(favPrefs.getStringSet("set", emptySet()) ?: emptySet())
     }
 
-    LaunchedEffect(cwd, refresh) {
+    LaunchedEffect(cwd, refresh, PrologueRefresh.version) {
         rawFiles = withContext(Dispatchers.IO) { cwd.listFiles()?.toList().orEmpty() }
     }
     LaunchedEffect(rawFiles, sort, favoritesOnly, kind, favs) {
@@ -2225,6 +2293,13 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     ) {
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { PrologueDrawer.open() }) {
+                Icon(
+                    Icons.Outlined.Menu,
+                    contentDescription = "打开菜单",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Column(Modifier.weight(1f)) {
                 Text("文件管理", style = MaterialTheme.typography.headlineSmall)
                 Text(
@@ -2263,13 +2338,6 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                     contentDescription = "收藏",
                     tint = if (favoritesOnly) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(onClick = { showTrash = true }) {
-                Icon(
-                    Icons.Outlined.Delete,
-                    contentDescription = "回收站",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Box {
@@ -2435,33 +2503,39 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                 TextButton(onClick = { selected = emptySet() }) { Text("取消") }
             }
         }
-        Box {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                ),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable { showKind = true }
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable { showKind = true }
                 ) {
-                    Text("类型：${kind.label}", fontSize = 12.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("类型：${kind.label}", fontSize = 12.sp)
+                    }
                 }
-            }
-            DropdownMenu(expanded = showKind, onDismissRequest = { showKind = false }) {
-                FileKind.entries.take(6).forEach { k ->
-                    MenuRow(k.label + if (k == kind) "  ✓" else "") {
-                        kind = k
-                        showKind = false
+                DropdownMenu(expanded = showKind, onDismissRequest = { showKind = false }) {
+                    FileKind.entries.take(6).forEach { k ->
+                        MenuRow(k.label + if (k == kind) "  ✓" else "") {
+                            kind = k
+                            showKind = false
+                        }
                     }
                 }
             }
+            SortChip("排序：${sort.label}", selected = false) { showSort = true }
         }
         Spacer(Modifier.height(10.dp))
         if (entries.isEmpty()) {
@@ -2536,6 +2610,7 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
                                 if (selected.contains(f.absolutePath)) selected - f.absolutePath
                                 else selected + f.absolutePath
                             f.isDirectory -> cwd = f
+                            kindOf(f) == FileKind.Video -> videoToPlay = f
                             isArchiveName(f.name) -> extractTarget = f
                             else -> Toast.makeText(ctx, "暂不支持打开这个文件", Toast.LENGTH_SHORT).show()
                         }
@@ -2595,6 +2670,14 @@ fun PrologueFilesScreen(modifier: Modifier = Modifier) {
     }
     DisposableEffect(Unit) {
         onDispose { PrologueChrome.exit() }
+    }
+
+    val playingVideo = videoToPlay
+    if (playingVideo != null) {
+        PrologueVideoPlayerDialog(
+            file = playingVideo,
+            onClose = { videoToPlay = null }
+        )
     }
 
     val deleteList = deleteTargets

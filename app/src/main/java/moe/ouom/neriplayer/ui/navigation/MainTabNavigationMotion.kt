@@ -20,6 +20,7 @@ import kotlin.collections.get
 private val MAIN_TAB_ROUTES = listOf(
     Destinations.Albums.route,
     Destinations.Home.route,
+    Destinations.Notes.route,
     Destinations.Files.route,
     Destinations.Settings.route,
     Destinations.Library.route,

@@ -1720,8 +1720,24 @@ private fun NeriAppContent(
                         com.dsh.unzip.ui.PrologueFilesScreen()
                     }
                 }
+                val notesContent: @Composable () -> Unit = {
+                    navigationSceneRenderer.RenderMainTabNavigationScene(
+                        revealTopFraction = 0f,
+                        contentTranslationYFraction = 0f,
+                        contentScale = 1f,
+                        sceneDepth = 0
+                    ) {
+                        val refreshVersion = com.dsh.unzip.ui.PrologueRefresh.version
+                        androidx.compose.runtime.key(refreshVersion) {
+                            com.dsh.unzip.ui.notes.PrologueNotesScreen(
+                                onOpenDrawer = { com.dsh.unzip.ui.PrologueDrawer.open() }
+                            )
+                        }
+                    }
+                }
                 when (route) {
                     Destinations.Albums.route -> albumsContent()
+                    Destinations.Notes.route -> notesContent()
                     Destinations.Files.route -> filesContent()
                     else -> selectMainTabRouteContent(
                         route = route,

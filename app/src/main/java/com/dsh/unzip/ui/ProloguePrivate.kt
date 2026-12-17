@@ -136,9 +136,10 @@ internal object ProloguePrivateAuth {
             .putString(K_HASH, Base64.encodeToString(hash, Base64.NO_WRAP))
             .putInt(K_LEN, pin.length)
             .putBoolean(K_PASSWORD, true)
-        // 第一次设置密码时，把本机可用的指纹/人脸默认打开
+        // 第一次设置密码时只默认打开指纹；人脸是否可用取决于系统是否开放给应用，
+        // 不默认打开，避免出现“开着人脸但系统只弹指纹”的误解
         if (!p.contains(K_FINGERPRINT)) editor.putBoolean(K_FINGERPRINT, fingerprintAvailable(ctx))
-        if (!p.contains(K_FACE)) editor.putBoolean(K_FACE, faceAvailable(ctx))
+        if (!p.contains(K_FACE)) editor.putBoolean(K_FACE, false)
         editor.apply()
     }
 
@@ -540,7 +541,7 @@ internal fun ProloguePrivateSettingsScreen(onBack: () -> Unit) {
                         PrivateSwitchRow(
                             icon = Icons.Outlined.Face,
                             title = "人脸解锁",
-                            supporting = if (faceAvailable) null else "本机未开放人脸给应用",
+                            supporting = if (faceAvailable) "部分机型系统只提供指纹，以系统弹窗为准" else "本机未开放人脸给应用",
                             checked = ProloguePrivateAuth.isEnabled(
                                 ctx, ProloguePrivateAuth.METHOD_FACE
                             ),
@@ -764,7 +765,7 @@ private fun PrologueChangePasswordScreen(
 
 /** 私密相册这几个全屏覆盖层里复用 App 的自定义背景图（不显示为纯黑）。 */
 @Composable
-private fun ProloguePrivateBackdrop(modifier: Modifier = Modifier) {
+internal fun ProloguePrivateBackdrop(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val repo = remember { AppContainer.settingsRepo }
     val imageUri by repo.backgroundImageUriFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -781,6 +782,12 @@ private fun ProloguePrivateBackdrop(modifier: Modifier = Modifier) {
                 imageUri = imageUri,
                 blur = blur,
                 alpha = effectiveAlpha
+            )
+            // 私密页的文字/键盘直接压在背景图上，加一层主题底色保证可读
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.35f))
             )
         }
     }

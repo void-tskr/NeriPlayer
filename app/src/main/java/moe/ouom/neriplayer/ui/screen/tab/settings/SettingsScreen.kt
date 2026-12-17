@@ -289,6 +289,20 @@ internal fun SettingsScreen(
     LaunchedEffect(environment.settingsVisible, environment.requestedPage) {
         navigation.consumeHomeShortcut(environment.settingsVisible, environment.requestedPage, environment.onPageRequestConsumed)
     }
+    val drawerAboutRequest = com.dsh.unzip.ui.PrologueDrawer.openAbout
+    LaunchedEffect(drawerAboutRequest) {
+        if (drawerAboutRequest) {
+            com.dsh.unzip.ui.PrologueDrawer.openAbout = false
+            navigation.activePage = SettingsPage.About
+        }
+    }
+    val drawerSettingsHomeRequest = com.dsh.unzip.ui.PrologueDrawer.openSettingsHome
+    LaunchedEffect(drawerSettingsHomeRequest) {
+        if (drawerSettingsHomeRequest) {
+            com.dsh.unzip.ui.PrologueDrawer.openSettingsHome = false
+            navigation.activePage = null
+        }
+    }
     val isSettingsSplitLayout = navigation.splitLayout
     val activeSettingsPage = navigation.activePage
     val accountProfilesActive = shouldLoadSettingsAccountProfiles(
