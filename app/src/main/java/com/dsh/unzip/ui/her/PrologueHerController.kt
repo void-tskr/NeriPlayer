@@ -72,7 +72,7 @@ internal class PrologueHerController(context: Context) {
         saveChannel.trySend(state)
     }
 
-    private fun update(transform: (HerState) -> HerState, persistNow: Boolean = true) {
+    private fun update(persistNow: Boolean = true, transform: (HerState) -> HerState) {
         state = transform(state)
         if (persistNow) persist()
     }
@@ -218,26 +218,26 @@ internal class PrologueHerController(context: Context) {
             try {
                 PrologueHerAi.streamChat(baseState, apiKey, trimmed).collect { delta ->
                     builder.append(delta)
-                    update({ current ->
+                    update(persistNow = false) { current ->
                         current.copy(
                             messages = current.messages.map {
                                 if (it.id == assistantMessage.id) it.copy(content = builder.toString()) else it
                             }
                         )
-                    }, persistNow = false)
+                    }
                 }
                 val content = builder.toString().trim()
                 if (content.isEmpty()) {
                     removeMessage(assistantMessage.id)
                     error = "模型没有返回内容"
                 } else {
-                    update({ current ->
+                    update { current ->
                         current.copy(
                             messages = current.messages.map {
                                 if (it.id == assistantMessage.id) it.copy(content = content) else it
                             }
                         )
-                    })
+                    }
                 }
             } catch (e: CancellationException) {
                 // 保留已生成的内容，停止按钮用
@@ -254,7 +254,9 @@ internal class PrologueHerController(context: Context) {
     }
 
     private fun removeMessage(id: String) {
-        update({ current -> current.copy(messages = current.messages.filterNot { it.id == id }) }, persistNow = false)
+        update(persistNow = false) { current ->
+            current.copy(messages = current.messages.filterNot { it.id == id })
+        }
     }
 
     fun stopStreaming() {
