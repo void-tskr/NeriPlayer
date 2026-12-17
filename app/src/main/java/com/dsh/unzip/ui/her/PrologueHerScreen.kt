@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
@@ -970,6 +971,33 @@ private fun HerSettingsTab(
                     title = "QQ 机器人",
                     subtitle = if (qq.enabled && qq.appId.isNotBlank()) "已配置 · 官方机器人" else "未连接 · 可选通道",
                     onClick = { onOpenSubpage("qq") }
+                )
+                HerSettingRow(
+                    icon = Icons.Outlined.Notifications,
+                    title = "主动提醒",
+                    subtitle = "久未联系时主动找你 · 序内通知 / QQ",
+                    onClick = {
+                        val enable = !state.settings.activeEnabled
+                        controller.saveSettings(
+                            state.settings.copy(
+                                activeEnabled = enable,
+                                backgroundEnabled = if (enable) true else state.settings.backgroundEnabled
+                            )
+                        )
+                    },
+                    trailing = {
+                        Switch(
+                            checked = state.settings.activeEnabled,
+                            onCheckedChange = { enable ->
+                                controller.saveSettings(
+                                    state.settings.copy(
+                                        activeEnabled = enable,
+                                        backgroundEnabled = if (enable) true else state.settings.backgroundEnabled
+                                    )
+                                )
+                            }
+                        )
+                    }
                 )
                 HerSettingRow(
                     icon = Icons.Outlined.Refresh,

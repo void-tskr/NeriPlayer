@@ -237,6 +237,12 @@
             android:name="com.dsh.unzip.PetService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name="com.dsh.unzip.ui.her.PrologueHerService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

@@ -60,6 +60,9 @@ internal class PrologueHerController(context: Context) {
             apiKey = secrets.apiKey
             qqAppSecret = secrets.qqAppSecret
             loaded = true
+            if (state.settings.backgroundEnabled) {
+                PrologueHerService.start(appContext)
+            }
         }
     }
 
@@ -100,12 +103,30 @@ internal class PrologueHerController(context: Context) {
 
     fun saveQQConfig(config: HerQQConfig, newSecret: String) {
         if (newSecret.isNotBlank()) qqAppSecret = newSecret.trim()
-        update { it.copy(settings = it.settings.copy(qq = config)) }
+        update {
+            val background = it.settings.backgroundEnabled || config.enabled
+            it.copy(
+                settings = it.settings.copy(
+                    qq = config,
+                    backgroundEnabled = background
+                )
+            )
+        }
         persistSecrets()
+        syncService()
     }
 
     fun saveSettings(settings: HerSettings) {
         update { it.copy(settings = settings) }
+        syncService()
+    }
+
+    private fun syncService() {
+        if (state.settings.backgroundEnabled) {
+            PrologueHerService.start(appContext)
+        } else {
+            PrologueHerService.stop(appContext)
+        }
     }
 
     private fun persistSecrets() {
