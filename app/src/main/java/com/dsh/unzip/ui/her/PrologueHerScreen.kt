@@ -579,7 +579,6 @@ private fun HerChatTab(
 }
 
 @Composable
-@Composable
 internal fun HerDiaryArchivePage(controller: PrologueHerController) {
     val colors = MaterialTheme.colorScheme
     val diaries = controller.state.diaries
@@ -703,6 +702,7 @@ internal fun HerDiaryArchivePage(controller: PrologueHerController) {
     }
 }
 
+@Composable
 private fun HerSpaceTab(
     controller: PrologueHerController,
     onOpenDiaryArchive: () -> Unit
