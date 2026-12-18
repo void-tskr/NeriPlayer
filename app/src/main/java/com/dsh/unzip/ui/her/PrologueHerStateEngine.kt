@@ -24,9 +24,20 @@ internal object PrologueHerStateEngine {
         stateDelta = HerStateDelta(suggestedMood = current.mood.name)
     )
 
-    internal fun parseDecision(raw: String, current: HerDynamicState): HerDecision {
+    internal data class HerDecisionParse(
+        val decision: HerDecision,
+        val valid: Boolean,
+        val error: String?
+    )
+
+    internal fun parseDecision(raw: String, current: HerDynamicState): HerDecision =
+        parseDecisionDetailed(raw, current).decision
+
+    /** 带合法性标记的解析；生产逻辑仍使用同一个解析结果，行为不变。 */
+    internal fun parseDecisionDetailed(raw: String, current: HerDynamicState): HerDecisionParse {
         val default = defaultDecision(current)
-        val json = extractJsonObject(raw) ?: return default
+        val json = extractJsonObject(raw)
+            ?: return HerDecisionParse(default, false, "决策输出不是 JSON 对象")
         return runCatching {
             fun string(key: String): String? =
                 json.get(key)?.takeIf { !it.isJsonNull }?.let { runCatching { it.asString }.getOrNull() }
@@ -72,7 +83,12 @@ internal object PrologueHerStateEngine {
                     jokeCooldownMinutes = deltaInt("jokeCooldownMinutes")
                 )
             )
-        }.getOrNull() ?: default
+        }.fold(
+            onSuccess = { HerDecisionParse(it, true, null) },
+            onFailure = {
+                HerDecisionParse(default, false, it.message ?: "决策 JSON 解析失败")
+            }
+        )
     }
 
     private fun extractJsonObject(raw: String): JsonObject? {

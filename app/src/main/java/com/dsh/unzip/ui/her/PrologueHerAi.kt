@@ -22,6 +22,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+internal const val HER_PROMPT_VERSION = "p1.4.0"
+
 internal data class HerPromptMessage(
     val role: String,
     val content: String,
@@ -153,6 +155,16 @@ internal object PrologueHerAi {
         )
     }
 
+    internal data class HerDecisionCall(
+        val decision: HerDecision,
+        val request: List<HerPromptMessage> = emptyList(),
+        val raw: String? = null,
+        val llmSuccess: Boolean = false,
+        val parseValid: Boolean = false,
+        val error: String? = null,
+        val durationMs: Long = 0L
+    )
+
     internal suspend fun decide(
         state: HerState,
         apiKey: String,
@@ -160,10 +172,31 @@ internal object PrologueHerAi {
         history: List<HerChatMessage>,
         dynamic: HerDynamicState,
         recall: HerRecall
-    ): HerDecision {
-        if (!isConfigured(state)) return defaultDecision(dynamic)
+    ): HerDecision = decideDetailed(state, apiKey, query, history, dynamic, recall).decision
+
+    /** 带请求/原始输出/异常/耗时的决策调用；决策解析逻辑不变。 */
+    internal suspend fun decideDetailed(
+        state: HerState,
+        apiKey: String,
+        query: String,
+        history: List<HerChatMessage>,
+        dynamic: HerDynamicState,
+        recall: HerRecall
+    ): HerDecisionCall {
+        val started = System.nanoTime()
+        fun elapsed() = (System.nanoTime() - started) / 1_000_000L
+        if (!isConfigured(state)) {
+            return HerDecisionCall(
+                decision = defaultDecision(dynamic),
+                error = "AI 未启用",
+                durationMs = elapsed()
+            )
+        }
         val messages = buildDecisionMessages(state, query, history, dynamic, recall)
-        val raw = runCatching {
+        var raw: String? = null
+        var llmSuccess = false
+        var error: String? = null
+        try {
             val builder = StringBuilder()
             streamMessages(
                 baseUrl = state.settings.cloud.baseUrl,
@@ -173,10 +206,30 @@ internal object PrologueHerAi {
                 temperature = 0.2,
                 maxTokens = 320
             ).collect { builder.append(it) }
-            builder.toString()
-        }.getOrNull()
-        if (raw.isNullOrBlank()) return defaultDecision(dynamic)
-        return PrologueHerStateEngine.parseDecision(raw, dynamic)
+            raw = builder.toString()
+            llmSuccess = raw.isNotBlank()
+            if (!llmSuccess) error = "决策模型返回为空"
+        } catch (e: Throwable) {
+            error = e.message ?: "决策请求失败"
+        }
+        val parsed = if (raw.isNullOrBlank()) {
+            PrologueHerStateEngine.HerDecisionParse(
+                decision = defaultDecision(dynamic),
+                valid = false,
+                error = error ?: "决策为空"
+            )
+        } else {
+            PrologueHerStateEngine.parseDecisionDetailed(raw, dynamic)
+        }
+        return HerDecisionCall(
+            decision = parsed.decision,
+            request = messages,
+            raw = raw,
+            llmSuccess = llmSuccess,
+            parseValid = parsed.valid,
+            error = error ?: parsed.error,
+            durationMs = elapsed()
+        )
     }
 
     private fun defaultDecision(dynamic: HerDynamicState): HerDecision =

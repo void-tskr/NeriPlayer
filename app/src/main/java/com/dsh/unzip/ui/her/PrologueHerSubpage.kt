@@ -90,6 +90,7 @@ internal fun HerSubpage(
         "qq" -> "QQ 机器人"
         "active" -> "主动提醒"
         "data" -> "数据"
+        "debug" -> "调试日志"
         else -> "设定"
     }
     Column(
@@ -124,6 +125,7 @@ internal fun HerSubpage(
                 "qq" -> HerQqPage(controller)
                 "active" -> HerActivePage(controller)
                 "data" -> HerDataPage(controller, onExport, onImport)
+                "debug" -> HerDebugPage(controller)
             }
         }
     }
@@ -609,6 +611,11 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                         Text("包含事实", fontSize = 13.sp, modifier = Modifier.weight(1f))
                         Switch(checked = containsFact, onCheckedChange = { containsFact = it })
                     }
+                    Text(
+                        "ID：${sample.id}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Text(
                         "来源：${sample.source}" + if (isNew) "" else " · 修改不会自动改变通过状态，请在保存前确认。",
                         fontSize = 11.sp,

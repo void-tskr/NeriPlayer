@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
@@ -1108,6 +1109,12 @@ private fun HerSettingsTab(
                             }
                         )
                     }
+                )
+                HerSettingRow(
+                    icon = Icons.Outlined.BugReport,
+                    title = "调试日志",
+                    subtitle = "每轮链路 / 样本注入模式 / 导出",
+                    onClick = { onOpenSubpage("debug") }
                 )
                 HerSettingRow(
                     icon = Icons.Outlined.Save,

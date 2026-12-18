@@ -210,7 +210,9 @@ internal data class HerSettings(
     val activeQuietStart: Int = 23,
     val activeQuietEnd: Int = 8,
     /** 常驻服务开关：QQ / 主动提醒需要 */
-    val backgroundEnabled: Boolean = false
+    val backgroundEnabled: Boolean = false,
+    /** 调试日志与样本注入测试模式；默认关闭，不改变正式聊天行为。 */
+    val debug: HerDebugConfig = HerDebugConfig()
 )
 
 internal data class HerState(

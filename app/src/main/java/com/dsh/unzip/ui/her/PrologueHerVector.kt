@@ -32,6 +32,16 @@ internal data class HerVectorCache(
     val entries: List<HerVectorEntry> = emptyList()
 )
 
+internal data class HerEmbeddingCall(
+    val vector: List<Float>? = null,
+    val requested: Boolean = false,
+    val success: Boolean = false,
+    val error: String? = null,
+    val durationMs: Long = 0L,
+    val model: String = "",
+    val endpoint: String = ""
+)
+
 internal object PrologueHerVector {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
@@ -68,13 +78,32 @@ internal object PrologueHerVector {
         state: HerState,
         apiKey: String,
         text: String
-    ): List<Float>? = withContext(Dispatchers.IO) {
+    ): List<Float>? = embedDetailed(state, apiKey, text).vector
+
+    /**
+     * 带异常/耗时信息的 Query Embedding；仅用于调试链路追踪，行为与 [embed] 一致。
+     */
+    internal suspend fun embedDetailed(
+        state: HerState,
+        apiKey: String,
+        text: String
+    ): HerEmbeddingCall = withContext(Dispatchers.IO) {
+        val started = System.nanoTime()
         val cloud = state.settings.cloud
-        if (!cloud.embeddingEnabled || text.isBlank()) return@withContext null
         val model = cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
         val baseUrl = cloud.baseUrl.trim().trimEnd('/')
-        if (baseUrl.isEmpty()) return@withContext null
-        val url = if (baseUrl.endsWith("/embeddings")) baseUrl else "$baseUrl/embeddings"
+        val url = if (baseUrl.isEmpty()) "" else if (baseUrl.endsWith("/embeddings")) baseUrl else "$baseUrl/embeddings"
+        fun elapsed() = (System.nanoTime() - started) / 1_000_000L
+        if (!cloud.embeddingEnabled || text.isBlank() || baseUrl.isEmpty()) {
+            return@withContext HerEmbeddingCall(
+                requested = false,
+                success = false,
+                error = null,
+                durationMs = elapsed(),
+                model = model,
+                endpoint = url
+            )
+        }
         runCatching {
             val body = JsonObject().apply {
                 addProperty("model", model)
@@ -86,15 +115,37 @@ internal object PrologueHerVector {
             if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey")
             client.newCall(builder.build()).execute().use { response ->
                 val responseText = response.body?.string().orEmpty()
-                if (!response.isSuccessful) return@runCatching null
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Embedding 接口返回 ${response.code}")
+                }
                 val root = JsonParser.parseString(responseText).asJsonObject
                 val data = root.getAsJsonArray("data")?.firstOrNull()?.asJsonObject
-                    ?: return@runCatching null
-                val array = data.getAsJsonArray("embedding") ?: return@runCatching null
-                array.mapNotNull { it.takeIf { e -> !e.isJsonNull }?.asFloat }
-                    .takeIf { it.isNotEmpty() }
+                    ?: throw IllegalStateException("Embedding 响应缺少 data")
+                val array = data.getAsJsonArray("embedding")
+                    ?: throw IllegalStateException("Embedding 响应缺少向量")
+                val vector = array.mapNotNull { it.takeIf { e -> !e.isJsonNull }?.asFloat }
+                if (vector.isEmpty()) throw IllegalStateException("Embedding 向量为空")
+                HerEmbeddingCall(
+                    vector = vector,
+                    requested = true,
+                    success = true,
+                    error = null,
+                    durationMs = elapsed(),
+                    model = model,
+                    endpoint = url
+                )
             }
-        }.getOrNull()
+        }.getOrElse { error ->
+            HerEmbeddingCall(
+                vector = null,
+                requested = true,
+                success = false,
+                error = error.message ?: "Embedding 请求失败",
+                durationMs = elapsed(),
+                model = model,
+                endpoint = url
+            )
+        }
     }
 
     /** 批量补算文档向量（后台，不阻塞聊天）。 */

@@ -156,7 +156,12 @@ internal object PrologueHerMigration {
             activeDailyLimit = settings.activeDailyLimit
                 .takeIf { it > 0 }?.coerceIn(1, 50) ?: 2,
             activeQuietStart = settings.activeQuietStart.coerceIn(0, 23),
-            activeQuietEnd = settings.activeQuietEnd.coerceIn(0, 23)
+            activeQuietEnd = settings.activeQuietEnd.coerceIn(0, 23),
+            debug = settings.debug.copy(
+                mode = settings.debug.mode.trim().uppercase()
+                    .takeIf { it in HER_DEBUG_MODES } ?: HER_DEBUG_MODE_NORMAL,
+                fixedSampleIds = settings.debug.fixedSampleIds.trim()
+            )
         )
     }
 
