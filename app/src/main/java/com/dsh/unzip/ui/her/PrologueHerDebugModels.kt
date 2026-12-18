@@ -109,6 +109,7 @@ internal data class HerDebugTrace(
     var error: String? = null,
     var promptVersion: String = "",
     var chatModel: String = "",
+    var decisionModel: String? = null,
     var embeddingModel: String = "",
     var userInput: String = "",
     var contextBefore: List<HerDebugMessage> = emptyList(),

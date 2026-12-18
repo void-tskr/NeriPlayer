@@ -380,6 +380,8 @@ internal class PrologueHerController(context: Context) {
                 mode = debugConfig.mode,
                 promptVersion = HER_PROMPT_VERSION,
                 chatModel = baseState.settings.cloud.model,
+                decisionModel = baseState.settings.cloud.decisionModel.trim()
+                    .ifBlank { baseState.settings.cloud.model },
                 embeddingModel = baseState.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
                 userInput = trimmed,
                 contextBefore = baseState.messages.takeLast(HER_CHAT_CONTEXT_TURNS)
@@ -467,12 +469,18 @@ internal class PrologueHerController(context: Context) {
                     )
                 )
                 val projected = PrologueHerStateEngine.project(baseState.dynamicState, decision, now)
+                // decision.recall 现在真正控制记忆/事件是否注入正式回复。
+                val effectiveRecall = if (decision.recall) recall else HerRecall()
                 trace?.let {
                     it.decision = decision.toDebugDecision()
                     it.decisionRequest = decisionCall.request.map { message -> message.toDebugMessage() }
                     it.decisionRaw = decisionCall.raw
                     it.decisionFallback = !decisionCall.llmSuccess || !decisionCall.parseValid
                     it.stateProjected = projected
+                    it.recall = HerDebugRecall(
+                        memories = effectiveRecall.memories,
+                        events = effectiveRecall.events
+                    )
                 }
                 // 根据决策和调试模式选择真正注入的样本。
                 currentStage = "sample_selection"
@@ -517,7 +525,7 @@ internal class PrologueHerController(context: Context) {
                     userImages = emptyList(),
                     history = history,
                     dynamic = projected,
-                    recall = recall,
+                    recall = effectiveRecall,
                     samples = samples,
                     decision = decision
                 )
@@ -529,8 +537,8 @@ internal class PrologueHerController(context: Context) {
                         promptVersion = HER_PROMPT_VERSION,
                         persona = baseState.persona.toDebugPersona(),
                         dynamicState = projected,
-                        memories = recall.memories,
-                        events = recall.events,
+                        memories = effectiveRecall.memories,
+                        events = effectiveRecall.events,
                         samples = samples.map { sample -> sample.toDebugSample() },
                         context = history.map { message -> message.toDebugMessage() },
                         decision = decision.toDebugDecision(),
@@ -591,8 +599,8 @@ internal class PrologueHerController(context: Context) {
                 } else {
                     val successAt = System.currentTimeMillis()
                     val committedState = PrologueHerStateEngine.commit(projected, successAt)
-                    val recalledMemoryIds = recall.memories.map { it.id }.toSet()
-                    val recalledEventIds = recall.events.map { it.id }.toSet()
+                    val recalledMemoryIds = effectiveRecall.memories.map { it.id }.toSet()
+                    val recalledEventIds = effectiveRecall.events.map { it.id }.toSet()
                     val usedSampleIds = samples.map { it.id }.toSet()
                     update { current ->
                         current.copy(

@@ -151,6 +151,8 @@ class PrologueHerService : Service() {
         trace?.let {
             it.promptVersion = HER_PROMPT_VERSION
             it.chatModel = state.settings.cloud.model
+            it.decisionModel = state.settings.cloud.decisionModel.trim()
+                .ifBlank { state.settings.cloud.model }
             it.embeddingModel = state.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
             it.stateProjected = null
         }
@@ -213,12 +215,17 @@ class PrologueHerService : Service() {
                 )
             )
             val projected = PrologueHerStateEngine.project(state.dynamicState, decision, now)
+            val effectiveRecall = if (decision.recall) recall else HerRecall()
             trace?.let {
                 it.decision = decision.toDebugDecision()
                 it.decisionRequest = decisionCall.request.map { message -> message.toDebugMessage() }
                 it.decisionRaw = decisionCall.raw
                 it.decisionFallback = !decisionCall.llmSuccess || !decisionCall.parseValid
                 it.stateProjected = projected
+                it.recall = HerDebugRecall(
+                    memories = effectiveRecall.memories,
+                    events = effectiveRecall.events
+                )
             }
             currentStage = "sample_selection"
             val selectionStarted = System.currentTimeMillis()
@@ -260,7 +267,7 @@ class PrologueHerService : Service() {
                 userImages = images,
                 history = history,
                 dynamic = projected,
-                recall = recall,
+                recall = effectiveRecall,
                 samples = samples,
                 decision = decision
             )
@@ -269,8 +276,8 @@ class PrologueHerService : Service() {
                     promptVersion = HER_PROMPT_VERSION,
                     persona = state.persona.toDebugPersona(),
                     dynamicState = projected,
-                    memories = recall.memories,
-                    events = recall.events,
+                    memories = effectiveRecall.memories,
+                    events = effectiveRecall.events,
                     samples = samples.map { sample -> sample.toDebugSample() },
                     context = history.map { message -> message.toDebugMessage() },
                     decision = decision.toDebugDecision(),
@@ -322,8 +329,8 @@ class PrologueHerService : Service() {
             return ReplyOutcome(
                 text = text,
                 dynamicState = PrologueHerStateEngine.commit(projected, System.currentTimeMillis()),
-                usedMemoryIds = recall.memories.map { it.id }.toSet(),
-                usedEventIds = recall.events.map { it.id }.toSet(),
+                usedMemoryIds = effectiveRecall.memories.map { it.id }.toSet(),
+                usedEventIds = effectiveRecall.events.map { it.id }.toSet(),
                 usedSampleIds = samples.map { it.id }.toSet()
             )
         } catch (e: CancellationException) {
@@ -371,6 +378,8 @@ class PrologueHerService : Service() {
                     mode = debugConfig.mode,
                     promptVersion = HER_PROMPT_VERSION,
                     chatModel = base.settings.cloud.model,
+                    decisionModel = base.settings.cloud.decisionModel.trim()
+                        .ifBlank { base.settings.cloud.model },
                     embeddingModel = base.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
                     userInput = content,
                     contextBefore = base.messages.takeLast(HER_CHAT_CONTEXT_TURNS)
@@ -538,6 +547,8 @@ class PrologueHerService : Service() {
                     mode = debugConfig.mode,
                     promptVersion = HER_PROMPT_VERSION,
                     chatModel = state.settings.cloud.model,
+                    decisionModel = state.settings.cloud.decisionModel.trim()
+                        .ifBlank { state.settings.cloud.model },
                     embeddingModel = state.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
                     userInput = content,
                     contextBefore = history.map { it.toDebugMessage() },

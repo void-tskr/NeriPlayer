@@ -5,6 +5,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -22,7 +23,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-internal const val HER_PROMPT_VERSION = "p1.4.0"
+internal const val HER_PROMPT_VERSION = "p1.4.2"
+internal const val HER_DECISION_TIMEOUT_MS = 20_000L
 
 internal data class HerPromptMessage(
     val role: String,
@@ -101,9 +103,15 @@ internal object PrologueHerAi {
                 append("；玩笑冷却中")
             }
             append("\n")
-            append("长期关系：熟悉度 ").append(relationship.familiarity)
-                .append("，信任 ").append(relationship.trust)
-                .append("，亲近 ").append(relationship.closeness).append("\n")
+            if (relationship.familiarity == 0 && relationship.trust == 0 && relationship.closeness == 0) {
+                // 人设里可能已经写明“关系亲近”，但长期关系数值还没开始累计。
+                // 这里明确是初始状态，避免模型把 0 理解成关系疏远。
+                append("长期关系：尚未累计数值（初始状态）；当前关系以人格设定中的描述为准，不要因为数值为 0 就刻意疏远。\n")
+            } else {
+                append("长期关系：熟悉度 ").append(relationship.familiarity)
+                    .append("，信任 ").append(relationship.trust)
+                    .append("，亲近 ").append(relationship.closeness).append("\n")
+            }
         }
     }
 
@@ -193,24 +201,34 @@ internal object PrologueHerAi {
             )
         }
         val messages = buildDecisionMessages(state, query, history, dynamic, recall)
+        val decisionModel = state.settings.cloud.decisionModel.trim()
+            .ifBlank { state.settings.cloud.model }
         var raw: String? = null
         var llmSuccess = false
         var error: String? = null
-        try {
-            val builder = StringBuilder()
-            streamMessages(
-                baseUrl = state.settings.cloud.baseUrl,
-                apiKey = apiKey,
-                model = state.settings.cloud.model,
-                messages = messages,
-                temperature = 0.2,
-                maxTokens = 320
-            ).collect { builder.append(it) }
-            raw = builder.toString()
-            llmSuccess = raw.isNotBlank()
-            if (!llmSuccess) error = "决策模型返回为空"
+        val result = try {
+            withTimeoutOrNull(HER_DECISION_TIMEOUT_MS) {
+                val builder = StringBuilder()
+                streamMessages(
+                    baseUrl = state.settings.cloud.baseUrl,
+                    apiKey = apiKey,
+                    model = decisionModel,
+                    messages = messages,
+                    temperature = 0.2,
+                    maxTokens = 320
+                ).collect { builder.append(it) }
+                builder.toString()
+            }
         } catch (e: Throwable) {
             error = e.message ?: "决策请求失败"
+            null
+        }
+        if (result == null) {
+            if (error == null) error = "决策请求超时"
+        } else {
+            raw = result
+            llmSuccess = result.isNotBlank()
+            if (!llmSuccess) error = "决策模型返回为空"
         }
         val parsed = if (raw.isNullOrBlank()) {
             PrologueHerStateEngine.HerDecisionParse(

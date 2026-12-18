@@ -171,6 +171,8 @@ internal data class HerCloudConfig(
     val enabled: Boolean = false,
     val baseUrl: String = "https://api.siliconflow.cn/v1",
     val model: String = "Qwen/Qwen3-14B",
+    /** 决策模型；留空时复用 model。 */
+    val decisionModel: String = "",
     val temperature: Double = 0.8,
     val maxTokens: Int = 512,
     val dailyLimit: Int = 0,

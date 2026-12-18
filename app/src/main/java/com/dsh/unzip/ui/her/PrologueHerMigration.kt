@@ -140,6 +140,7 @@ internal object PrologueHerMigration {
         val qq = settings.qq
         return settings.copy(
             cloud = cloud.copy(
+                decisionModel = cloud.decisionModel.trim(),
                 embeddingModel = cloud.embeddingModel.trim()
                     .ifBlank { "BAAI/bge-m3" }
             ),

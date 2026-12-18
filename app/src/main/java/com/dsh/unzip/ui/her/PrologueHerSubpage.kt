@@ -138,6 +138,7 @@ private fun HerAiPage(controller: PrologueHerController) {
     var enabled by rememberSaveable { mutableStateOf(initial.enabled) }
     var baseUrl by rememberSaveable { mutableStateOf(initial.baseUrl) }
     var model by rememberSaveable { mutableStateOf(initial.model) }
+    var decisionModel by rememberSaveable { mutableStateOf(initial.decisionModel) }
     var embeddingEnabled by rememberSaveable { mutableStateOf(initial.embeddingEnabled) }
     var embeddingModel by rememberSaveable { mutableStateOf(initial.embeddingModel) }
     var apiKey by rememberSaveable { mutableStateOf("") }
@@ -179,8 +180,20 @@ private fun HerAiPage(controller: PrologueHerController) {
                 onValueChange = { model = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("模型") },
+                label = { Text("回复模型（人格 / 正式回复）") },
                 placeholder = { Text("Qwen/Qwen3-14B") }
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = decisionModel,
+                onValueChange = { decisionModel = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("决策模型（可选）") },
+                placeholder = { Text("留空复用回复模型") },
+                supportingText = {
+                    Text("只负责决策 JSON；想提速可填更快的纯文本模型，如 Qwen3-8B / Qwen2.5-7B-Instruct")
+                }
             )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
@@ -228,6 +241,7 @@ private fun HerAiPage(controller: PrologueHerController) {
                         enabled = enabled,
                         baseUrl = baseUrl.trim(),
                         model = model.trim(),
+                        decisionModel = decisionModel.trim(),
                         embeddingEnabled = embeddingEnabled,
                         embeddingModel = embeddingModel.trim().ifBlank { "BAAI/bge-m3" }
                     ),

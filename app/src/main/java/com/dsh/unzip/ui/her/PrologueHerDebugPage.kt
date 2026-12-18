@@ -426,6 +426,9 @@ private fun HerDebugTraceDetail(
                     append("  通道：").append(trace.channel)
                     append("\n提示词版本：").append(trace.promptVersion)
                     append("  对话模型：").append(trace.chatModel)
+                    append("\n决策模型：").append(
+                        trace.decisionModel?.takeIf { it.isNotBlank() } ?: trace.chatModel
+                    )
                     append("\nEmbedding：").append(trace.embeddingModel)
                     if (trace.failureStage != null) append("\n失败阶段：").append(trace.failureStage)
                     if (!trace.error.isNullOrBlank()) append("\n错误：").append(trace.error)
@@ -481,7 +484,10 @@ private fun HerDebugTraceDetail(
         DebugSection("HerDecision 完整结果", debugJson(trace.decision))
         DebugSection("决策原始输出", trace.decisionRaw ?: "（空）")
         DebugSection("决策请求 messages", debugJson(trace.decisionRequest))
-        DebugSection("实际注入的记忆与事件", debugJson(trace.recall))
+        DebugSection(
+            "实际注入的记忆与事件（受 decision.recall 控制）",
+            debugJson(trace.recall)
+        )
         DebugSection(
             "最近上下文（实际注入）",
             debugJson(trace.generationRequest?.context)
