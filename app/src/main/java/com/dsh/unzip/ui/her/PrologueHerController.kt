@@ -15,6 +15,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -23,7 +25,9 @@ internal class PrologueHerController(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val saveChannel = Channel<HerState>(Channel.CONFLATED)
+    private val backgroundMutex = Mutex()
     private var streamJob: Job? = null
+    private var turnsSinceExtraction = 0
 
     var state by mutableStateOf(HerState())
         private set
@@ -52,6 +56,12 @@ internal class PrologueHerController(context: Context) {
         load()
     }
 
+    private suspend fun refreshVectorCache(current: HerState) {
+        val cache = PrologueHerStore.loadVectors(appContext)
+        val model = current.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
+        PrologueHerStores.vectorCache = PrologueHerVector.validate(cache, model)
+    }
+
     private fun load() {
         scope.launch {
             val loadedState = PrologueHerStore.load(appContext)
@@ -59,6 +69,7 @@ internal class PrologueHerController(context: Context) {
             state = loadedState
             apiKey = secrets.apiKey
             qqAppSecret = secrets.qqAppSecret
+            refreshVectorCache(loadedState)
             loaded = true
             if (state.settings.backgroundEnabled) {
                 PrologueHerService.start(appContext)
@@ -103,8 +114,17 @@ internal class PrologueHerController(context: Context) {
 
     fun saveCloud(cloud: HerCloudConfig, newApiKey: String) {
         if (newApiKey.isNotBlank()) apiKey = newApiKey.trim()
+        val previousModel = state.settings.cloud.embeddingModel
         update { it.copy(settings = it.settings.copy(cloud = cloud)) }
         persistSecrets()
+        if (previousModel != cloud.embeddingModel) {
+            scope.launch {
+                PrologueHerStores.vectorCache = HerVectorCache(
+                    embeddingModel = cloud.embeddingModel
+                )
+                PrologueHerStore.clearVectors(appContext)
+            }
+        }
     }
 
     fun saveApiKey(key: String) {
@@ -153,29 +173,86 @@ internal class PrologueHerController(context: Context) {
         update { it.copy(persona = persona) }
     }
 
-    fun addExample(example: HerExample) {
-        update { it.copy(examples = it.examples + example) }
+    // ---------- 风格样本 / 审核 ----------
+
+    fun addSample(sample: HerDialogueSample) {
+        update { current ->
+            current.copy(dialogueSamples = current.dialogueSamples + sample)
+        }
     }
 
-    fun replaceExample(example: HerExample) {
+    fun updateSample(sample: HerDialogueSample) {
         update { current ->
             current.copy(
-                examples = current.examples.map { if (it.id == example.id) example else it }
+                dialogueSamples = current.dialogueSamples.map {
+                    if (it.id == sample.id) sample else it
+                }
             )
         }
     }
 
-    fun deleteExample(id: String) {
-        update { current -> current.copy(examples = current.examples.filterNot { it.id == id }) }
+    fun deleteSample(id: String) {
+        update { current ->
+            current.copy(dialogueSamples = current.dialogueSamples.filterNot { it.id == id })
+        }
     }
 
-    fun toggleExampleStar(id: String) {
+    fun setSampleReview(id: String, status: String) {
+        if (status !in setOf("candidate", "approved", "rejected")) return
         update { current ->
             current.copy(
-                examples = current.examples.map {
-                    if (it.id == id) it.copy(starred = !it.starred) else it
+                dialogueSamples = current.dialogueSamples.map {
+                    if (it.id == id) it.copy(reviewStatus = status) else it
                 }
             )
+        }
+    }
+
+    /** 先完整解析校验，再一次性写入；失败不改旧样本。 */
+    fun importSamplesText(
+        text: String,
+        evaluation: Boolean = false,
+        onDone: (Boolean, String?) -> Unit
+    ) {
+        val parsed = runCatching { PrologueHerSampleImport.parseJsonl(text) }
+        val samples = parsed.getOrNull()
+        if (samples == null) {
+            onDone(false, parsed.exceptionOrNull()?.message ?: "导入失败")
+            return
+        }
+        var added = 0
+        update { current ->
+            if (evaluation) {
+                val result = PrologueHerSampleImport.merge(current.evaluationSamples, samples)
+                added = result.added
+                current.copy(evaluationSamples = result.samples)
+            } else {
+                val result = PrologueHerSampleImport.merge(current.dialogueSamples, samples)
+                added = result.added
+                current.copy(dialogueSamples = result.samples)
+            }
+        }
+        onDone(true, "已导入 $added 条" + if (evaluation) "负例（不进入检索）" else "样本")
+    }
+
+    fun importSamplesFromUri(
+        uri: Uri,
+        evaluation: Boolean = false,
+        onDone: (Boolean, String?) -> Unit
+    ) {
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        input.readBytes().toString(Charsets.UTF_8)
+                    }
+                }.getOrNull()
+            }
+            if (text == null) {
+                onDone(false, "读取文件失败")
+                return@launch
+            }
+            importSamplesText(text, evaluation, onDone)
         }
     }
 
@@ -184,7 +261,7 @@ internal class PrologueHerController(context: Context) {
         update { current ->
             current.copy(
                 memories = current.memories + HerMemory(
-                    kind = kind,
+                    kind = normalizeMemoryKind(kind),
                     content = content.trim(),
                     importance = importance.coerceIn(1, 5)
                 )
@@ -203,7 +280,7 @@ internal class PrologueHerController(context: Context) {
                     if (it.id == id) {
                         it.copy(
                             content = content.trim(),
-                            kind = kind,
+                            kind = normalizeMemoryKind(kind),
                             importance = importance.coerceIn(1, 5),
                             updatedAt = System.currentTimeMillis()
                         )
@@ -231,6 +308,8 @@ internal class PrologueHerController(context: Context) {
         pendingSelfContent = null
     }
 
+    // ---------- 正常聊天：1 次 Query Embedding + 2 次 LLM ----------
+
     /** 发送一条对话。UI 负责把输入框清空；这里保证不重复提交并保存。 */
     fun sendMessage(text: String) {
         val trimmed = text.trim()
@@ -240,15 +319,46 @@ internal class PrologueHerController(context: Context) {
             error = "请先在设定 → AI 连接里开启并填写 Base URL / 模型"
             return
         }
-        val baseState = state // buildMessages 自己追加当前用户消息，不把它当历史发两次
+        val baseState = state
+        val now = System.currentTimeMillis()
         val userMessage = HerChatMessage(role = "user", content = trimmed)
         val assistantMessage = HerChatMessage(role = "assistant", content = "")
         update { it.withMessage(userMessage).withMessage(assistantMessage) }
         streaming = true
         streamJob = scope.launch {
             val builder = StringBuilder()
+            var committed = false
             try {
-                PrologueHerAi.streamChat(baseState, apiKey, trimmed).collect { delta ->
+                // 1 次 Query Embedding；失败自动降级关键词。
+                val queryVector = if (PrologueHerAi.requiresEmbedding(baseState)) {
+                    PrologueHerVector.embed(baseState, apiKey, trimmed)
+                } else null
+                val history = baseState.messages.takeLast(HER_CHAT_CONTEXT_TURNS)
+                val recall = PrologueHerRetrieval.recall(baseState, trimmed, queryVector)
+                // 第 1 次 LLM：结构化决策。
+                val decision = PrologueHerAi.decide(
+                    state = baseState,
+                    apiKey = apiKey,
+                    query = trimmed,
+                    history = history,
+                    dynamic = baseState.dynamicState,
+                    recall = recall
+                )
+                val projected = PrologueHerStateEngine.project(baseState.dynamicState, decision, now)
+                // 根据决策检索 approved 样本。
+                val samples = PrologueHerRetrieval.selectSamples(baseState, trimmed, decision, queryVector)
+                // 第 2 次 LLM：正式回复，使用投影后的即时状态。
+                val messages = PrologueHerAi.buildFormalMessages(
+                    state = baseState,
+                    query = trimmed,
+                    userImages = emptyList(),
+                    history = history,
+                    dynamic = projected,
+                    recall = recall,
+                    samples = samples,
+                    decision = decision
+                )
+                PrologueHerAi.streamFormalReply(baseState, apiKey, messages).collect { delta ->
                     builder.append(delta)
                     update(persistNow = false) { current ->
                         current.copy(
@@ -263,16 +373,34 @@ internal class PrologueHerController(context: Context) {
                     removeMessage(assistantMessage.id)
                     error = "模型没有返回内容"
                 } else {
+                    val successAt = System.currentTimeMillis()
+                    val committedState = PrologueHerStateEngine.commit(projected, successAt)
+                    val recalledMemoryIds = recall.memories.map { it.id }.toSet()
+                    val recalledEventIds = recall.events.map { it.id }.toSet()
+                    val usedSampleIds = samples.map { it.id }.toSet()
                     update { current ->
                         current.copy(
                             messages = current.messages.map {
                                 if (it.id == assistantMessage.id) it.copy(content = content) else it
+                            },
+                            dynamicState = committedState,
+                            memories = current.memories.map {
+                                if (it.id in recalledMemoryIds) {
+                                    it.copy(lastUsedAt = successAt, updatedAt = successAt)
+                                } else it
+                            },
+                            events = current.events.map {
+                                if (it.id in recalledEventIds) it.copy(updatedAt = successAt) else it
+                            },
+                            dialogueSamples = current.dialogueSamples.map {
+                                if (it.id in usedSampleIds) it.copy(lastUsedAt = successAt) else it
                             }
                         )
                     }
+                    committed = true
                 }
             } catch (e: CancellationException) {
-                // 保留已生成的内容，停止按钮用
+                // 保留已生成的内容，停止按钮用；但不提交本轮状态变化。
                 throw e
             } catch (e: Throwable) {
                 removeMessage(assistantMessage.id)
@@ -281,6 +409,129 @@ internal class PrologueHerController(context: Context) {
                 streaming = false
                 streamJob = null
                 persist()
+                if (committed) {
+                    launchBackgroundAfterReply(trimmed)
+                }
+            }
+        }
+    }
+
+    private fun launchBackgroundAfterReply(query: String) {
+        val snapshot = state
+        turnsSinceExtraction++
+        scope.launch {
+            backgroundMutex.withLock {
+                runCatching { backfillVectors(snapshot) }
+            }
+        }
+        if (turnsSinceExtraction >= 6) {
+            turnsSinceExtraction = 0
+            scope.launch {
+                backgroundMutex.withLock {
+                    runCatching { extractInternal(auto = true, query = query) }
+                }
+            }
+        }
+        val lastReflection = snapshot.reflections.lastOrNull()?.createdAt ?: 0L
+        if (System.currentTimeMillis() - lastReflection > 7 * 86_400_000L &&
+            snapshot.memories.size + snapshot.events.size >= 10
+        ) {
+            scope.launch {
+                backgroundMutex.withLock {
+                    runCatching { generateReflectionInternal(snapshot) }
+                }
+            }
+        }
+    }
+
+    /** 后台补算文档向量；不在普通聊天的固定调用计数内。 */
+    private suspend fun backfillVectors(snapshot: HerState) {
+        val cloud = snapshot.settings.cloud
+        if (!cloud.embeddingEnabled || cloud.embeddingModel.isBlank()) return
+        val model = cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
+        val cache = PrologueHerStores.vectorCache
+        val missing = ArrayList<Triple<String, Pair<String, String>, String>>() // type, (id,hash), text
+        snapshot.memories.filter { it.content.isNotBlank() && it.supersededBy.isNullOrBlank() }
+            .forEach { memory ->
+                val hash = PrologueHerVector.memoryHash(memory)
+                if (PrologueHerVector.vectorFor(cache, "memory", memory.id, hash) == null) {
+                    missing += Triple("memory", memory.id to hash, memory.content)
+                }
+            }
+        snapshot.events.filter { it.summary.isNotBlank() }.forEach { event ->
+            val hash = PrologueHerVector.eventHash(event)
+            if (PrologueHerVector.vectorFor(cache, "event", event.id, hash) == null) {
+                missing += Triple("event", event.id to hash, event.summary)
+            }
+        }
+        snapshot.dialogueSamples.filter {
+            it.reviewStatus == "approved" && it.userText.isNotBlank() && it.herText.isNotBlank()
+        }.forEach { sample ->
+            val hash = PrologueHerVector.sampleHash(sample)
+            if (PrologueHerVector.vectorFor(cache, "sample", sample.id, hash) == null) {
+                missing += Triple("sample", sample.id to hash, sample.userText + "\n" + sample.herText)
+            }
+        }
+        if (missing.isEmpty()) return
+        val batch = missing.take(32)
+        val vectors = PrologueHerVector.embedBatch(snapshot, apiKey, batch.map { it.third }) ?: return
+        if (vectors.size != batch.size) return
+        val dimension = vectors.firstOrNull()?.size ?: 0
+        if (dimension <= 0) return
+        val validEntries = cache.entries.filter {
+            it.targetType in setOf("memory", "event", "sample") &&
+                it.vector.size == dimension &&
+                it.cacheVersion == HER_VECTOR_CACHE_VERSION
+        }.toMutableList()
+        batch.forEachIndexed { index, item ->
+            val (type, idHash) = item.second
+            validEntries.removeAll { it.targetType == type && it.id == idHash.first }
+            validEntries += HerVectorEntry(
+                id = idHash.first,
+                targetType = type,
+                contentHash = idHash.second,
+                generatedAt = System.currentTimeMillis(),
+                cacheVersion = HER_VECTOR_CACHE_VERSION,
+                vector = vectors[index]
+            )
+        }
+        val updated = HerVectorCache(
+            schemaVersion = HER_VECTOR_SCHEMA_VERSION,
+            embeddingModel = model,
+            dimension = dimension,
+            entries = validEntries
+        )
+        PrologueHerStores.vectorCache = updated
+        PrologueHerStore.saveVectors(appContext, updated)
+    }
+
+    /** 手动重建向量缓存。 */
+    fun rebuildVectors() {
+        if (busyLabel != null || streaming) return
+        if (!PrologueHerAi.isConfigured(state)) {
+            error = "请先在设定 → AI 连接里开启并填写模型"
+            return
+        }
+        val snapshot = state
+        busyLabel = "正在重建向量…"
+        error = null
+        scope.launch {
+            try {
+                backgroundMutex.withLock {
+                    PrologueHerStores.vectorCache = HerVectorCache(
+                        embeddingModel = snapshot.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
+                    )
+                    PrologueHerStore.clearVectors(appContext)
+                    backfillVectors(snapshot)
+                }
+                val cache = PrologueHerStores.vectorCache
+                if (cache.entries.isEmpty()) error = "向量没有生成出来，请检查 Embedding 配置"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                error = e.message ?: "重建向量失败"
+            } finally {
+                busyLabel = null
             }
         }
     }
@@ -387,52 +638,19 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
-    /** 把最近对话整理成长期记忆；只追加不重复的条目。 */
+    /** 把最近对话整理成长期记忆和事件；只追加不重复的条目。 */
     fun extractMemories() {
         if (busyLabel != null || streaming) return
         if (!PrologueHerAi.isConfigured(state)) {
             error = "请先在设定 → AI 连接里开启并填写模型"
             return
         }
-        val current = state
-        val transcript = current.messages.takeLast(24).joinToString("\n") {
-            (if (it.role == "user") "用户" else "她") + "：" + it.content
-        }.take(8_000)
-        val existing = current.memories.takeLast(20).joinToString("\n") { "- ${it.content}" }
-        val system = "你负责从对话中提取长期记忆。只输出一个 JSON 数组，不要 Markdown，不要解释。每个元素格式：" +
-            "{\"kind\":\"fact|preference|event|relationship|promise\",\"content\":\"一句中文事实\",\"importance\":1-5}。" +
-            "只提取对以后聊天有用、由用户亲口说或双方明确约定的事；不要编造。"
-        val prompt = buildString {
-            append("已有记忆（不要重复）：\n").append(existing.ifBlank { "（无）" }).append("\n\n")
-            append("最近的对话：\n").append(transcript).append("\n\n")
-            append("请输出记忆数组。")
-        }
         busyLabel = "正在整理记忆…"
+        error = null
         scope.launch {
             try {
-                val raw = PrologueHerAi.complete(current, apiKey, system, prompt, maxTokens = 900)
-                val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-                val array = JsonParser.parseString(cleaned).asJsonArray
-                val existingTexts = current.memories.map { it.content }.toMutableSet()
-                val additions = ArrayList<HerMemory>()
-                for (element in array) {
-                    if (!element.isJsonObject) continue
-                    val obj = element.asJsonObject
-                    val content = obj.get("content")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
-                    if (content.isBlank() || content in existingTexts) continue
-                    existingTexts += content
-                    additions += HerMemory(
-                        kind = obj.get("kind")?.asString?.takeIf { it in setOf("fact", "preference", "event", "relationship", "promise") } ?: "fact",
-                        content = content.take(300),
-                        importance = obj.get("importance")?.takeIf { !it.isJsonNull }?.asInt?.coerceIn(1, 5) ?: 3
-                    )
-                    if (additions.size >= 12) break
-                }
-                if (additions.isNotEmpty()) {
-                    update { it.copy(memories = (it.memories + additions).takeLast(500)) }
-                } else {
-                    error = "没有整理出新的记忆"
-                }
+                val message = extractInternal(auto = false, query = "")
+                if (message != null) error = message
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -440,6 +658,116 @@ internal class PrologueHerController(context: Context) {
             } finally {
                 busyLabel = null
             }
+        }
+    }
+
+    /**
+     * 返回 null 表示有新增；返回字符串表示没有新增时的提示。
+     */
+    private suspend fun extractInternal(auto: Boolean, query: String): String? {
+        val current = state
+        val transcript = current.messages.takeLast(if (auto) 16 else 24).joinToString("\n") {
+            (if (it.role == "user") "用户" else "她") + "：" + it.content
+        }.take(8_000)
+        if (transcript.isBlank()) return if (auto) null else "没有可整理的对话"
+        val existing = current.memories.takeLast(20).joinToString("\n") { "- ${it.content}" }
+        val events = current.events.takeLast(10).joinToString("\n") { "- ${it.summary}" }
+        val system = "你负责从对话中提取长期记忆和经历事件。只输出一个 JSON 对象，不要 Markdown，不要解释。格式：" +
+            "{\"memories\":[{\"kind\":\"fact|preference|event|relationship|promise|intention\",\"content\":\"一句中文事实\",\"importance\":1-5}]," +
+            "\"events\":[{\"summary\":\"一件发生过的事\",\"importance\":1-5}]}。" +
+            "只提取对以后聊天有用、由用户亲口说或双方明确约定的事；不要编造。没有就返回空数组。"
+        val prompt = buildString {
+            append("已有记忆（不要重复）：\n").append(existing.ifBlank { "（无）" }).append("\n\n")
+            append("已有事件（不要重复）：\n").append(events.ifBlank { "（无）" }).append("\n\n")
+            append("最近的对话：\n").append(transcript).append("\n\n")
+            if (query.isNotBlank()) append("最新消息：").append(query).append("\n")
+            append("请输出 JSON。")
+        }
+        val raw = PrologueHerAi.complete(current, apiKey, system, prompt, maxTokens = 1100)
+        val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val obj = runCatching { JsonParser.parseString(cleaned).asJsonObject }.getOrNull()
+            ?: return if (auto) null else "整理失败：返回格式不正确"
+        val memoryArray = obj.getAsJsonArray("memories") ?: com.google.gson.JsonArray()
+        val eventArray = obj.getAsJsonArray("events") ?: com.google.gson.JsonArray()
+        val existingTexts = current.memories.map { it.content }.toMutableSet()
+        val additions = ArrayList<HerMemory>()
+        for (element in memoryArray) {
+            if (!element.isJsonObject) continue
+            val item = element.asJsonObject
+            val content = item.get("content")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+            if (content.isBlank() || content in existingTexts) continue
+            existingTexts += content
+            additions += HerMemory(
+                kind = item.get("kind")?.takeIf { !it.isJsonNull }?.asString
+                    ?.let(::normalizeMemoryKind) ?: "fact",
+                content = content.take(300),
+                importance = item.get("importance")?.takeIf { !it.isJsonNull }?.asInt?.coerceIn(1, 5) ?: 3,
+                sourceMessageId = current.messages.lastOrNull()?.id,
+                occurredAt = System.currentTimeMillis(),
+                confidence = 0.8f,
+                userConfirmed = false
+            )
+            if (additions.size >= 12) break
+        }
+        val existingEventTexts = current.events.map { it.summary }.toMutableSet()
+        val eventAdditions = ArrayList<HerEvent>()
+        for (element in eventArray) {
+            if (!element.isJsonObject) continue
+            val item = element.asJsonObject
+            val summary = item.get("summary")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+            if (summary.isBlank() || summary in existingEventTexts) continue
+            existingEventTexts += summary
+            eventAdditions += HerEvent(
+                occurredAt = System.currentTimeMillis(),
+                summary = summary.take(300),
+                importance = item.get("importance")?.takeIf { !it.isJsonNull }?.asInt?.coerceIn(1, 5) ?: 3,
+                sourceMessageId = current.messages.lastOrNull()?.id
+            )
+            if (eventAdditions.size >= 8) break
+        }
+        if (additions.isEmpty() && eventAdditions.isEmpty()) {
+            return if (auto) null else "没有整理出新的记忆"
+        }
+        update { s ->
+            s.copy(
+                memories = (s.memories + additions).takeLast(500),
+                events = (s.events + eventAdditions).takeLast(500)
+            )
+        }
+        return null
+    }
+
+    private suspend fun generateReflectionInternal(snapshot: HerState) {
+        if (!PrologueHerAi.isConfigured(snapshot)) return
+        val now = System.currentTimeMillis()
+        val periodStart = snapshot.reflections.lastOrNull()?.periodEnd
+            ?: (now - 7 * 86_400_000L)
+        if (now - periodStart < 3 * 86_400_000L) return
+        val memories = snapshot.memories.takeLast(20)
+        val events = snapshot.events.takeLast(20)
+        if (memories.size + events.size < 10) return
+        val name = snapshot.persona.name.ifBlank { "她" }
+        val system = "你在帮$name 整理最近一段时间的自我反思。第一人称，简短，不空泛、不编造；只输出正文。"
+        val prompt = buildString {
+            append("周期：").append(periodStart).append(" → ").append(now).append("\n")
+            append("最近的记忆：\n")
+            memories.forEach { append("- ").append(it.content).append("\n") }
+            append("最近的事件：\n")
+            events.forEach { append("- ").append(it.summary).append("\n") }
+            append("请写一段 100-220 字的周期反思。")
+        }
+        val content = runCatching {
+            PrologueHerAi.complete(snapshot, apiKey, system, prompt, maxTokens = 500)
+        }.getOrNull()?.trim().orEmpty()
+        if (content.isBlank()) return
+        val reflection = HerReflection(
+            periodStart = periodStart,
+            periodEnd = now,
+            content = content,
+            sourceMemoryIds = memories.map { it.id }
+        )
+        update { s ->
+            s.copy(reflections = (s.reflections + reflection).takeLast(30))
         }
     }
 
@@ -475,6 +803,12 @@ internal class PrologueHerController(context: Context) {
             loaded = true
             error = null
             persist()
+            withContext(Dispatchers.IO) {
+                PrologueHerStore.clearVectors(appContext)
+                PrologueHerStores.vectorCache = HerVectorCache(
+                    embeddingModel = imported.settings.cloud.embeddingModel
+                )
+            }
             onDone(true, null)
         }
     }
@@ -496,7 +830,6 @@ internal class PrologueHerController(context: Context) {
                 return@launch
             }
             PrologueHerStore.backupBeforeImport(appContext)
-            // 保留本机的 API Key / QQ Secret
             state = imported
             persist()
             loaded = true

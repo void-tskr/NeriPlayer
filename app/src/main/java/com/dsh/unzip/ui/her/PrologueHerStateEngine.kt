@@ -1,0 +1,177 @@
+package com.dsh.unzip.ui.her
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+
+/**
+ * 决策 JSON 的确定性解析、状态投影、范围/幅度校验与本地衰减。
+ * 长期关系值不在这里由模型直接修改。
+ */
+internal object PrologueHerStateEngine {
+    private val replyLengths = setOf("short", "medium", "long")
+
+    internal fun defaultDecision(current: HerDynamicState): HerDecision = HerDecision(
+        scenario = "日常聊天",
+        behavior = "陪伴回应",
+        posture = current.interaction.posture.ifBlank { "平静" },
+        suggestedMood = current.mood.name.takeIf { it in HerMoodLabels } ?: "calm",
+        replyLength = "short",
+        recall = false,
+        comfort = false,
+        continueTopic = true,
+        jokeIntensity = 0,
+        reason = "默认决策",
+        stateDelta = HerStateDelta(suggestedMood = current.mood.name)
+    )
+
+    internal fun parseDecision(raw: String, current: HerDynamicState): HerDecision {
+        val default = defaultDecision(current)
+        val json = extractJsonObject(raw) ?: return default
+        return runCatching {
+            fun string(key: String): String? =
+                json.get(key)?.takeIf { !it.isJsonNull }?.let { runCatching { it.asString }.getOrNull() }
+            fun bool(key: String): Boolean? =
+                json.get(key)?.takeIf { !it.isJsonNull }?.let { runCatching { it.asBoolean }.getOrNull() }
+            fun int(key: String): Int? =
+                json.get(key)?.takeIf { !it.isJsonNull }?.let { runCatching { it.asInt }.getOrNull() }
+
+            val deltaJson = json.get("stateDelta")?.takeIf {
+                it.isJsonObject
+            }?.asJsonObject ?: JsonObject()
+            fun deltaString(key: String): String? =
+                deltaJson.get(key)?.takeIf { !it.isJsonNull }?.let { runCatching { it.asString }.getOrNull() }
+            fun deltaInt(key: String): Int? =
+                deltaJson.get(key)?.takeIf { !it.isJsonNull }?.let { runCatching { it.asInt }.getOrNull() }
+            fun deltaFloat(key: String): Float? =
+                deltaJson.get(key)?.takeIf { !it.isJsonNull }?.let { runCatching { it.asFloat }.getOrNull() }
+
+            val suggested = string("suggestedMood")
+                ?: deltaString("suggestedMood")
+                ?: deltaString("mood")
+                ?: default.suggestedMood
+            HerDecision(
+                scenario = string("scenario")?.trim()?.take(40).orEmpty().ifBlank { default.scenario },
+                behavior = string("behavior")?.trim()?.take(40).orEmpty().ifBlank { default.behavior },
+                posture = string("posture")?.trim()?.take(13).orEmpty().ifBlank { default.posture },
+                suggestedMood = suggested.takeIf { it in HerMoodLabels } ?: default.suggestedMood,
+                replyLength = string("replyLength")?.let { if (it in replyLengths) it else null }
+                    ?: default.replyLength,
+                recall = bool("recall") ?: false,
+                comfort = bool("comfort") ?: false,
+                continueTopic = bool("continueTopic") ?: false,
+                jokeIntensity = (int("jokeIntensity") ?: 0).coerceIn(0, 3),
+                reason = string("reason")?.trim()?.take(60).orEmpty(),
+                stateDelta = HerStateDelta(
+                    mood = deltaString("mood"),
+                    suggestedMood = deltaString("suggestedMood") ?: deltaString("mood"),
+                    moodIntensity = deltaInt("moodIntensity"),
+                    patience = deltaInt("patience"),
+                    posture = deltaString("posture"),
+                    topicInterest = deltaFloat("topicInterest"),
+                    temporaryGrudge = deltaFloat("temporaryGrudge"),
+                    jokeCooldownMinutes = deltaInt("jokeCooldownMinutes")
+                )
+            )
+        }.getOrNull() ?: default
+    }
+
+    private fun extractJsonObject(raw: String): JsonObject? {
+        var text = raw.trim()
+        if (text.startsWith("```")) {
+            text = text.removePrefix("```json").removePrefix("```").trim()
+            if (text.endsWith("```")) text = text.removeSuffix("```").trim()
+        }
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        return runCatching { JsonParser.parseString(text.substring(start, end + 1)).asJsonObject }.getOrNull()
+    }
+
+    internal fun project(
+        current: HerDynamicState,
+        decision: HerDecision,
+        now: Long = System.currentTimeMillis()
+    ): HerDynamicState {
+        val delta = decision.stateDelta
+        val moodName = (delta.suggestedMood ?: delta.mood ?: decision.suggestedMood)
+            .takeIf { it in HerMoodLabels } ?: current.mood.name.takeIf { it in HerMoodLabels } ?: "calm"
+        val nextIntensity = clampChange(
+            current.mood.intensity,
+            delta.moodIntensity ?: current.mood.intensity,
+            maxStep = 25,
+            min = 0,
+            max = 100
+        )
+        val nextPatience = clampChange(
+            current.mood.patience,
+            delta.patience ?: current.mood.patience,
+            maxStep = 20,
+            min = 0,
+            max = 100
+        )
+        val nextTopic = clampChangeFloat(
+            current.interaction.topicInterest,
+            delta.topicInterest ?: current.interaction.topicInterest,
+            maxStep = 0.30f,
+            min = 0f,
+            max = 1f
+        )
+        val nextGrudge = clampChangeFloat(
+            current.interaction.temporaryGrudge,
+            delta.temporaryGrudge ?: current.interaction.temporaryGrudge,
+            maxStep = 0.25f,
+            min = 0f,
+            max = 1f
+        )
+        val posture = (delta.posture ?: decision.posture).trim().take(12)
+            .ifBlank { current.interaction.posture.ifBlank { "平静" } }
+        val cooldown = when {
+            delta.jokeCooldownMinutes != null -> {
+                val minutes = delta.jokeCooldownMinutes.coerceIn(0, 24 * 60)
+                if (minutes <= 0) null else now + minutes * 60_000L
+            }
+            else -> current.interaction.jokeCooldownUntil
+        }
+        return current.copy(
+            mood = current.mood.copy(
+                name = moodName,
+                intensity = nextIntensity,
+                patience = nextPatience
+            ),
+            interaction = current.interaction.copy(
+                posture = posture,
+                topicInterest = nextTopic,
+                temporaryGrudge = nextGrudge,
+                jokeCooldownUntil = cooldown
+            ),
+            // relationship 不由本轮决策修改，长期变化留给反思/重要事件/用户确认。
+            updatedAt = now
+        )
+    }
+
+    /** 回复成功后提交，并只用本地规则做冷却/衰减/交互时间更新。 */
+    internal fun commit(projected: HerDynamicState, now: Long = System.currentTimeMillis()): HerDynamicState =
+        projected.copy(
+            mood = projected.mood.copy(
+                intensity = (projected.mood.intensity * 0.95f).toInt().coerceIn(0, 100),
+                patience = (projected.mood.patience + 2).coerceIn(0, 100)
+            ),
+            interaction = projected.interaction.copy(
+                topicInterest = (projected.interaction.topicInterest * 0.90f).coerceIn(0f, 1f),
+                temporaryGrudge = (projected.interaction.temporaryGrudge * 0.80f).coerceIn(0f, 1f),
+                lastInteractionAt = now,
+                lastActiveMessageAt = now
+            ),
+            updatedAt = now
+        )
+
+    private fun clampChange(current: Int, target: Int, maxStep: Int, min: Int, max: Int): Int {
+        val clampedTarget = target.coerceIn(min, max)
+        return clampedTarget.coerceIn(current - maxStep, current + maxStep).coerceIn(min, max)
+    }
+
+    private fun clampChangeFloat(current: Float, target: Float, maxStep: Float, min: Float, max: Float): Float {
+        val clampedTarget = target.coerceIn(min, max)
+        return clampedTarget.coerceIn(current - maxStep, current + maxStep).coerceIn(min, max)
+    }
+}

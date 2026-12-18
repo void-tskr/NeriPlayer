@@ -1,0 +1,174 @@
+package com.dsh.unzip.ui.her
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import kotlin.math.sqrt
+
+internal const val HER_VECTOR_SCHEMA_VERSION = 1
+internal const val HER_VECTOR_CACHE_VERSION = 1
+
+internal data class HerVectorEntry(
+    val id: String = "",
+    /** memory / event / sample */
+    val targetType: String = "memory",
+    val contentHash: String = "",
+    val generatedAt: Long = System.currentTimeMillis(),
+    val cacheVersion: Int = HER_VECTOR_CACHE_VERSION,
+    val vector: List<Float> = emptyList()
+)
+
+internal data class HerVectorCache(
+    val schemaVersion: Int = HER_VECTOR_SCHEMA_VERSION,
+    val embeddingModel: String = "BAAI/bge-m3",
+    val dimension: Int = 0,
+    val entries: List<HerVectorEntry> = emptyList()
+)
+
+internal object PrologueHerVector {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(40, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    /** 目标文本：记忆 content / 事件 summary / 样本 userText+herText。 */
+    internal fun contentOf(type: String, text: String): String = when (type) {
+        "sample" -> text
+        else -> text
+    }
+
+    internal fun memoryHash(memory: HerMemory): String = sha256(memory.content)
+    internal fun eventHash(event: HerEvent): String = sha256(event.summary)
+    internal fun sampleHash(sample: HerDialogueSample): String = sha256(sample.userText + "\n" + sample.herText)
+
+    internal fun sha256(text: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    internal fun isUsable(cache: HerVectorCache, model: String, dimension: Int): Boolean =
+        cache.embeddingModel == model &&
+            cache.dimension > 0 &&
+            cache.dimension == dimension &&
+            cache.schemaVersion == HER_VECTOR_SCHEMA_VERSION
+
+    /**
+     * 一次 Query Embedding。失败返回 null，由调用方降级关键词检索，不阻塞聊天。
+     */
+    internal suspend fun embed(
+        state: HerState,
+        apiKey: String,
+        text: String
+    ): List<Float>? = withContext(Dispatchers.IO) {
+        val cloud = state.settings.cloud
+        if (!cloud.embeddingEnabled || text.isBlank()) return@withContext null
+        val model = cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
+        val baseUrl = cloud.baseUrl.trim().trimEnd('/')
+        if (baseUrl.isEmpty()) return@withContext null
+        val url = if (baseUrl.endsWith("/embeddings")) baseUrl else "$baseUrl/embeddings"
+        runCatching {
+            val body = JsonObject().apply {
+                addProperty("model", model)
+                addProperty("input", text.take(4000))
+            }
+            val builder = Request.Builder()
+                .url(url)
+                .post(body.toString().toRequestBody(jsonMediaType))
+            if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey")
+            client.newCall(builder.build()).execute().use { response ->
+                val responseText = response.body?.string().orEmpty()
+                if (!response.isSuccessful) return@runCatching null
+                val root = JsonParser.parseString(responseText).asJsonObject
+                val data = root.getAsJsonArray("data")?.firstOrNull()?.asJsonObject
+                    ?: return@runCatching null
+                val array = data.getAsJsonArray("embedding") ?: return@runCatching null
+                array.mapNotNull { it.takeIf { e -> !e.isJsonNull }?.asFloat }
+                    .takeIf { it.isNotEmpty() }
+            }
+        }.getOrNull()
+    }
+
+    /** 批量补算文档向量（后台，不阻塞聊天）。 */
+    internal suspend fun embedBatch(
+        state: HerState,
+        apiKey: String,
+        texts: List<String>
+    ): List<List<Float>>? = withContext(Dispatchers.IO) {
+        if (texts.isEmpty()) return@withContext emptyList()
+        val cloud = state.settings.cloud
+        if (!cloud.embeddingEnabled) return@withContext null
+        val model = cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
+        val baseUrl = cloud.baseUrl.trim().trimEnd('/')
+        if (baseUrl.isEmpty()) return@withContext null
+        val url = if (baseUrl.endsWith("/embeddings")) baseUrl else "$baseUrl/embeddings"
+        runCatching {
+            val body = JsonObject().apply {
+                addProperty("model", model)
+                add("input", com.google.gson.JsonArray().apply {
+                    texts.forEach { add(it.take(4000)) }
+                })
+            }
+            val builder = Request.Builder()
+                .url(url)
+                .post(body.toString().toRequestBody(jsonMediaType))
+            if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey")
+            client.newCall(builder.build()).execute().use { response ->
+                val responseText = response.body?.string().orEmpty()
+                if (!response.isSuccessful) return@runCatching null
+                val root = JsonParser.parseString(responseText).asJsonObject
+                val data = root.getAsJsonArray("data") ?: return@runCatching null
+                val result = ArrayList<List<Float>>()
+                for (i in 0 until data.size()) {
+                    val item = data[i].asJsonObject
+                    val embedding = item.getAsJsonArray("embedding") ?: continue
+                    result += embedding.mapNotNull { it.takeIf { e -> !e.isJsonNull }?.asFloat }
+                }
+                result
+            }
+        }.getOrNull()
+    }
+
+    internal fun cosine(a: List<Float>, b: List<Float>): Float {
+        if (a.isEmpty() || a.size != b.size) return 0f
+        var dot = 0f
+        var na = 0f
+        var nb = 0f
+        for (i in a.indices) {
+            dot += a[i] * b[i]
+            na += a[i] * a[i]
+            nb += b[i] * b[i]
+        }
+        val denom = sqrt(na) * sqrt(nb)
+        return if (denom <= 0f) 0f else dot / denom
+    }
+
+    internal fun vectorFor(
+        cache: HerVectorCache,
+        type: String,
+        id: String,
+        contentHash: String
+    ): List<Float>? = cache.entries.firstOrNull {
+        it.targetType == type && it.id == id && it.contentHash == contentHash &&
+            it.cacheVersion == HER_VECTOR_CACHE_VERSION
+    }?.vector?.takeIf { it.isNotEmpty() }
+
+    /** 校验当前缓存是否仍匹配模型/维度，并丢弃失效条目。 */
+    internal fun validate(cache: HerVectorCache, model: String): HerVectorCache {
+        val entries = cache.entries.filter { it.cacheVersion == HER_VECTOR_CACHE_VERSION && it.vector.isNotEmpty() }
+        val dimension = entries.firstOrNull()?.vector?.size ?: 0
+        return if (cache.embeddingModel == model && cache.schemaVersion == HER_VECTOR_SCHEMA_VERSION) {
+            cache.copy(dimension = dimension, entries = entries)
+        } else {
+            HerVectorCache(embeddingModel = model, dimension = 0, entries = emptyList())
+        }
+    }
+}

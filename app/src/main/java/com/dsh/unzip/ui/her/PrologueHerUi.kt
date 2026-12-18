@@ -19,6 +19,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FormatQuote
@@ -39,8 +43,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import coil.compose.AsyncImage
+import android.util.Base64
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,11 +65,11 @@ internal object PrologueHerDockAnchor {
     var centerInWindow: Offset? = null
 }
 
-internal enum class HerTab(val label: String, val icon: ImageVector) {
-    Chat("对话", Icons.Outlined.ChatBubbleOutline),
-    Space("空间", Icons.Outlined.MenuBook),
-    Memory("记忆", Icons.Outlined.FormatQuote),
-    Settings("设定", Icons.Outlined.Tune)
+internal enum class HerTab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
+    Chat("对话", Icons.Outlined.ChatBubbleOutline, Icons.Filled.ChatBubble),
+    Space("空间", Icons.Outlined.MenuBook, Icons.Filled.MenuBook),
+    Memory("记忆", Icons.Outlined.FormatQuote, Icons.Filled.FormatQuote),
+    Settings("设定", Icons.Outlined.Tune, Icons.Filled.Tune)
 }
 
 internal val HerKindLabels = mapOf(
@@ -70,7 +77,8 @@ internal val HerKindLabels = mapOf(
     "preference" to "偏好",
     "event" to "经历",
     "relationship" to "关系",
-    "promise" to "约定"
+    "promise" to "约定",
+    "intention" to "计划"
 )
 
 @Composable
@@ -145,9 +153,15 @@ internal fun HerGlassCard(
 internal fun HerAvatar(
     name: String,
     modifier: Modifier = Modifier,
-    size: Dp = 36.dp
+    size: Dp = 36.dp,
+    avatarBase64: String = ""
 ) {
     val colors = MaterialTheme.colorScheme
+    val avatarBytes = androidx.compose.runtime.remember(avatarBase64) {
+        if (avatarBase64.isBlank()) null else runCatching {
+            Base64.decode(avatarBase64, Base64.DEFAULT)
+        }.getOrNull()
+    }
     Box(
         modifier = modifier
             .size(size)
@@ -163,12 +177,21 @@ internal fun HerAvatar(
             .border(1.dp, colors.onSurface.copy(alpha = 0.10f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = name.trim().take(1).ifBlank { "她" },
-            color = colors.onSurface,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = (size.value * 0.38f).sp
-        )
+        if (avatarBytes != null) {
+            AsyncImage(
+                model = avatarBytes,
+                contentDescription = "$name 的头像",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = name.trim().take(1).ifBlank { "她" },
+                color = colors.onSurface,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = (size.value * 0.38f).sp
+            )
+        }
     }
 }
 
@@ -209,12 +232,15 @@ internal fun HerDock(
                         contentAlignment = Alignment.Center
                     ) {
                         if (active) {
+                            // 与主 dock 一样使用中性选中胶囊，不用彩色底。
                             Box(
                                 Modifier
                                     .matchParentSize()
                                     .padding(2.dp)
                                     .background(
-                                        colors.secondaryContainer.copy(alpha = 0.92f),
+                                        colors.onSurface.copy(
+                                            alpha = if (colors.surface.luminance() < 0.5f) 0.12f else 0.07f
+                                        ),
                                         RoundedCornerShape(50)
                                     )
                             )
@@ -224,16 +250,17 @@ internal fun HerDock(
                             verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
                         ) {
                             Icon(
-                                tab.icon,
+                                if (active) tab.selectedIcon else tab.icon,
                                 contentDescription = tab.label,
-                                tint = if (active) colors.primary else colors.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
+                                tint = if (active) colors.primary else colors.onSurface.copy(alpha = 0.72f),
+                                modifier = Modifier.size(24.dp)
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 tab.label,
                                 fontSize = 10.5.sp,
-                                color = if (active) colors.primary else colors.onSurfaceVariant
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) colors.primary else colors.onSurface.copy(alpha = 0.72f)
                             )
                         }
                     }

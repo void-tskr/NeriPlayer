@@ -2,8 +2,9 @@ package com.dsh.unzip.ui.her
 
 import java.util.UUID
 
+internal const val HER_SCHEMA_VERSION = 2
 internal const val HER_CHAT_MAX_HISTORY = 60
-internal const val HER_CHAT_CONTEXT_TURNS = 20
+internal const val HER_CHAT_CONTEXT_TURNS = 40
 
 internal data class HerPersona(
     val name: String = "她",
@@ -11,9 +12,12 @@ internal data class HerPersona(
     val personality: String = "",
     val style: String = "",
     val boundaries: String = "",
-    val relationship: String = ""
+    val relationship: String = "",
+    /** 自定义头像：压缩后的 JPEG Base64；空 = 用名字首字。 */
+    val avatarBase64: String = ""
 )
 
+/** 1.3.0 的旧样本格式，只作为迁移 DTO 保留。 */
 internal data class HerExample(
     val id: String = newHerId("ex"),
     val userText: String = "",
@@ -38,13 +42,59 @@ internal data class HerChatMessage(
 
 internal data class HerMemory(
     val id: String = newHerId("mem"),
-    /** fact / preference / event / relationship / promise */
+    /** fact / preference / event / relationship / promise / intention，未知类型保留 */
     val kind: String = "fact",
     val content: String = "",
     val importance: Int = 3,
     val sourceMessageId: String? = null,
+    val occurredAt: Long? = null,
+    val confidence: Float = 1f,
+    val userConfirmed: Boolean = false,
+    val supersededBy: String? = null,
+    val lastUsedAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+internal data class HerEvent(
+    val id: String = newHerId("evt"),
+    val occurredAt: Long = System.currentTimeMillis(),
+    val summary: String = "",
+    val importance: Int = 3,
+    val sourceMessageId: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+internal data class HerReflection(
+    val id: String = newHerId("ref"),
+    val periodStart: Long = 0L,
+    val periodEnd: Long = 0L,
+    val content: String = "",
+    val sourceMemoryIds: List<String> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+internal data class HerDialogueSample(
+    val id: String = newHerId("sample"),
+    val userText: String = "",
+    val herText: String = "",
+    val tags: List<String> = emptyList(),
+    val starred: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val scenario: String = "",
+    val mood: String = "",
+    val relationStage: String = "",
+    val intensity: Int = 3,
+    val targetLength: Int = 0,
+    val behavior: String = "",
+    val containsFact: Boolean = false,
+    val rarity: Int = 1,
+    /** candidate / approved / rejected；只有 approved 进入检索 */
+    val reviewStatus: String = "candidate",
+    /** legacy_state / legacy_unknown / jsonl / manual / import 等 */
+    val source: String = "manual",
+    val lastUsedAt: Long? = null
 )
 
 internal data class HerDiary(
@@ -63,13 +113,70 @@ internal data class HerSelfVersion(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+internal data class HerMood(
+    /** calm / happy / excited / annoyed / sad / shy / serious */
+    val name: String = "calm",
+    val intensity: Int = 30,
+    val patience: Int = 70
+)
+
+internal data class HerInteraction(
+    val posture: String = "平静",
+    val topicInterest: Float = 0.5f,
+    val jokeCooldownUntil: Long? = null,
+    val temporaryGrudge: Float = 0f,
+    val lastInteractionAt: Long? = null,
+    val lastActiveMessageAt: Long? = null
+)
+
+internal data class HerRelationship(
+    val familiarity: Int = 0,
+    val trust: Int = 0,
+    val closeness: Int = 0
+)
+
+internal data class HerDynamicState(
+    val mood: HerMood = HerMood(),
+    val interaction: HerInteraction = HerInteraction(),
+    val relationship: HerRelationship = HerRelationship(),
+    val updatedAt: Long = 0L
+)
+
+internal data class HerStateDelta(
+    val mood: String? = null,
+    val suggestedMood: String? = null,
+    val moodIntensity: Int? = null,
+    val patience: Int? = null,
+    val posture: String? = null,
+    val topicInterest: Float? = null,
+    val temporaryGrudge: Float? = null,
+    val jokeCooldownMinutes: Int? = null
+)
+
+internal data class HerDecision(
+    val scenario: String = "日常聊天",
+    val behavior: String = "陪伴",
+    val posture: String = "平静",
+    val suggestedMood: String = "calm",
+    val replyLength: String = "short",
+    val recall: Boolean = false,
+    val comfort: Boolean = false,
+    val continueTopic: Boolean = false,
+    val jokeIntensity: Int = 0,
+    val reason: String = "",
+    val stateDelta: HerStateDelta = HerStateDelta()
+)
+
 internal data class HerCloudConfig(
     val enabled: Boolean = false,
     val baseUrl: String = "https://api.siliconflow.cn/v1",
     val model: String = "Qwen/Qwen3-14B",
     val temperature: Double = 0.8,
     val maxTokens: Int = 512,
-    val dailyLimit: Int = 0
+    val dailyLimit: Int = 0,
+    /** 向量检索；默认复用同一 Base URL 和 API Key。 */
+    val embeddingEnabled: Boolean = true,
+    val embeddingModel: String = "BAAI/bge-m3"
 )
 
 internal data class HerQQConfig(
@@ -77,10 +184,20 @@ internal data class HerQQConfig(
     val appId: String = "",
     val ownerOpenId: String = "",
     val activeEnabled: Boolean = false,
-    /** QQ 群聊 B 方案：只在被 @ 时回复，群上下文只存内存。 */
+    /** QQ 群聊：默认只处理被 @ 的消息。 */
     val groupEnabled: Boolean = false,
     /** 允许的群 group_openid，逗号分隔；留空时首个 @ 她的群会自动记入。 */
-    val groupWhitelist: String = ""
+    val groupWhitelist: String = "",
+    /** 接收群全量消息（QQ 平台需设为「获取全部消息」）；仅入群临时上下文。 */
+    val groupAllMessages: Boolean = false,
+    /** 群内未被 @ 时允许主动接话。 */
+    val groupActiveEnabled: Boolean = false,
+    /** 同一群两次主动接话的最短间隔（分钟）。 */
+    val groupActiveIntervalMinutes: Int = 60,
+    /** 每个群每天主动接话上限。 */
+    val groupActiveDailyLimit: Int = 10,
+    /** 每群保留的临时上下文条数。 */
+    val groupContextSize: Int = 20
 )
 
 internal data class HerSettings(
@@ -97,13 +214,22 @@ internal data class HerSettings(
 )
 
 internal data class HerState(
+    /** 1 = 1.3.0 之前（无字段），2 = 1.4.0 */
+    val schemaVersion: Int = HER_SCHEMA_VERSION,
     val persona: HerPersona = HerPersona(),
+    /** 旧样本；迁移后为空。 */
     val examples: List<HerExample> = emptyList(),
     val messages: List<HerChatMessage> = emptyList(),
     val memories: List<HerMemory> = emptyList(),
     val diaries: List<HerDiary> = emptyList(),
     val selfVersions: List<HerSelfVersion> = emptyList(),
-    val settings: HerSettings = HerSettings()
+    val settings: HerSettings = HerSettings(),
+    val dynamicState: HerDynamicState = HerDynamicState(),
+    val events: List<HerEvent> = emptyList(),
+    val reflections: List<HerReflection> = emptyList(),
+    val dialogueSamples: List<HerDialogueSample> = emptyList(),
+    /** 负例评估样本：独立保存，不进入正常检索，绝不是记忆。 */
+    val evaluationSamples: List<HerDialogueSample> = emptyList()
 )
 
 /** API Key 与 QQ AppSecret 这类密钥不进 state、不进导出包。 */
@@ -112,8 +238,35 @@ internal data class HerSecrets(
     val qqAppSecret: String = ""
 )
 
+internal val HerMoodLabels = linkedMapOf(
+    "calm" to "平静",
+    "happy" to "开心",
+    "excited" to "兴奋",
+    "annoyed" to "有点恼",
+    "sad" to "低落",
+    "shy" to "害羞",
+    "serious" to "认真"
+)
+
+internal val HerReviewLabels = linkedMapOf(
+    "candidate" to "候选",
+    "approved" to "已通过",
+    "rejected" to "已拒绝"
+)
+
 internal fun newHerId(prefix: String): String =
     prefix + "_" + UUID.randomUUID().toString().replace("-", "").take(20)
+
+internal fun normalizeMemoryKind(kind: String): String {
+    val trimmed = kind.trim()
+    if (trimmed.isEmpty()) return "fact"
+    return when (trimmed.lowercase()) {
+        "commitment" -> "promise"
+        "fact", "preference", "event", "relationship", "promise", "intention" -> trimmed.lowercase()
+        // 未知类型保留原值，不吞旧数据。
+        else -> trimmed
+    }
+}
 
 internal fun HerState.withMessage(message: HerChatMessage): HerState =
     copy(messages = (messages + message).takeLast(HER_CHAT_MAX_HISTORY))

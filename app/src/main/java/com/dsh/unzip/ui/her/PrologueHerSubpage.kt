@@ -1,6 +1,13 @@
 package com.dsh.unzip.ui.her
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,6 +68,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.google.gson.JsonParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import moe.ouom.neriplayer.ui.component.overlay.CleanAlertDialog
 
 @Composable
@@ -73,7 +85,7 @@ internal fun HerSubpage(
     val title = when (page) {
         "ai" -> "AI 连接"
         "persona" -> "人格"
-        "examples" -> "对话实例"
+        "examples" -> "风格样本"
         "qq" -> "QQ 机器人"
         "active" -> "主动提醒"
         "data" -> "数据"
@@ -123,6 +135,8 @@ private fun HerAiPage(controller: PrologueHerController) {
     var enabled by rememberSaveable { mutableStateOf(initial.enabled) }
     var baseUrl by rememberSaveable { mutableStateOf(initial.baseUrl) }
     var model by rememberSaveable { mutableStateOf(initial.model) }
+    var embeddingEnabled by rememberSaveable { mutableStateOf(initial.embeddingEnabled) }
+    var embeddingModel by rememberSaveable { mutableStateOf(initial.embeddingModel) }
     var apiKey by rememberSaveable { mutableStateOf("") }
     val keySaved = remember { controller.apiKeySaved() }
     Column(
@@ -175,6 +189,28 @@ private fun HerAiPage(controller: PrologueHerController) {
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
             )
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("启用向量记忆检索", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "复用上面的 Base URL 和 API Key；失败自动降级关键词",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = embeddingEnabled, onCheckedChange = { embeddingEnabled = it })
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = embeddingModel,
+                onValueChange = { embeddingModel = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Embedding 模型") },
+                placeholder = { Text("BAAI/bge-m3") },
+                supportingText = { Text("更换模型或维度后会自动重建向量缓存") }
+            )
         }
         Text(
             "Key 会加密保存在本机 Keystore，不写进导出的资料包。",
@@ -188,7 +224,9 @@ private fun HerAiPage(controller: PrologueHerController) {
                     initial.copy(
                         enabled = enabled,
                         baseUrl = baseUrl.trim(),
-                        model = model.trim()
+                        model = model.trim(),
+                        embeddingEnabled = embeddingEnabled,
+                        embeddingModel = embeddingModel.trim().ifBlank { "BAAI/bge-m3" }
                     ),
                     apiKey
                 )
@@ -203,6 +241,22 @@ private fun HerAiPage(controller: PrologueHerController) {
 private fun HerPersonaPage(controller: PrologueHerController) {
     val context = LocalContext.current
     val persona = controller.state.persona
+    val scope = rememberCoroutineScope()
+    val avatarLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val encoded = withContext(Dispatchers.IO) { encodeAvatarUri(context, uri) }
+                if (encoded == null) {
+                    Toast.makeText(context, "头像读取失败", Toast.LENGTH_SHORT).show()
+                } else {
+                    controller.savePersona(controller.state.persona.copy(avatarBase64 = encoded))
+                    Toast.makeText(context, "头像已保存", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
     var name by rememberSaveable { mutableStateOf(persona.name) }
     var identity by rememberSaveable { mutableStateOf(persona.identity) }
     var personality by rememberSaveable { mutableStateOf(persona.personality) }
@@ -225,6 +279,29 @@ private fun HerPersonaPage(controller: PrologueHerController) {
                 singleLine = true,
                 label = { Text("称呼") }
             )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HerAvatar(
+                    name = name.ifBlank { "她" },
+                    size = 56.dp,
+                    avatarBase64 = controller.state.persona.avatarBase64
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("自定义头像", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "只保存在本机，会一起加密和导出",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = { avatarLauncher.launch("image/*") }) { Text("选择图片") }
+                if (controller.state.persona.avatarBase64.isNotBlank()) {
+                    TextButton(onClick = {
+                        controller.savePersona(controller.state.persona.copy(avatarBase64 = ""))
+                    }) { Text("清除") }
+                }
+            }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = identity,
@@ -280,7 +357,8 @@ private fun HerPersonaPage(controller: PrologueHerController) {
                         personality = personality.trim(),
                         style = style.trim(),
                         boundaries = boundaries.trim(),
-                        relationship = relationship.trim()
+                        relationship = relationship.trim(),
+                        avatarBase64 = controller.state.persona.avatarBase64
                     )
                 )
                 Toast.makeText(context, "人格已保存", Toast.LENGTH_SHORT).show()
@@ -290,12 +368,65 @@ private fun HerPersonaPage(controller: PrologueHerController) {
     }
 }
 
+private fun encodeAvatarUri(context: Context, uri: Uri): String? {
+    val bytes = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+    }.getOrNull() ?: return null
+    val bitmap = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        ?: return null
+    val maxSide = 512
+    val scale = minOf(1f, maxSide.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1))
+    val scaled = if (scale < 1f) {
+        Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * scale).toInt().coerceAtLeast(1),
+            (bitmap.height * scale).toInt().coerceAtLeast(1),
+            true
+        )
+    } else bitmap
+    val output = ByteArrayOutputStream()
+    val ok = runCatching { scaled.compress(Bitmap.CompressFormat.JPEG, 85, output) }.getOrDefault(false)
+    if (!ok) return null
+    return Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+}
+
 @Composable
 private fun HerExamplesPage(controller: PrologueHerController) {
     val context = LocalContext.current
-    val examples = controller.state.examples
-    var editing by remember { mutableStateOf<HerExample?>(null) }
+    val all = controller.state.dialogueSamples
+    var filter by rememberSaveable { mutableStateOf("candidate") }
+    var editing by remember { mutableStateOf<HerDialogueSample?>(null) }
     var importDialog by remember { mutableStateOf(false) }
+    var importEvaluation by remember { mutableStateOf(false) }
+    val sampleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            controller.importSamplesFromUri(uri, evaluation = false) { ok, message ->
+                Toast.makeText(
+                    context,
+                    if (ok) (message ?: "已导入") else (message ?: "导入失败"),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+    val evaluationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            controller.importSamplesFromUri(uri, evaluation = true) { ok, message ->
+                Toast.makeText(
+                    context,
+                    if (ok) (message ?: "已导入") else (message ?: "导入失败"),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+    val filtered = all
+        .filter { filter == "all" || it.reviewStatus == filter }
+        .sortedByDescending { it.createdAt }
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp)
     ) {
@@ -307,18 +438,46 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            TextButton(onClick = { importDialog = true }) { Text("导入 JSONL") }
-            TextButton(onClick = { editing = HerExample() }) { Text("添加") }
+            TextButton(onClick = { importDialog = true; importEvaluation = false }) { Text("导入 JSONL") }
+            TextButton(onClick = { editing = HerDialogueSample() }) { Text("添加") }
         }
-        if (examples.isEmpty()) {
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "只有「已通过」的样本会进入聊天检索；候选和负例都不会被自动启用。",
+            fontSize = 11.5.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("candidate", "approved", "rejected", "all").forEach { key ->
+                val label = when (key) {
+                    "all" -> "全部"
+                    else -> HerReviewLabels[key] ?: key
+                }
+                val count = if (key == "all") all.size else all.count { it.reviewStatus == key }
+                HerChip("$label $count", filter == key, { filter = key })
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { sampleLauncher.launch(arrayOf("*/*")) }) { Text("从文件导入") }
+            TextButton(onClick = { evaluationLauncher.launch(arrayOf("*/*")) }) { Text("导入负例") }
+        }
+        if (filtered.isEmpty()) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(top = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("还没有对话实例", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (all.isEmpty()) "还没有风格样本" else "这个分组里没有样本",
+                    style = MaterialTheme.typography.titleMedium
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "选几段能代表她口吻的对白，聊天时会抽 2–4 组给她参考。",
+                    "导入 40 条新样本会先成为候选，逐条审核通过后才会生效。",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -331,46 +490,65 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                     .padding(top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                examples.forEach { example ->
-                    HerExampleCard(
-                        example = example,
-                        onStar = { controller.toggleExampleStar(example.id) },
-                        onEdit = { editing = example },
-                        onDelete = { controller.deleteExample(example.id) }
+                filtered.forEach { sample ->
+                    HerSampleCard(
+                        sample = sample,
+                        onReview = { status -> controller.setSampleReview(sample.id, status) },
+                        onEdit = { editing = sample },
+                        onDelete = { controller.deleteSample(sample.id) }
                     )
                 }
                 Spacer(Modifier.height(20.dp))
             }
         }
     }
-    editing?.let { example ->
-        var userText by remember(example.id) { mutableStateOf(example.userText) }
-        var assistantText by remember(example.id) { mutableStateOf(example.assistantText) }
-        var tags by remember(example.id) { mutableStateOf(example.tags.joinToString(", ")) }
-        var starred by remember(example.id) { mutableStateOf(example.starred) }
-        val isNew = examples.none { it.id == example.id }
+
+    editing?.let { sample ->
+        var userText by remember(sample.id) { mutableStateOf(sample.userText) }
+        var herText by remember(sample.id) { mutableStateOf(sample.herText) }
+        var tags by remember(sample.id) { mutableStateOf(sample.tags.joinToString(", ")) }
+        var scenario by remember(sample.id) { mutableStateOf(sample.scenario) }
+        var mood by remember(sample.id) { mutableStateOf(sample.mood) }
+        var behavior by remember(sample.id) { mutableStateOf(sample.behavior) }
+        var relationStage by remember(sample.id) { mutableStateOf(sample.relationStage) }
+        var intensity by remember(sample.id) { mutableStateOf(sample.intensity.toString()) }
+        var status by remember(sample.id) { mutableStateOf(sample.reviewStatus) }
+        var starred by remember(sample.id) { mutableStateOf(sample.starred) }
+        var containsFact by remember(sample.id) { mutableStateOf(sample.containsFact) }
+        val isNew = all.none { it.id == sample.id }
         CleanAlertDialog(
             onDismissRequest = { editing = null },
-            title = { Text(if (isNew) "添加对话实例" else "编辑对话实例") },
+            title = { Text(if (isNew) "添加风格样本" else "审核 / 编辑样本") },
             text = {
-                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
                     OutlinedTextField(
                         value = userText,
                         onValueChange = { userText = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("你") },
                         minLines = 2,
-                        maxLines = 5
+                        maxLines = 4
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
-                        value = assistantText,
-                        onValueChange = { assistantText = it },
+                        value = herText,
+                        onValueChange = { herText = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("她") },
                         minLines = 3,
-                        maxLines = 8
+                        maxLines = 6
                     )
+                    Spacer(Modifier.height(8.dp))
+                    Text("审核状态", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HerReviewLabels.forEach { (key, label) ->
+                            HerChip(label, status == key, { status = key })
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = tags,
@@ -380,23 +558,82 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                         label = { Text("标签（逗号分隔）") }
                     )
                     Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = scenario,
+                        onValueChange = { scenario = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("场景 scenario") }
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = mood,
+                        onValueChange = { mood = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("情绪 mood") }
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = behavior,
+                        onValueChange = { behavior = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("行为 behavior") }
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = relationStage,
+                            onValueChange = { relationStage = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("关系阶段") }
+                        )
+                        OutlinedTextField(
+                            value = intensity,
+                            onValueChange = { intensity = it.filter(Char::isDigit) },
+                            modifier = Modifier.width(96.dp),
+                            singleLine = true,
+                            label = { Text("强度 1-5") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("标星", fontSize = 13.sp, modifier = Modifier.weight(1f))
                         Switch(checked = starred, onCheckedChange = { starred = it })
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("包含事实", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = containsFact, onCheckedChange = { containsFact = it })
+                    }
+                    Text(
+                        "来源：${sample.source}" + if (isNew) "" else " · 修改不会自动改变通过状态，请在保存前确认。",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = userText.isNotBlank() && assistantText.isNotBlank(),
+                    enabled = userText.isNotBlank() && herText.isNotBlank(),
                     onClick = {
-                        val updated = example.copy(
+                        val updated = sample.copy(
                             userText = userText.trim(),
-                            assistantText = assistantText.trim(),
+                            herText = herText.trim(),
                             tags = tags.split(',', '，').map { it.trim() }.filter { it.isNotBlank() },
-                            starred = starred
+                            scenario = scenario.trim(),
+                            mood = mood.trim(),
+                            behavior = behavior.trim(),
+                            relationStage = relationStage.trim(),
+                            intensity = intensity.toIntOrNull()?.coerceIn(1, 5) ?: sample.intensity,
+                            starred = starred,
+                            containsFact = containsFact,
+                            reviewStatus = status,
+                            source = if (isNew) "manual" else sample.source
                         )
-                        if (isNew) controller.addExample(updated) else controller.replaceExample(updated)
+                        if (isNew) controller.addSample(updated) else controller.updateSample(updated)
                         editing = null
                     }
                 ) { Text("保存") }
@@ -407,64 +644,64 @@ private fun HerExamplesPage(controller: PrologueHerController) {
             modifier = Modifier
         )
     }
+
     if (importDialog) {
         var text by remember { mutableStateOf("") }
         var errorText by remember { mutableStateOf<String?>(null) }
         CleanAlertDialog(
             onDismissRequest = { importDialog = false },
-            title = { Text("导入 JSONL") },
+            title = { Text(if (importEvaluation) "导入负例评估样本" else "导入 JSONL 样本") },
             text = {
                 Column {
+                    Text(
+                        if (importEvaluation) {
+                            "负例只用于评估，独立保存，不进入正常检索，也绝不会变成记忆。"
+                        } else {
+                            "支持旧格式 user/assistant 与新格式 userText/herText；缺失状态默认候选，旧格式强制候选。"
+                        },
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
                         value = text,
                         onValueChange = { text = it; errorText = null },
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 5,
                         maxLines = 10,
-                        placeholder = { Text("每行一个 JSON：\n{\"user\":\"…\",\"assistant\":\"…\",\"tags\":[\"日常\"],\"star\":true}") }
+                        placeholder = {
+                            Text("每行一个 JSON：\n{\"userText\":\"…\",\"herText\":\"…\",\"scenario\":\"日常\",\"reviewStatus\":\"candidate\"}")
+                        }
                     )
                     if (errorText != null) {
                         Spacer(Modifier.height(6.dp))
                         Text(errorText!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                     }
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(onClick = {
+                        if (importEvaluation) {
+                            evaluationLauncher.launch(arrayOf("*/*"))
+                        } else {
+                            sampleLauncher.launch(arrayOf("*/*"))
+                        }
+                        importDialog = false
+                    }) { Text("改为从文件选择") }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                    if (lines.isEmpty()) {
+                    if (text.lines().none { it.isNotBlank() }) {
                         errorText = "没有可导入的行"
                         return@TextButton
                     }
-                    val added = ArrayList<HerExample>()
-                    for ((idx, line) in lines.withIndex()) {
-                        val obj = runCatching { JsonParser.parseString(line).asJsonObject }.getOrNull()
-                        if (obj == null) {
-                            errorText = "第 ${idx + 1} 行不是 JSON 对象"
-                            return@TextButton
+                    controller.importSamplesText(text, evaluation = importEvaluation) { ok, message ->
+                        if (ok) {
+                            Toast.makeText(context, message ?: "已导入", Toast.LENGTH_SHORT).show()
+                            importDialog = false
+                        } else {
+                            errorText = message ?: "导入失败"
                         }
-                        val user = obj.get("user")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
-                        val assistant = obj.get("assistant")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
-                        if (user.isBlank() || assistant.isBlank()) {
-                            errorText = "第 ${idx + 1} 行缺少 user 或 assistant"
-                            return@TextButton
-                        }
-                        val tags = runCatching {
-                            obj.getAsJsonArray("tags")?.mapNotNull {
-                                it.takeIf { e -> !e.isJsonNull }?.asString
-                            }.orEmpty()
-                        }.getOrDefault(emptyList())
-                        val star = obj.get("star")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
-                        added += HerExample(
-                            userText = user,
-                            assistantText = assistant,
-                            tags = tags,
-                            starred = star
-                        )
                     }
-                    added.forEach(controller::addExample)
-                    Toast.makeText(context, "已导入 ${added.size} 组实例", Toast.LENGTH_SHORT).show()
-                    importDialog = false
                 }) { Text("导入") }
             },
             dismissButton = { TextButton(onClick = { importDialog = false }) { Text("取消") } },
@@ -476,9 +713,9 @@ private fun HerExamplesPage(controller: PrologueHerController) {
 }
 
 @Composable
-private fun HerExampleCard(
-    example: HerExample,
-    onStar: () -> Unit,
+private fun HerSampleCard(
+    sample: HerDialogueSample,
+    onReview: (String) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -487,23 +724,18 @@ private fun HerExampleCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("你", fontSize = 11.sp, color = colors.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = onStar, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    if (example.starred) Icons.Outlined.Star else Icons.Outlined.StarBorder,
-                    contentDescription = if (example.starred) "取消标星" else "标星",
-                    tint = if (example.starred) colors.primary else colors.onSurfaceVariant,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-            IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Outlined.Edit, contentDescription = "编辑", modifier = Modifier.size(18.dp))
-            }
-            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除", modifier = Modifier.size(18.dp))
-            }
+            Text(
+                HerReviewLabels[sample.reviewStatus] ?: sample.reviewStatus,
+                fontSize = 10.5.sp,
+                color = if (sample.reviewStatus == "approved") colors.primary else colors.onSurfaceVariant,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(colors.secondaryContainer.copy(alpha = 0.65f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            )
         }
         Text(
-            example.userText,
+            sample.userText,
             fontSize = 14.sp,
             lineHeight = 21.sp,
             color = colors.onSurface
@@ -512,15 +744,26 @@ private fun HerExampleCard(
         Text("她", fontSize = 11.sp, color = colors.onSurfaceVariant)
         Spacer(Modifier.height(3.dp))
         Text(
-            example.assistantText,
+            sample.herText,
             fontSize = 14.sp,
             lineHeight = 21.sp,
             color = colors.onSurface
         )
-        if (example.tags.isNotEmpty()) {
+        val meta = listOf(sample.scenario, sample.mood, sample.behavior, sample.relationStage)
+            .filter { it.isNotBlank() }
+        if (meta.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                meta.joinToString(" · "),
+                fontSize = 11.sp,
+                lineHeight = 17.sp,
+                color = colors.onSurfaceVariant
+            )
+        }
+        if (sample.tags.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                example.tags.take(4).forEach { tag ->
+                sample.tags.take(4).forEach { tag ->
                     Text(
                         "#$tag",
                         fontSize = 10.5.sp,
@@ -532,6 +775,28 @@ private fun HerExampleCard(
                     )
                 }
             }
+        }
+        Spacer(Modifier.height(2.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            when (sample.reviewStatus) {
+                "candidate" -> {
+                    TextButton(onClick = { onReview("approved") }) { Text("通过") }
+                    TextButton(onClick = { onReview("rejected") }) { Text("拒绝") }
+                }
+                "rejected" -> {
+                    TextButton(onClick = { onReview("approved") }) { Text("通过") }
+                    TextButton(onClick = { onReview("candidate") }) { Text("回到候选") }
+                }
+                "approved" -> {
+                    TextButton(onClick = { onReview("rejected") }) { Text("拒绝") }
+                    TextButton(onClick = { onReview("candidate") }) { Text("撤回") }
+                }
+            }
+            TextButton(onClick = onEdit) { Text("编辑") }
+            TextButton(onClick = onDelete) { Text("删除") }
         }
     }
 }
@@ -547,6 +812,11 @@ private fun HerQqPage(controller: PrologueHerController) {
     var active by rememberSaveable { mutableStateOf(qq.activeEnabled) }
     var groupEnabled by rememberSaveable { mutableStateOf(qq.groupEnabled) }
     var groupWhitelist by rememberSaveable { mutableStateOf(qq.groupWhitelist) }
+    var groupAllMessages by rememberSaveable { mutableStateOf(qq.groupAllMessages) }
+    var groupActiveEnabled by rememberSaveable { mutableStateOf(qq.groupActiveEnabled) }
+    var groupActiveInterval by rememberSaveable { mutableIntStateOf(qq.groupActiveIntervalMinutes) }
+    var groupActiveDailyLimit by rememberSaveable { mutableIntStateOf(qq.groupActiveDailyLimit) }
+    var groupContextSize by rememberSaveable { mutableIntStateOf(qq.groupContextSize) }
     val secretSaved = remember { controller.qqSecretSaved() }
     Column(
         modifier = Modifier
@@ -583,14 +853,38 @@ private fun HerQqPage(controller: PrologueHerController) {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("群聊：只回 @她", fontSize = 13.sp)
+                    Text("启用群聊", fontSize = 13.sp)
                     Text(
-                        "群消息只留内存上下文，不写私聊记录、记忆和日记",
+                        "群聊有独立临时状态和上下文；不写私聊记录、记忆、事件和日记",
                         fontSize = 11.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Switch(checked = groupEnabled, onCheckedChange = { groupEnabled = it })
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("接收群全量消息", fontSize = 13.sp)
+                    Text(
+                        "QQ 平台群消息范围需设为「获取全部消息」；否则只处理 @",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = groupAllMessages, onCheckedChange = { groupAllMessages = it })
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("未 @ 时允许主动接话", fontSize = 13.sp)
+                    Text(
+                        "按下面的间隔和每日上限控制，只发送群消息",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = groupActiveEnabled, onCheckedChange = { groupActiveEnabled = it })
             }
         }
         HerGlassCard {
@@ -631,9 +925,37 @@ private fun HerQqPage(controller: PrologueHerController) {
                     Text("留空会自动记下第一个 @她的群；群上下文只在内存，服务重启即清空")
                 }
             )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = groupActiveInterval.toString(),
+                    onValueChange = { groupActiveInterval = it.filter(Char::isDigit).toIntOrNull() ?: 1 },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("主动接话间隔（分钟）") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+                OutlinedTextField(
+                    value = groupActiveDailyLimit.toString(),
+                    onValueChange = { groupActiveDailyLimit = it.filter(Char::isDigit).toIntOrNull() ?: 1 },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("每群每日上限") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = groupContextSize.toString(),
+                onValueChange = { groupContextSize = it.filter(Char::isDigit).toIntOrNull() ?: 4 },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("每群临时上下文条数（4-60）") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+            )
         }
         Text(
-            "QQ 官方接口需要 q.qq.com 的 AppID/AppSecret 并完成平台配置。主动消息受平台频率与用户开关限制；群聊只响应 @她，群消息不进入私聊数据库、记忆或日记。",
+            "QQ 官方接口需要 q.qq.com 的 AppID/AppSecret 并完成平台配置。主动消息受平台频率与用户开关限制。群聊使用独立临时上下文和临时状态：不读、不写私聊的记忆、事件、日记与聊天记录；全量消息和未 @ 主动接话需 QQ 平台允许。",
             fontSize = 11.5.sp,
             lineHeight = 18.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -648,7 +970,12 @@ private fun HerQqPage(controller: PrologueHerController) {
                         ownerOpenId = owner.trim(),
                         activeEnabled = active,
                         groupEnabled = groupEnabled,
-                        groupWhitelist = groupWhitelist.trim()
+                        groupWhitelist = groupWhitelist.trim(),
+                        groupAllMessages = groupAllMessages,
+                        groupActiveEnabled = groupActiveEnabled,
+                        groupActiveIntervalMinutes = groupActiveInterval.coerceIn(1, 24 * 60),
+                        groupActiveDailyLimit = groupActiveDailyLimit.coerceIn(1, 100),
+                        groupContextSize = groupContextSize.coerceIn(4, 60)
                     ),
                     secret
                 )
@@ -663,8 +990,8 @@ private fun HerQqPage(controller: PrologueHerController) {
 private fun HerActivePage(controller: PrologueHerController) {
     val context = LocalContext.current
     val settings = controller.state.settings
-    var intervalHours by rememberSaveable {
-        mutableIntStateOf((settings.activeIntervalMinutes / 60).coerceAtLeast(1))
+    var intervalMinutes by rememberSaveable {
+        mutableIntStateOf(settings.activeIntervalMinutes.coerceAtLeast(15))
     }
     var dailyLimit by rememberSaveable { mutableIntStateOf(settings.activeDailyLimit) }
     var quietStart by rememberSaveable { mutableIntStateOf(settings.activeQuietStart) }
@@ -687,12 +1014,12 @@ private fun HerActivePage(controller: PrologueHerController) {
             )
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(
-                value = intervalHours.toString(),
-                onValueChange = { intervalHours = it.filter(Char::isDigit).toIntOrNull() ?: 1 },
+                value = intervalMinutes.toString(),
+                onValueChange = { intervalMinutes = it.filter(Char::isDigit).toIntOrNull() ?: 15 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("主动间隔（小时，1–24）") },
-                supportingText = { Text("距上次聊天和上次主动消息都超过这个时间") },
+                label = { Text("主动间隔（分钟，15–1440）") },
+                supportingText = { Text("距上次聊天和上次主动消息都超过这个时间；最短 15 分钟") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
             )
             Spacer(Modifier.height(8.dp))
@@ -701,7 +1028,7 @@ private fun HerActivePage(controller: PrologueHerController) {
                 onValueChange = { dailyLimit = it.filter(Char::isDigit).toIntOrNull() ?: 1 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("每日上限（次，1–10）") },
+                label = { Text("每日上限（次，1–50）") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
             )
             Spacer(Modifier.height(8.dp))
@@ -728,8 +1055,8 @@ private fun HerActivePage(controller: PrologueHerController) {
                 onClick = {
                     controller.saveSettings(
                         controller.state.settings.copy(
-                            activeIntervalMinutes = intervalHours.coerceIn(1, 24) * 60,
-                            activeDailyLimit = dailyLimit.coerceIn(1, 10),
+                            activeIntervalMinutes = intervalMinutes.coerceIn(15, 24 * 60),
+                            activeDailyLimit = dailyLimit.coerceIn(1, 50),
                             activeQuietStart = quietStart.coerceIn(0, 23),
                             activeQuietEnd = quietEnd.coerceIn(0, 23)
                         )
@@ -765,11 +1092,12 @@ private fun HerDataPage(
         HerGlassCard {
             Text("她的资料", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
-            Text("对话 ${state.messages.size} 条 · 记忆 ${state.memories.size} 条 · 日记 ${state.diaries.size} 篇 · 自述 ${state.selfVersions.size} 版", fontSize = 13.sp, lineHeight = 21.sp)
+            Text("对话 ${state.messages.size} 条 · 记忆 ${state.memories.size} 条 · 事件 ${state.events.size} 条 · 日记 ${state.diaries.size} 篇", fontSize = 13.sp, lineHeight = 21.sp)
             Spacer(Modifier.height(4.dp))
             Text(
-                "示例 ${state.examples.size} 组 · 人格 1 份",
+                "样本 ${state.dialogueSamples.size} 条（已通过 ${state.dialogueSamples.count { it.reviewStatus == "approved" }}） · 负例 ${state.evaluationSamples.size} 条 · 反思 ${state.reflections.size} 条 · 自述 ${state.selfVersions.size} 版 · 人格 1 份",
                 fontSize = 13.sp,
+                lineHeight = 20.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -778,7 +1106,7 @@ private fun HerDataPage(
             modifier = Modifier.fillMaxWidth().height(48.dp)
         ) { Text("导出全部资料（ZIP）") }
         Text(
-            "导出包包含人格、示例、聊天、记忆、日记和自述；不包含 API Key、QQ Secret 和本机密钥。",
+            "导出包包含人格、头像、样本、聊天、记忆、事件、反思、日记和自述；不包含 API Key、QQ Secret、本机密钥和可重建的向量缓存。",
             fontSize = 11.5.sp,
             lineHeight = 18.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -788,6 +1116,18 @@ private fun HerDataPage(
             onClick = onImport,
             modifier = Modifier.fillMaxWidth().height(48.dp)
         ) { Text("导入资料包") }
+        Spacer(Modifier.height(4.dp))
+        TextButton(
+            onClick = { controller.rebuildVectors() },
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) { Text("重建向量缓存") }
+        Text(
+            "向量缓存可以随时重建；重建会按当前 Embedding 模型重新计算记忆、事件和已通过样本。",
+            fontSize = 11.5.sp,
+            lineHeight = 18.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
         Text(
             "导入前会自动保留当前数据备份；导入不会覆盖你的模型 Key。",
             fontSize = 11.5.sp,

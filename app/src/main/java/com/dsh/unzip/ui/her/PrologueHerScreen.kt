@@ -296,7 +296,7 @@ private fun HerHeader(
                 .clickable(role = Role.Button, onClick = onAvatarClick),
             contentAlignment = Alignment.Center
         ) {
-            HerAvatar(name = name, size = 36.dp)
+            HerAvatar(name = name, size = 36.dp, avatarBase64 = controller.state.persona.avatarBase64)
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
@@ -453,7 +453,7 @@ private fun HerChatTab(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            HerAvatar(name = name, size = 76.dp)
+            HerAvatar(name = name, size = 76.dp, avatarBase64 = controller.state.persona.avatarBase64)
             Spacer(Modifier.height(18.dp))
             Text(
                 if (configured) "她还没开口" else "她还没醒来",
@@ -502,7 +502,7 @@ private fun HerChatTab(
                         if (!isMe) {
                             val showAvatar = previous == null || previous.role != "assistant" || showDay
                             if (showAvatar) {
-                                HerAvatar(name = name, size = 26.dp)
+                                HerAvatar(name = name, size = 26.dp, avatarBase64 = controller.state.persona.avatarBase64)
                             } else {
                                 Spacer(Modifier.width(26.dp))
                             }
@@ -985,7 +985,7 @@ private fun HerSettingsTab(
         item {
             HerGlassCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    HerAvatar(name = name, size = 64.dp)
+                    HerAvatar(name = name, size = 64.dp, avatarBase64 = controller.state.persona.avatarBase64)
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(name, style = MaterialTheme.typography.headlineSmall, color = colors.onSurface)
@@ -1017,8 +1017,8 @@ private fun HerSettingsTab(
                 )
                 HerSettingRow(
                     icon = Icons.Outlined.ChatBubbleOutline,
-                    title = "对话实例",
-                    subtitle = "${state.examples.size} 组示例 · 给她参考语气",
+                    title = "风格样本",
+                    subtitle = "${state.dialogueSamples.count { it.reviewStatus == "approved" }} 条已通过 · ${state.dialogueSamples.count { it.reviewStatus == "candidate" }} 条候选",
                     onClick = { onOpenSubpage("examples") }
                 )
                 HerSettingRow(
@@ -1057,7 +1057,7 @@ private fun HerSettingsTab(
                 HerSettingRow(
                     icon = Icons.Outlined.Notifications,
                     title = "提醒频率",
-                    subtitle = "每 ${state.settings.activeIntervalMinutes / 60} 小时 · 每日 ${state.settings.activeDailyLimit} 次 · 免打扰 ${state.settings.activeQuietStart}:00–${state.settings.activeQuietEnd}:00",
+                    subtitle = "每 ${if (state.settings.activeIntervalMinutes % 60 == 0) "${state.settings.activeIntervalMinutes / 60} 小时" else "${state.settings.activeIntervalMinutes} 分钟"} · 每日 ${state.settings.activeDailyLimit} 次 · 免打扰 ${state.settings.activeQuietStart}:00–${state.settings.activeQuietEnd}:00",
                     onClick = { onOpenSubpage("active") }
                 )
                 HerSettingRow(

@@ -18,7 +18,6 @@ import okhttp3.Response
 import java.io.IOException
 import java.time.Duration
 import java.time.Instant
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -30,7 +29,8 @@ internal data class HerPromptMessage(
 )
 
 /**
- * OpenAI 兼容 Chat Completions 客户端。只用序自己的设置，不依赖后端。
+ * OpenAI 兼容 Chat Completions 客户端。正常聊天：1 次 Query Embedding +
+ * 2 次 LLM（结构化决策 + 正式回复）。
  */
 internal object PrologueHerAi {
     private val gson = Gson()
@@ -46,14 +46,12 @@ internal object PrologueHerAi {
         return cloud.enabled && cloud.baseUrl.isNotBlank() && cloud.model.isNotBlank()
     }
 
-    internal fun buildMessages(
-        state: HerState,
-        userText: String,
-        userImages: List<String> = emptyList()
-    ): List<HerPromptMessage> {
+    internal fun requiresEmbedding(state: HerState): Boolean =
+        state.settings.cloud.embeddingEnabled && state.settings.cloud.embeddingModel.isNotBlank()
+
+    private fun personaHeader(state: HerState, now: java.time.ZonedDateTime): String {
         val persona = state.persona
         val name = persona.name.ifBlank { "她" }
-        val now = java.time.ZonedDateTime.now()
         val formatter = DateTimeFormatter.ofPattern("yyyy年M月d日 EEEE HH:mm", Locale.CHINA)
         val sb = StringBuilder()
         sb.append("你是").append(name).append("。\n")
@@ -63,32 +61,179 @@ internal object PrologueHerAi {
         if (persona.boundaries.isNotBlank()) sb.append("边界：").append(persona.boundaries).append("\n")
         if (persona.relationship.isNotBlank()) sb.append("你和用户的关系：").append(persona.relationship).append("\n")
         sb.append("现在是 ").append(now.format(formatter)).append("。\n")
-        val last = state.messages.lastOrNull { it.role == "assistant" || it.role == "user" }
-        if (last != null) {
-            val gap = Duration.between(Instant.ofEpochMilli(last.createdAt), Instant.now())
-            if (!gap.isNegative) {
-                sb.append("你们上次说话是").append(formatGap(gap)).append("前。\n")
-            }
-        }
-        val memories = pickMemories(state, userText)
-        if (memories.isNotEmpty()) {
-            sb.append("你记得这些片段（自然时使用，不要逐条复述）：\n")
-            memories.forEach { sb.append("- ").append(it.content).append("\n") }
-        }
-        val examples = pickExamples(state)
-        if (examples.isNotEmpty()) {
-            sb.append("以下是说话示例，只用来参考口吻，不是真实发生过的历史：\n")
-            examples.forEach {
-                sb.append("用户：").append(it.userText).append("\n")
-                sb.append("你：").append(it.assistantText).append("\n")
-            }
-        }
-        sb.append("请用自然、简短的日常对话回应，不要输出 Markdown 语法或长篇分点。")
+        return sb.toString()
+    }
 
-        val result = ArrayList<HerPromptMessage>(state.messages.size + 3)
+    private fun gapLine(history: List<HerChatMessage>): String {
+        val last = history.lastOrNull { it.role == "assistant" || it.role == "user" } ?: return ""
+        val gap = Duration.between(Instant.ofEpochMilli(last.createdAt), Instant.now())
+        return if (gap.isNegative) "" else "你们上次说话是${formatGap(gap)}前。\n"
+    }
+
+    private fun formatGap(gap: Duration): String = when {
+        gap.toMinutes() < 1 -> "刚刚"
+        gap.toHours() < 1 -> "${gap.toMinutes()} 分钟"
+        gap.toDays() < 1 -> "${gap.toHours()} 小时"
+        else -> "${gap.toDays()} 天"
+    }
+
+    private fun transcript(messages: List<HerChatMessage>, limit: Int): String =
+        messages.filter { it.content.isNotBlank() && it.role in setOf("user", "assistant") }
+            .takeLast(limit)
+            .joinToString("\n") {
+                (if (it.role == "user") "用户" else "她") + "：" + it.content
+            }.take(8_000)
+
+    private fun dynamicLine(dynamic: HerDynamicState): String {
+        val mood = HerMoodLabels[dynamic.mood.name] ?: dynamic.mood.name
+        val interaction = dynamic.interaction
+        val relationship = dynamic.relationship
+        return buildString {
+            append("当前情绪：").append(mood)
+            append("（强度 ").append(dynamic.mood.intensity).append("/100，耐心 ")
+                .append(dynamic.mood.patience).append("/100）\n")
+            append("此刻姿态：").append(interaction.posture.ifBlank { "平静" })
+            append("；话题兴趣 ").append(formatPercent(interaction.topicInterest))
+            append("；临时不悦 ").append(formatPercent(interaction.temporaryGrudge))
+            if ((interaction.jokeCooldownUntil ?: 0L) > System.currentTimeMillis()) {
+                append("；玩笑冷却中")
+            }
+            append("\n")
+            append("长期关系：熟悉度 ").append(relationship.familiarity)
+                .append("，信任 ").append(relationship.trust)
+                .append("，亲近 ").append(relationship.closeness).append("\n")
+        }
+    }
+
+    private fun formatPercent(value: Float): String =
+        "${(value.coerceIn(0f, 1f) * 100).toInt()}%"
+
+    internal fun buildDecisionMessages(
+        state: HerState,
+        query: String,
+        history: List<HerChatMessage>,
+        dynamic: HerDynamicState,
+        recall: HerRecall
+    ): List<HerPromptMessage> {
+        val now = java.time.ZonedDateTime.now()
+        val name = state.persona.name.ifBlank { "她" }
+        val system = buildString {
+            append("你是").append(name).append("的回应决策器。分析当前情绪、长期关系、记忆和最近对话，")
+            append("决定这一轮该怎么回应。只输出一个 JSON 对象，不要 Markdown，不要解释。\n")
+            append("JSON 字段：scenario（场景，短词）、behavior（行为，短词）、posture（姿态，短词）、")
+            append("suggestedMood（calm/happy/excited/annoyed/sad/shy/serious 之一）、")
+            append("replyLength（short/medium/long）、recall（是否适合提起记忆）、comfort（是否安慰）、")
+            append("continueTopic（是否延续话题）、jokeIntensity（0-3）、reason（一句理由）、")
+            append("stateDelta（本轮状态变化，可省略或只填少量字段）：")
+            append("suggestedMood、moodIntensity(0-100)、patience(0-100)、posture、")
+            append("topicInterest(0-1)、temporaryGrudge(0-1)、jokeCooldownMinutes(0-1440)。\n")
+            append("规则：不要编造记忆；没有具体事由就正常聊天；stateDelta 要保守，单次变化小；")
+            append("长期关系值（familiarity/trust/closeness）不能由你修改。")
+        }
+        val prompt = buildString {
+            append(personaHeader(state, now))
+            append(gapLine(history))
+            append(dynamicLine(dynamic))
+            if (recall.memories.isNotEmpty()) {
+                append("可能用得上的记忆：\n")
+                recall.memories.forEach { append("- ").append(it.content).append("\n") }
+            }
+            if (recall.events.isNotEmpty()) {
+                append("可能用得上的经历：\n")
+                recall.events.forEach { append("- ").append(it.summary).append("\n") }
+            }
+            val text = transcript(history, 20)
+            if (text.isNotBlank()) append("最近对话：\n").append(text).append("\n")
+            append("新消息：").append(query.ifBlank { "[用户发来图片]" }).append("\n")
+            append("请输出这一轮的回应决策 JSON。")
+        }
+        return listOf(
+            HerPromptMessage("system", system),
+            HerPromptMessage("user", prompt)
+        )
+    }
+
+    internal suspend fun decide(
+        state: HerState,
+        apiKey: String,
+        query: String,
+        history: List<HerChatMessage>,
+        dynamic: HerDynamicState,
+        recall: HerRecall
+    ): HerDecision {
+        if (!isConfigured(state)) return defaultDecision(dynamic)
+        val messages = buildDecisionMessages(state, query, history, dynamic, recall)
+        val raw = runCatching {
+            val builder = StringBuilder()
+            streamMessages(
+                baseUrl = state.settings.cloud.baseUrl,
+                apiKey = apiKey,
+                model = state.settings.cloud.model,
+                messages = messages,
+                temperature = 0.2,
+                maxTokens = 320
+            ).collect { builder.append(it) }
+            builder.toString()
+        }.getOrNull()
+        if (raw.isNullOrBlank()) return defaultDecision(dynamic)
+        return PrologueHerStateEngine.parseDecision(raw, dynamic)
+    }
+
+    private fun defaultDecision(dynamic: HerDynamicState): HerDecision =
+        PrologueHerStateEngine.defaultDecision(dynamic)
+
+    internal fun buildFormalMessages(
+        state: HerState,
+        query: String,
+        userImages: List<String>,
+        history: List<HerChatMessage>,
+        dynamic: HerDynamicState,
+        recall: HerRecall,
+        samples: List<HerDialogueSample>,
+        decision: HerDecision
+    ): List<HerPromptMessage> {
+        val now = java.time.ZonedDateTime.now()
+        val persona = state.persona
+        val name = persona.name.ifBlank { "她" }
+        val sb = StringBuilder()
+        sb.append(personaHeader(state, now))
+        sb.append(gapLine(history))
+        sb.append(dynamicLine(dynamic))
+        sb.append("这一轮的决定：场景=").append(decision.scenario)
+            .append("，行为=").append(decision.behavior)
+            .append("，姿态=").append(decision.posture)
+            .append("，回应长度=").append(
+                when (decision.replyLength) {
+                    "medium" -> "适中"
+                    "long" -> "稍长"
+                    else -> "简短"
+                }
+            )
+            .append("，回忆=").append(if (decision.recall) "是" else "否")
+            .append("，安慰=").append(if (decision.comfort) "是" else "否")
+            .append("，延续话题=").append(if (decision.continueTopic) "是" else "否")
+            .append("，玩笑强度=").append(decision.jokeIntensity).append("。\n")
+        if (recall.memories.isNotEmpty()) {
+            sb.append("你记得这些片段（自然时使用，不要逐条复述）：\n")
+            recall.memories.forEach { sb.append("- ").append(it.content).append("\n") }
+        }
+        if (recall.events.isNotEmpty()) {
+            sb.append("你们之间发生过这些事（只作参考，别编造细节）：\n")
+            recall.events.forEach { sb.append("- ").append(it.summary).append("\n") }
+        }
+        if (samples.isNotEmpty()) {
+            sb.append("以下是说话示例，只用来参考口吻，不是真实发生过的历史：\n")
+            samples.forEach {
+                sb.append("用户：").append(it.userText).append("\n")
+                sb.append("你：").append(it.herText).append("\n")
+            }
+        }
+        sb.append("请用自然、简短的日常对话回应，不要输出 Markdown 语法或长篇分点；")
+        sb.append("不要声称记得没有给出的事实，不要编造经历；不要提到自己是 AI。")
+
+        val result = ArrayList<HerPromptMessage>(history.size + 3)
         result += HerPromptMessage("system", sb.toString())
-        state.messages
-            .filter { it.content.isNotBlank() && it.role in setOf("user", "assistant") }
+        history.filter { it.content.isNotBlank() && it.role in setOf("user", "assistant") }
             .takeLast(HER_CHAT_CONTEXT_TURNS)
             .forEach {
                 result += HerPromptMessage(
@@ -99,62 +244,24 @@ internal object PrologueHerAi {
             }
         result += HerPromptMessage(
             role = "user",
-            content = userText.ifBlank { if (userImages.isNotEmpty()) "[用户发来图片]" else "" },
+            content = query.ifBlank { if (userImages.isNotEmpty()) "[用户发来图片]" else "" },
             images = userImages.take(4)
         )
         return result
     }
 
-    private fun formatGap(gap: Duration): String = when {
-        gap.toMinutes() < 1 -> "刚刚"
-        gap.toHours() < 1 -> "${gap.toMinutes()} 分钟"
-        gap.toDays() < 1 -> "${gap.toHours()} 小时"
-        else -> "${gap.toDays()} 天"
-    }
-
-    private fun pickExamples(state: HerState): List<HerExample> {
-        if (state.examples.isEmpty()) return emptyList()
-        val starred = state.examples.filter { it.starred && it.userText.isNotBlank() && it.assistantText.isNotBlank() }
-        val other = state.examples.filterNot { it.starred && it.userText.isNotBlank() && it.assistantText.isNotBlank() }
-            .filter { it.userText.isNotBlank() && it.assistantText.isNotBlank() }
-        return (starred + other).take(4)
-    }
-
-    private fun pickMemories(state: HerState, query: String): List<HerMemory> {
-        if (state.memories.isEmpty()) return emptyList()
-        val normalizedQuery = query.filterNot { it.isWhitespace() }
-        fun score(memory: HerMemory): Double {
-            val text = memory.content
-            var overlap = 0
-            if (normalizedQuery.length >= 2 && text.isNotBlank()) {
-                for (i in 0 until normalizedQuery.length - 1) {
-                    val pair = normalizedQuery.substring(i, i + 2)
-                    if (text.contains(pair)) overlap++
-                }
-            }
-            val ageDays = ((System.currentTimeMillis() - memory.updatedAt) / 86_400_000.0).coerceAtLeast(0.0)
-            return overlap * 1.5 + memory.importance * 0.35 + 1.0 / (1.0 + ageDays / 14.0)
-        }
-        return state.memories.sortedByDescending(::score).take(6)
-    }
-
-    internal fun streamChat(
+    internal fun streamFormalReply(
         state: HerState,
         apiKey: String,
-        userText: String,
-        images: List<String> = emptyList()
-    ): Flow<String> {
-        val cloud = state.settings.cloud
-        val messages = buildMessages(state, userText, images)
-        return streamMessages(
-            baseUrl = cloud.baseUrl,
-            apiKey = apiKey,
-            model = cloud.model,
-            messages = messages,
-            temperature = cloud.temperature,
-            maxTokens = cloud.maxTokens
-        )
-    }
+        messages: List<HerPromptMessage>
+    ): Flow<String> = streamMessages(
+        baseUrl = state.settings.cloud.baseUrl,
+        apiKey = apiKey,
+        model = state.settings.cloud.model,
+        messages = messages,
+        temperature = state.settings.cloud.temperature,
+        maxTokens = state.settings.cloud.maxTokens
+    )
 
     internal fun streamMessages(
         baseUrl: String,
@@ -279,7 +386,7 @@ internal object PrologueHerAi {
         return if (trimmed.endsWith("/chat/completions")) trimmed else "$trimmed/chat/completions"
     }
 
-    /** 不要求流式的后台任务（日记、记忆整理、自述）也复用 SSE 客户端，避免两套解析。 */
+    /** 不要求流式的后台任务（日记、记忆整理、自述、反思）也复用 SSE 客户端。 */
     internal suspend fun complete(
         state: HerState,
         apiKey: String,

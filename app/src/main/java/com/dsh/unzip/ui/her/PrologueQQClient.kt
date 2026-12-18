@@ -31,7 +31,9 @@ internal data class QqGroupIncomingMessage(
     val memberOpenId: String,
     val content: String,
     val msgId: String,
-    val images: List<String> = emptyList()
+    val images: List<String> = emptyList(),
+    /** true = 群里 @ 了她；false = 全量群消息（未 @）。 */
+    val atMe: Boolean = true
 )
 
 /**
@@ -223,7 +225,8 @@ internal class PrologueQQClient(
                     }
                 }
             }
-            "GROUP_AT_MESSAGE_CREATE" -> {
+            "GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE" -> {
+                val atMe = type == "GROUP_AT_MESSAGE_CREATE"
                 val groupOpenId = data.optString("group_openid")
                 val author = data.optJSONObject("author")
                 val memberOpenId = author?.optString("member_openid").orEmpty()
@@ -244,7 +247,8 @@ internal class PrologueQQClient(
                                     memberOpenId = memberOpenId,
                                     content = content,
                                     msgId = msgId,
-                                    images = images
+                                    images = images,
+                                    atMe = atMe
                                 )
                             )
                         }.onFailure { onStatus("处理群消息失败：${it.message}") }
