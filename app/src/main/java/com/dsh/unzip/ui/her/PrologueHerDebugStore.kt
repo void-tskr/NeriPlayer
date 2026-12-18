@@ -83,11 +83,16 @@ internal object PrologueHerDebugStore {
             ?.filter { it.isFile && it.name.endsWith(".enc") }
             ?.sortedByDescending { it.name }
             ?: return
-        var total = files.sumOf { it.length() }
-        files.forEachIndexed { index, file ->
-            if (index >= MAX_TRACES || total > MAX_TOTAL_BYTES) {
+        var kept = 0
+        var keptBytes = 0L
+        files.forEach { file ->
+            val size = file.length()
+            // 保留最新的日志，超限时从最旧的开始删；至少保留最新一条。
+            if (kept >= MAX_TRACES || (kept > 0 && keptBytes + size > MAX_TOTAL_BYTES)) {
                 runCatching { file.delete() }
-                total -= file.length()
+            } else {
+                kept++
+                keptBytes += size
             }
         }
     }
