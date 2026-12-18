@@ -274,14 +274,20 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
-    fun addMemory(content: String, kind: String = "fact", importance: Int = 3) {
+    fun addMemory(
+        content: String,
+        kind: String = "fact",
+        importance: Int = 3,
+        confirmed: Boolean = true
+    ) {
         if (content.isBlank()) return
         update { current ->
             current.copy(
                 memories = current.memories + HerMemory(
                     kind = normalizeMemoryKind(kind),
                     content = content.trim(),
-                    importance = importance.coerceIn(1, 5)
+                    importance = importance.coerceIn(1, 5),
+                    userConfirmed = confirmed
                 )
             )
         }
@@ -291,7 +297,13 @@ internal class PrologueHerController(context: Context) {
         update { current -> current.copy(memories = current.memories.filterNot { it.id == id }) }
     }
 
-    fun updateMemory(id: String, content: String, kind: String, importance: Int) {
+    fun updateMemory(
+        id: String,
+        content: String,
+        kind: String,
+        importance: Int,
+        confirmed: Boolean = true
+    ) {
         update { current ->
             current.copy(
                 memories = current.memories.map {
@@ -300,6 +312,7 @@ internal class PrologueHerController(context: Context) {
                             content = content.trim(),
                             kind = normalizeMemoryKind(kind),
                             importance = importance.coerceIn(1, 5),
+                            userConfirmed = confirmed,
                             updatedAt = System.currentTimeMillis()
                         )
                     } else it

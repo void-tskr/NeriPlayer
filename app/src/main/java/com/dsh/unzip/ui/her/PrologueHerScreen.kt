@@ -765,6 +765,11 @@ private fun HerMemoryTab(controller: PrologueHerController) {
                         fontSize = 11.5.sp,
                         color = colors.onSurfaceVariant
                     )
+                    Text(
+                        "主动消息只引用已确认的记忆",
+                        fontSize = 10.5.sp,
+                        color = colors.onSurfaceVariant
+                    )
                 }
                 IconButton(onClick = { memoryDialog = HerMemory() }) {
                     Icon(Icons.Outlined.Add, contentDescription = "添加记忆", tint = colors.onSurfaceVariant)
@@ -829,11 +834,11 @@ private fun HerMemoryTab(controller: PrologueHerController) {
             memory = editing,
             isNew = state.memories.none { it.id == editing.id },
             onDismiss = { memoryDialog = null },
-            onSave = { content, dialogKind, importance ->
+            onSave = { content, dialogKind, importance, confirmed ->
                 if (state.memories.none { it.id == editing.id }) {
-                    controller.addMemory(content, dialogKind, importance)
+                    controller.addMemory(content, dialogKind, importance, confirmed)
                 } else {
-                    controller.updateMemory(editing.id, content, dialogKind, importance)
+                    controller.updateMemory(editing.id, content, dialogKind, importance, confirmed)
                 }
                 memoryDialog = null
             },
@@ -886,6 +891,12 @@ private fun HerMemoryCard(memory: HerMemory, onClick: () -> Unit) {
                 fontSize = 10.5.sp,
                 color = colors.onSurfaceVariant
             )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (memory.userConfirmed) "已确认" else "未确认",
+                fontSize = 10.5.sp,
+                color = if (memory.userConfirmed) colors.primary else colors.onSurfaceVariant
+            )
             Spacer(Modifier.weight(1f))
             Text(herShortDate(memory.updatedAt), fontSize = 10.5.sp, color = colors.onSurfaceVariant)
         }
@@ -897,13 +908,16 @@ private fun HerMemoryDialog(
     memory: HerMemory,
     isNew: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String, Int) -> Unit,
+    onSave: (String, String, Int, Boolean) -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     var content by remember(memory.id) { mutableStateOf(memory.content) }
     var kind by remember(memory.id) { mutableStateOf(memory.kind) }
     var importance by remember(memory.id) { mutableIntStateOf(memory.importance) }
+    var confirmed by remember(memory.id) {
+        mutableStateOf(if (isNew) true else memory.userConfirmed)
+    }
     CleanAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (isNew) "添加记忆" else "这件事") },
@@ -945,10 +959,25 @@ private fun HerMemoryDialog(
                         }
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("我确认这是真的", fontSize = 13.sp, color = colors.onSurface)
+                        Text(
+                            "只有确认过的记忆，主动消息才会引用",
+                            fontSize = 10.5.sp,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = confirmed, onCheckedChange = { confirmed = it })
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(content, kind, importance) }, enabled = content.isNotBlank()) {
+            TextButton(
+                onClick = { onSave(content, kind, importance, confirmed) },
+                enabled = content.isNotBlank()
+            ) {
                 Text("保存")
             }
         },

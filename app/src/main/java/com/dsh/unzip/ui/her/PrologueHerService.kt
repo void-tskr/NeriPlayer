@@ -439,34 +439,9 @@ class PrologueHerService : Service() {
         val lastProactiveAt = prefs.getLong(KEY_LAST_PROACTIVE, 0L)
         if (System.currentTimeMillis() - lastProactiveAt < intervalMs) return
         val name = state.persona.name.ifBlank { "她" }
-        val memories = state.memories.filter { it.supersededBy.isNullOrBlank() }
-            .sortedByDescending { it.importance }.take(5)
-            .joinToString("\n") { "- ${it.content}" }
-        val recent = state.messages.takeLast(6).joinToString("\n") {
-            (if (it.role == "user") "用户" else name) + "：" + it.content
-        }
-        val system = "你是$name。现在你想主动给用户发一条很短的消息。不要解释，不要提到自己是 AI，只输出这一句话。" +
-            "只能使用下面给出的记忆和最近对话里确实存在的事；没有任何具体事由时，只发一句自然的问候，" +
-            "不要编造过去发生的事、约定或共同经历。"
-        val prompt = buildString {
-            append("现在时间：").append(now.format(DateTimeFormatter.ofPattern("M月d日 HH:mm")))
-            if (lastMessageAt > 0) {
-                append("\n上次聊天：").append(
-                    Instant.ofEpochMilli(lastMessageAt).atZone(ZoneId.systemDefault())
-                        .format(DateTimeFormatter.ofPattern("M月d日 HH:mm"))
-                )
-            }
-            if (memories.isNotBlank()) append("\n你记得的事：\n").append(memories)
-            if (recent.isNotBlank()) append("\n最近对话：\n").append(recent)
-            append("\n请写一句主动消息，短一点，像突然想起他。")
-        }
-        val text = try {
-            PrologueHerAi.complete(state, secrets.apiKey, system, prompt, temperature = 0.8, maxTokens = 200)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            return
-        }
+        // 不再让模型自由写主动消息：只引用用户确认过的记忆，否则发固定问候。
+        val draft = PrologueHerProactive.compose(state)
+        val text = draft.text
         if (text.isBlank()) return
         val qq = state.settings.qq
         val canQq = qq.enabled && qq.ownerOpenId.isNotBlank() && qq.activeEnabled && qqClient != null
@@ -476,17 +451,25 @@ class PrologueHerService : Service() {
         if (!sentQq) {
             postMessageNotification(name, text)
         }
-        PrologueHerStore.save(
-            this,
-            state.withMessage(
-                HerChatMessage(
-                    role = "assistant",
-                    content = text,
-                    source = if (sentQq) "qq" else "local",
-                    proactive = true
-                )
+        val sentAt = System.currentTimeMillis()
+        val withMessage = state.withMessage(
+            HerChatMessage(
+                role = "assistant",
+                content = text,
+                source = if (sentQq) "qq" else "local",
+                proactive = true
             )
         )
+        val updated = if (draft.memoryId != null) {
+            withMessage.copy(
+                memories = withMessage.memories.map {
+                    if (it.id == draft.memoryId) it.copy(lastUsedAt = sentAt) else it
+                }
+            )
+        } else {
+            withMessage
+        }
+        PrologueHerStore.save(this, updated)
         prefs.edit()
             .putString(KEY_PROACTIVE_DATE, today)
             .putInt(KEY_PROACTIVE_COUNT, count + 1)
