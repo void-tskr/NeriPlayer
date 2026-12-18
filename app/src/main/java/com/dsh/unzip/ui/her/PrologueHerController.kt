@@ -460,11 +460,13 @@ internal class PrologueHerController(context: Context) {
                         durationMs = decisionCall.durationMs,
                         success = decisionCall.llmSuccess && decisionCall.parseValid,
                         error = decisionCall.error,
-                        degraded = !decisionCall.llmSuccess || !decisionCall.parseValid,
-                        detail = if (decisionCall.llmSuccess && decisionCall.parseValid) {
-                            "JSON 有效"
-                        } else {
-                            "使用默认决策"
+                        degraded = !decisionCall.llmSuccess || !decisionCall.parseValid ||
+                            decisionCall.warnings.isNotEmpty(),
+                        detail = when {
+                            !decisionCall.llmSuccess || !decisionCall.parseValid -> "使用默认决策"
+                            decisionCall.warnings.isNotEmpty() ->
+                                "JSON 有效，warnings=${decisionCall.warnings.size}"
+                            else -> "JSON 有效"
                         }
                     )
                 )
@@ -476,6 +478,7 @@ internal class PrologueHerController(context: Context) {
                     it.decisionRequest = decisionCall.request.map { message -> message.toDebugMessage() }
                     it.decisionRaw = decisionCall.raw
                     it.decisionFallback = !decisionCall.llmSuccess || !decisionCall.parseValid
+                    it.decisionWarnings = decisionCall.warnings
                     it.stateProjected = projected
                     it.recall = HerDebugRecall(
                         memories = effectiveRecall.memories,

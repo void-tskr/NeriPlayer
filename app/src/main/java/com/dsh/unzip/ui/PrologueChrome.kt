@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 object PrologueChrome {
     var selectionActions: List<Pair<String, ImageVector>> by mutableStateOf(emptyList())
     var selectionHandler: ((Int) -> Unit)? by mutableStateOf(null)
+    /** 笔记编辑器等沉浸页面直接隐藏底部 dock 和 mini player。 */
+    var hideBottomChrome: Boolean by mutableStateOf(false)
 
     val active: Boolean get() = selectionActions.isNotEmpty() && selectionHandler != null
 

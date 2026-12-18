@@ -437,6 +437,9 @@ private fun HerDebugTraceDetail(
                     append("  注入记忆/事件：").append(trace.recall.memories.size)
                         .append("/").append(trace.recall.events.size)
                     if (trace.decisionFallback) append("\n决策：使用了默认/降级决策")
+                    if (!trace.decisionWarnings.isNullOrEmpty()) {
+                        append("\n决策 warning：").append(trace.decisionWarnings.orEmpty().joinToString("；"))
+                    }
                     if (trace.replyPartial) append("\n回复：仅保留部分内容")
                     if (trace.truncated) append("\n日志：超限字段已截断")
                 },

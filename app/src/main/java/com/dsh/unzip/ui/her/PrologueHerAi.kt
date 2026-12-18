@@ -23,7 +23,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-internal const val HER_PROMPT_VERSION = "p1.4.2"
+internal const val HER_PROMPT_VERSION = "p1.4.3"
 internal const val HER_DECISION_TIMEOUT_MS = 20_000L
 
 internal data class HerPromptMessage(
@@ -68,6 +68,22 @@ internal object PrologueHerAi {
         return sb.toString()
     }
 
+    /** 决策层只看短人格摘要，正式回复仍用完整人格。 */
+    private fun decisionPersonaHeader(state: HerState, now: java.time.ZonedDateTime): String {
+        val persona = state.persona
+        val name = persona.name.ifBlank { "她" }
+        val formatter = DateTimeFormatter.ofPattern("yyyy年M月d日 EEEE HH:mm", Locale.CHINA)
+        val sb = StringBuilder()
+        sb.append("你是").append(name).append("。\n")
+        if (persona.identity.isNotBlank()) sb.append("身份：").append(persona.identity.take(120)).append("\n")
+        if (persona.personality.isNotBlank()) sb.append("性格：").append(persona.personality.take(180)).append("\n")
+        if (persona.style.isNotBlank()) sb.append("说话方式：").append(persona.style.take(160)).append("\n")
+        if (persona.boundaries.isNotBlank()) sb.append("边界：").append(persona.boundaries.take(120)).append("\n")
+        if (persona.relationship.isNotBlank()) sb.append("关系：").append(persona.relationship.take(120)).append("\n")
+        sb.append("现在是 ").append(now.format(formatter)).append("。\n")
+        return sb.toString()
+    }
+
     private fun gapLine(history: List<HerChatMessage>): String {
         val last = history.lastOrNull { it.role == "assistant" || it.role == "user" } ?: return ""
         val gap = Duration.between(Instant.ofEpochMilli(last.createdAt), Instant.now())
@@ -96,7 +112,9 @@ internal object PrologueHerAi {
             append("当前情绪：").append(mood)
             append("（强度 ").append(dynamic.mood.intensity).append("/100，耐心 ")
                 .append(dynamic.mood.patience).append("/100）\n")
-            append("此刻姿态：").append(interaction.posture.ifBlank { "平静" })
+            append("此刻姿态：").append(
+                normalizeHerPosture(interaction.posture).orEmpty().ifBlank { "平静" }
+            )
             append("；话题兴趣 ").append(formatPercent(interaction.topicInterest))
             append("；临时不悦 ").append(formatPercent(interaction.temporaryGrudge))
             if ((interaction.jokeCooldownUntil ?: 0L) > System.currentTimeMillis()) {
@@ -129,19 +147,19 @@ internal object PrologueHerAi {
         val name = state.persona.name.ifBlank { "她" }
         val system = buildString {
             append("你是").append(name).append("的回应决策器。分析当前情绪、长期关系、记忆和最近对话，")
-            append("决定这一轮该怎么回应。只输出一个 JSON 对象，不要 Markdown，不要解释。\n")
-            append("JSON 字段：scenario（场景，短词）、behavior（行为，短词）、posture（姿态，短词）、")
-            append("suggestedMood（calm/happy/excited/annoyed/sad/shy/serious 之一）、")
+            append("决定这一轮该怎么回应。只输出一个紧凑 JSON，不要 Markdown、不要解释、不要空格和换行。\n")
+            append("字段：scenario（短词）、behavior（短词）、posture（中文短词，如 放松/平静/专注）、")
+            append("suggestedMood（只能填 calm/happy/excited/annoyed/sad/shy/serious 这 7 个英文值之一，禁止中文）、")
             append("replyLength（short/medium/long）、recall（是否适合提起记忆）、comfort（是否安慰）、")
-            append("continueTopic（是否延续话题）、jokeIntensity（0-3）、reason（一句理由）、")
-            append("stateDelta（本轮状态变化，可省略或只填少量字段）：")
-            append("suggestedMood、moodIntensity(0-100)、patience(0-100)、posture、")
+            append("continueTopic（是否延续话题）、jokeIntensity（0-3）、reason（可选，最多 12 字）、")
+            append("stateDelta（只填真正变化的字段；未变化不要写；没有变化就省略）：")
+            append("suggestedMood（同上，只能英文枚举）、moodIntensity(0-100)、patience(0-100)、posture（中文）、")
             append("topicInterest(0-1)、temporaryGrudge(0-1)、jokeCooldownMinutes(0-1440)。\n")
-            append("规则：不要编造记忆；没有具体事由就正常聊天；stateDelta 要保守，单次变化小；")
-            append("长期关系值（familiarity/trust/closeness）不能由你修改。")
+            append("规则：不要编造记忆；没有具体事由就正常聊天；stateDelta 只写变化，不要全量输出；")
+            append("posture 用中文短词；长期关系值（familiarity/trust/closeness）不能由你修改。")
         }
         val prompt = buildString {
-            append(personaHeader(state, now))
+            append(decisionPersonaHeader(state, now))
             append(gapLine(history))
             append(dynamicLine(dynamic))
             if (recall.memories.isNotEmpty()) {
@@ -152,7 +170,7 @@ internal object PrologueHerAi {
                 append("可能用得上的经历：\n")
                 recall.events.forEach { append("- ").append(it.summary).append("\n") }
             }
-            val text = transcript(history, 20)
+            val text = transcript(history, 8)
             if (text.isNotBlank()) append("最近对话：\n").append(text).append("\n")
             append("新消息：").append(query.ifBlank { "[用户发来图片]" }).append("\n")
             append("请输出这一轮的回应决策 JSON。")
@@ -170,7 +188,8 @@ internal object PrologueHerAi {
         val llmSuccess: Boolean = false,
         val parseValid: Boolean = false,
         val error: String? = null,
-        val durationMs: Long = 0L
+        val durationMs: Long = 0L,
+        val warnings: List<String> = emptyList()
     )
 
     internal suspend fun decide(
@@ -246,7 +265,8 @@ internal object PrologueHerAi {
             llmSuccess = llmSuccess,
             parseValid = parsed.valid,
             error = error ?: parsed.error,
-            durationMs = elapsed()
+            durationMs = elapsed(),
+            warnings = parsed.warnings
         )
     }
 

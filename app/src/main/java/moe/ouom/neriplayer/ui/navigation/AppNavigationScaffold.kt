@@ -151,6 +151,24 @@ internal data class AppMiniPlayerPresentation(
 internal fun shouldShowMiniPlayer(hasSong: Boolean, showNowPlaying: Boolean): Boolean =
     hasSong && !showNowPlaying
 
+/** 音乐条只在音乐主 Tab 及歌单/专辑/歌手/搜索等音乐子页显示。 */
+internal fun isMusicSurfaceRoute(route: String?): Boolean {
+    if (route == null) return false
+    return route == Destinations.Home.route ||
+        route == Destinations.Explore.route ||
+        route == Destinations.Library.route ||
+        route == Destinations.Recent.route ||
+        route == Destinations.PlaybackStats.route ||
+        route.startsWith("playlist_detail/") ||
+        route.startsWith("netease_album_detail/") ||
+        route.startsWith("netease_artist_detail/") ||
+        route.startsWith("bili_playlist_detail/") ||
+        route.startsWith("bili_uploader_detail/") ||
+        route.startsWith("youtube_music_creator_detail/") ||
+        route.startsWith("youtube_music_playlist_detail/") ||
+        route.startsWith("local_playlist_detail/")
+}
+
 internal fun shouldSuppressPlaybackNavigation(
     playbackOpen: Boolean,
     backGestureRevealing: Boolean = false
@@ -196,6 +214,13 @@ internal fun AppNavigationScaffold(
 
     val configuration = LocalConfiguration.current
     val isHerRoute = bottomBar.currentDestination?.route == Destinations.Her.route
+    val hideBottomChrome = com.dsh.unzip.ui.PrologueChrome.hideBottomChrome
+    val musicSurface = isMusicSurfaceRoute(bottomBar.currentDestination?.route)
+    val effectiveMiniPlayer = if (musicSurface && !hideBottomChrome) {
+        miniPlayer
+    } else {
+        miniPlayer.copy(song = null)
+    }
     val dragBoundsOwner = remember { AppDragBoundsOwner() }
     val yieldsToIme = cleanFloatingChromeYieldsToIme()
     val selectionChrome = com.dsh.unzip.ui.PrologueChrome
@@ -227,7 +252,7 @@ internal fun AppNavigationScaffold(
             selectionVisible = false
         }
     }
-    val miniPlayerReservesSpace = miniPlayer.hasSong && !yieldsToIme && !selectionVisible
+    val miniPlayerReservesSpace = effectiveMiniPlayer.hasSong && !yieldsToIme && !selectionVisible
     val reservedMiniPlayerHeight = reservedMiniPlayerHeight(
         miniPlayerReservesSpace,
         bottomBar.showNowPlaying,
@@ -283,8 +308,8 @@ internal fun AppNavigationScaffold(
                     )
                 },
                 bottomBar = {
-                    if (isHerRoute) {
-                        // 她的房间用自己的 dock；全局 dock 让位。
+                    if (isHerRoute || hideBottomChrome) {
+                        // 她的房间用自己的 dock；笔记编辑器等沉浸页面直接隐藏底部 chrome。
                     } else if (!useNavigationRail && selectionVisible) {
                         val actionDests = listOf(
                             moe.ouom.neriplayer.navigation.Destinations.PrologueAction0,
@@ -339,7 +364,7 @@ internal fun AppNavigationScaffold(
                     reservedMiniPlayerHeight = pageReservedMiniPlayerHeight
                 )
                 val dragBounds = dragBoundsOwner.visibleBounds(
-                    miniPlayer.hasSong,
+                    effectiveMiniPlayer.hasSong,
                     bottomBar.showNowPlaying || yieldsToIme
                 )
                 CompositionLocalProvider(
@@ -356,7 +381,11 @@ internal fun AppNavigationScaffold(
                     ) {
                         AppManagedProcessingLayer(
                             layoutInsets = layoutInsets,
-                            miniPlayer = if (selectionVisible) miniPlayer.copy(song = null) else miniPlayer,
+                            miniPlayer = if (selectionVisible) {
+                                effectiveMiniPlayer.copy(song = null)
+                            } else {
+                                effectiveMiniPlayer
+                            },
                             showNowPlaying = bottomBar.showNowPlaying,
                             offlineMode = bottomBar.offlineMode,
                             onExpandNowPlaying = onExpandNowPlaying,
@@ -674,7 +703,6 @@ private fun AppMiniPlayerOverlay(
     val miniPlayerVisible = floatingPlaybackChromeVisible(
         requested = shouldShowMiniPlayer(miniPlayer.hasSong, showNowPlaying)
     )
-    var hidden by remember { mutableStateOf(false) }
     val tabletControls = rememberAdaptiveMiniPlayerActions(
         visible = miniPlayerVisible,
         offlineMode = offlineMode,
@@ -682,7 +710,7 @@ private fun AppMiniPlayerOverlay(
     )
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(
-            visible = miniPlayerVisible && !hidden,
+            visible = miniPlayerVisible,
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(bottom = bottomPadding)
@@ -716,7 +744,6 @@ private fun AppMiniPlayerOverlay(
                 onPrevious = { PlayerManager.previous() },
                 onNext = { PlayerManager.next() },
                 onExpand = onExpandNowPlaying,
-                onHide = { hidden = true },
                 enableBlur = miniPlayer.enableBlur,
                 offlineMode = offlineMode,
                 isPlaybackWaiting = resolvePlaybackWaiting(
@@ -728,17 +755,6 @@ private fun AppMiniPlayerOverlay(
                 isAudioRouteMuted = controls.routeMuted,
                 tabletControls = tabletControls
             )
-        }
-        AnimatedVisibility(
-            visible = miniPlayerVisible && hidden,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(bottom = bottomPadding, start = 16.dp)
-                .zIndex(MINI_PLAYER_OVERLAY_Z_INDEX),
-            enter = fadeIn(animationSpec = tween(180)),
-            exit = fadeOut(animationSpec = tween(120))
-        ) {
-            MiniPlayerRestoreCapsule(onRestore = { hidden = false })
         }
     }
 }

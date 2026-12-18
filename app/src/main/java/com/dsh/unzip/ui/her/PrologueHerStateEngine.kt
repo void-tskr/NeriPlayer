@@ -13,7 +13,7 @@ internal object PrologueHerStateEngine {
     internal fun defaultDecision(current: HerDynamicState): HerDecision = HerDecision(
         scenario = "日常聊天",
         behavior = "陪伴回应",
-        posture = current.interaction.posture.ifBlank { "平静" },
+        posture = normalizeHerPosture(current.interaction.posture).orEmpty().ifBlank { "平静" },
         suggestedMood = current.mood.name.takeIf { it in HerMoodLabels } ?: "calm",
         replyLength = "short",
         recall = false,
@@ -27,7 +27,8 @@ internal object PrologueHerStateEngine {
     internal data class HerDecisionParse(
         val decision: HerDecision,
         val valid: Boolean,
-        val error: String?
+        val error: String?,
+        val warnings: List<String> = emptyList()
     )
 
     internal fun parseDecision(raw: String, current: HerDynamicState): HerDecision =
@@ -38,6 +39,7 @@ internal object PrologueHerStateEngine {
         val default = defaultDecision(current)
         val json = extractJsonObject(raw)
             ?: return HerDecisionParse(default, false, "决策输出不是 JSON 对象")
+        val warnings = mutableListOf<String>()
         return runCatching {
             fun string(key: String): String? =
                 json.get(key)?.takeIf { !it.isJsonNull }?.let { runCatching { it.asString }.getOrNull() }
@@ -56,37 +58,63 @@ internal object PrologueHerStateEngine {
             fun deltaFloat(key: String): Float? =
                 deltaJson.get(key)?.takeIf { !it.isJsonNull }?.let { runCatching { it.asFloat }.getOrNull() }
 
-            val suggested = string("suggestedMood")
-                ?: deltaString("suggestedMood")
-                ?: deltaString("mood")
-                ?: default.suggestedMood
+            fun mood(value: String?, field: String): String? {
+                if (value.isNullOrBlank()) return null
+                val normalized = normalizeHerMood(value)
+                if (normalized == null) {
+                    warnings += "$field=$value 无法识别，使用默认情绪"
+                    return null
+                }
+                if (normalized != value) warnings += "$field=$value 已映射为 $normalized"
+                return normalized
+            }
+            fun posture(value: String?, field: String): String? {
+                if (value.isNullOrBlank()) return null
+                val normalized = normalizeHerPosture(value)
+                if (normalized != value) warnings += "$field=$value 已统一为 $normalized"
+                return normalized
+            }
+            val topMood = mood(string("suggestedMood"), "suggestedMood")
+            val deltaSuggested = mood(deltaString("suggestedMood"), "stateDelta.suggestedMood")
+            val deltaMood = mood(deltaString("mood"), "stateDelta.mood")
+            val suggested = topMood ?: deltaSuggested ?: deltaMood ?: default.suggestedMood
+            val topPosture = posture(string("posture"), "posture")
+            val deltaPosture = posture(deltaString("posture"), "stateDelta.posture")
+            val rawReplyLength = string("replyLength")
+            val replyLength = if (rawReplyLength.isNullOrBlank()) {
+                default.replyLength
+            } else if (rawReplyLength in replyLengths) {
+                rawReplyLength
+            } else {
+                warnings += "replyLength=$rawReplyLength 无法识别，使用默认长度"
+                default.replyLength
+            }
             HerDecision(
                 scenario = string("scenario")?.trim()?.take(40).orEmpty().ifBlank { default.scenario },
                 behavior = string("behavior")?.trim()?.take(40).orEmpty().ifBlank { default.behavior },
-                posture = string("posture")?.trim()?.take(13).orEmpty().ifBlank { default.posture },
-                suggestedMood = suggested.takeIf { it in HerMoodLabels } ?: default.suggestedMood,
-                replyLength = string("replyLength")?.let { if (it in replyLengths) it else null }
-                    ?: default.replyLength,
+                posture = topPosture ?: default.posture,
+                suggestedMood = suggested,
+                replyLength = replyLength,
                 recall = bool("recall") ?: false,
                 comfort = bool("comfort") ?: false,
                 continueTopic = bool("continueTopic") ?: false,
                 jokeIntensity = (int("jokeIntensity") ?: 0).coerceIn(0, 3),
-                reason = string("reason")?.trim()?.take(60).orEmpty(),
+                reason = string("reason")?.trim()?.take(24).orEmpty(),
                 stateDelta = HerStateDelta(
-                    mood = deltaString("mood"),
-                    suggestedMood = deltaString("suggestedMood") ?: deltaString("mood"),
+                    mood = deltaMood,
+                    suggestedMood = deltaSuggested ?: deltaMood,
                     moodIntensity = deltaInt("moodIntensity"),
                     patience = deltaInt("patience"),
-                    posture = deltaString("posture"),
+                    posture = deltaPosture,
                     topicInterest = deltaFloat("topicInterest"),
                     temporaryGrudge = deltaFloat("temporaryGrudge"),
                     jokeCooldownMinutes = deltaInt("jokeCooldownMinutes")
                 )
             )
         }.fold(
-            onSuccess = { HerDecisionParse(it, true, null) },
+            onSuccess = { HerDecisionParse(it, true, null, warnings.toList()) },
             onFailure = {
-                HerDecisionParse(default, false, it.message ?: "决策 JSON 解析失败")
+                HerDecisionParse(default, false, it.message ?: "决策 JSON 解析失败", warnings.toList())
             }
         )
     }

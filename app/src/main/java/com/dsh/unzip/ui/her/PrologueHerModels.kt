@@ -252,6 +252,68 @@ internal val HerMoodLabels = linkedMapOf(
     "serious" to "认真"
 )
 
+/** 模型偶尔会输出中文情绪或同义词；统一映射到内部英文枚举，避免静默回退。 */
+internal val HerMoodAliases = linkedMapOf(
+    "平静" to "calm",
+    "轻松" to "calm",
+    "放松" to "calm",
+    "淡定" to "calm",
+    "冷静" to "calm",
+    "开心" to "happy",
+    "高兴" to "happy",
+    "愉快" to "happy",
+    "快乐" to "happy",
+    "兴奋" to "excited",
+    "激动" to "excited",
+    "期待" to "excited",
+    "有点恼" to "annoyed",
+    "生气" to "annoyed",
+    "恼火" to "annoyed",
+    "不满" to "annoyed",
+    "烦躁" to "annoyed",
+    "低落" to "sad",
+    "难过" to "sad",
+    "伤心" to "sad",
+    "失落" to "sad",
+    "害羞" to "shy",
+    "羞涩" to "shy",
+    "害臊" to "shy",
+    "认真" to "serious",
+    "严肃" to "serious",
+    "正经" to "serious"
+)
+
+internal fun normalizeHerMood(raw: String?): String? {
+    val value = raw?.trim().orEmpty()
+    if (value.isEmpty()) return null
+    if (value in HerMoodLabels) return value
+    val lower = value.lowercase()
+    if (lower in HerMoodLabels) return lower
+    return HerMoodAliases[value] ?: HerMoodAliases[lower]
+}
+
+/** 姿态统一用中文存储/显示；常见英文姿态映射到中文。 */
+internal val HerPostureAliases = mapOf(
+    "relaxed" to "放松",
+    "calm" to "平静",
+    "focused" to "专注",
+    "serious" to "认真",
+    "happy" to "开心",
+    "playful" to "调皮",
+    "shy" to "害羞",
+    "annoyed" to "不悦",
+    "sad" to "低落",
+    "tired" to "疲惫",
+    "bored" to "无聊",
+    "neutral" to "平静"
+)
+
+internal fun normalizeHerPosture(raw: String?): String? {
+    val value = raw?.trim().orEmpty()
+    if (value.isEmpty()) return null
+    return HerPostureAliases[value.lowercase()] ?: value
+}
+
 internal val HerReviewLabels = linkedMapOf(
     "candidate" to "候选",
     "approved" to "已通过",

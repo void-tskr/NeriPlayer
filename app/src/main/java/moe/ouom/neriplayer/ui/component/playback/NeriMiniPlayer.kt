@@ -485,7 +485,6 @@ fun NeriMiniPlayer(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onExpand: () -> Unit,
-    onHide: (() -> Unit)? = null,
     enableBlur: Boolean = true,
     offlineMode: Boolean = false,
     isPlaybackWaiting: Boolean = false,
@@ -584,12 +583,10 @@ fun NeriMiniPlayer(
         (LocalConfiguration.current.screenHeightDp.dp * 0.5f).toPx()
     }
     val currentOnNext by rememberUpdatedState(onNext)
-    val currentOnHide by rememberUpdatedState(onHide)
     val currentSkipEnabled by rememberUpdatedState(skipEnabled)
     val swipeOffset = remember { Animatable(0f) }
     val coroutineScope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val hideDistancePx = with(density) { 48.dp.toPx() }
     val swipeThresholdPx = with(density) { 72.dp.toPx() }
     val reboundPeakPx = with(density) { 52.dp.toPx() }
     var dragDistancePx by remember { mutableFloatStateOf(0f) }
@@ -983,9 +980,6 @@ fun NeriMiniPlayer(
                         )
                         if (open) {
                             currentOnExpand()
-                        } else if (dragTotalPx > hideDistancePx) {
-                            // 下拉超过阈值：收起迷你播放器（由宿主决定隐藏与恢复入口）
-                            currentOnHide?.invoke()
                         }
                         sharedCoverFlight?.dragOpenProgress = null
                     },

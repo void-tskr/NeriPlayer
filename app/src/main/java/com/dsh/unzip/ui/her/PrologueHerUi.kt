@@ -51,6 +51,8 @@ import android.util.Base64
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import moe.ouom.neriplayer.ui.component.navigation.CleanFloatingTabBar
+import moe.ouom.neriplayer.ui.component.navigation.CleanTabBarItem
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassSurface
 import moe.ouom.neriplayer.ui.theme.LocalHasCustomBackground
@@ -201,73 +203,22 @@ internal fun HerDock(
     onSelected: (HerTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        AdvancedGlassSurface(
-            role = AdvancedGlassRole.FloatingDock,
-            shape = CircleShape,
-            fallbackColor = colors.surfaceContainerLow,
-            tintColor = colors.surfaceContainerLow,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .shadow(18.dp, CircleShape, clip = false)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxSize().padding(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                HerTab.entries.forEach { tab ->
-                    val active = tab == selected
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(50))
-                            .clickable(role = Role.Tab) { onSelected(tab) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (active) {
-                            // 与主 dock 一样使用中性选中胶囊，不用彩色底。
-                            Box(
-                                Modifier
-                                    .matchParentSize()
-                                    .padding(2.dp)
-                                    .background(
-                                        colors.onSurface.copy(
-                                            alpha = if (colors.surface.luminance() < 0.5f) 0.12f else 0.07f
-                                        ),
-                                        RoundedCornerShape(50)
-                                    )
-                            )
-                        }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
-                        ) {
-                            Icon(
-                                if (active) tab.selectedIcon else tab.icon,
-                                contentDescription = tab.label,
-                                tint = if (active) colors.primary else colors.onSurface.copy(alpha = 0.72f),
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                tab.label,
-                                fontSize = 10.5.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (active) colors.primary else colors.onSurface.copy(alpha = 0.72f)
-                            )
-                        }
-                    }
-                }
-            }
-        }
+    val items = HerTab.entries.map { tab ->
+        CleanTabBarItem(
+            label = tab.label,
+            icon = tab.icon,
+            selectedIcon = tab.selectedIcon
+        )
     }
+    // 完全复用全局 dock：玻璃、选中透镜、拖动动画、阴影、边距一致。
+    CleanFloatingTabBar(
+        items = items,
+        selectedIndex = selected.ordinal,
+        onItemSelected = { index ->
+            if (index in HerTab.entries.indices) onSelected(HerTab.entries[index])
+        },
+        modifier = modifier
+    )
 }
 
 @Composable

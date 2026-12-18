@@ -91,6 +91,7 @@ internal fun HerSubpage(
         "active" -> "主动提醒"
         "data" -> "数据"
         "debug" -> "调试日志"
+        "diary" -> "日记归档"
         else -> "设定"
     }
     Column(
@@ -126,6 +127,7 @@ internal fun HerSubpage(
                 "active" -> HerActivePage(controller)
                 "data" -> HerDataPage(controller, onExport, onImport)
                 "debug" -> HerDebugPage(controller)
+                "diary" -> HerDiaryArchivePage(controller)
             }
         }
     }

@@ -79,6 +79,19 @@ private val FloatingBarBottomMargin = 16.dp
  * with a hairline rim and a soft shadow, a quiet pill behind the selected tab, and on drag a
  * larger glass lens that lifts out of the bar, follows the finger and magnifies the tab below.
  */
+internal data class CleanTabBarItem(
+    val label: String,
+    val icon: ImageVector,
+    val selectedIcon: ImageVector? = null
+)
+
+/**
+ * Floating capsule tab bar for the clean style, after the iOS 26 tab bar: inset glass capsule
+ * with a hairline rim and a soft shadow, a quiet pill behind the selected tab, and on drag a
+ * larger glass lens that lifts out of the bar, follows the finger and magnifies the tab below.
+ *
+ * Destinations 版本保留给全局导航；内部四项 dock 使用通用 item 重载，两处共用同一套实现。
+ */
 @Composable
 internal fun CleanFloatingTabBar(
     items: List<Pair<Destinations, ImageVector>>,
@@ -87,23 +100,81 @@ internal fun CleanFloatingTabBar(
     modifier: Modifier = Modifier,
     showLabels: Boolean = true
 ) {
+    val selectedIndex = items.indexOfFirst { (dest, _) ->
+        isNeriNavigationDestinationSelected(currentDestination, dest)
+    }
+    val labels = items.map { stringResource(it.first.labelResId) }
+    CleanFloatingTabBarImpl(
+        itemCount = items.size,
+        selectedIndex = selectedIndex,
+        labelFor = { index -> labels.getOrElse(index) { "" } },
+        iconFor = { index -> items[index].second },
+        selectedIconFor = { index -> cleanSelectedTabIcon(items[index].first) },
+        onItemSelected = { index ->
+            if (index in items.indices) {
+                onItemSelected(items[index].first)
+            }
+        },
+        onItemPositioned = { index, coordinates ->
+            if (items.getOrNull(index)?.first == Destinations.Her) {
+                com.dsh.unzip.ui.her.PrologueHerDockAnchor.centerInWindow =
+                    coordinates.boundsInWindow().center
+            }
+        },
+        modifier = modifier,
+        showLabels = showLabels
+    )
+}
+
+/** 通用 item 版本：内部四项 dock 与全局 dock 共用同一套玻璃、选中透镜和拖动动画。 */
+@Composable
+internal fun CleanFloatingTabBar(
+    items: List<CleanTabBarItem>,
+    selectedIndex: Int,
+    onItemSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    showLabels: Boolean = true
+) {
+    val labels = items.map { it.label }
+    CleanFloatingTabBarImpl(
+        itemCount = items.size,
+        selectedIndex = selectedIndex,
+        labelFor = { index -> labels.getOrElse(index) { "" } },
+        iconFor = { index -> items[index].icon },
+        selectedIconFor = { index -> items[index].selectedIcon },
+        onItemSelected = onItemSelected,
+        onItemPositioned = { _, _ -> },
+        modifier = modifier,
+        showLabels = showLabels
+    )
+}
+
+@Composable
+private fun CleanFloatingTabBarImpl(
+    itemCount: Int,
+    selectedIndex: Int,
+    labelFor: (Int) -> String,
+    iconFor: (Int) -> ImageVector,
+    selectedIconFor: (Int) -> ImageVector?,
+    onItemSelected: (Int) -> Unit,
+    onItemPositioned: (Int, LayoutCoordinates) -> Unit,
+    modifier: Modifier = Modifier,
+    showLabels: Boolean = true
+) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val dark = colors.surface.luminance() < 0.5f
     val enhanced = NeriDesign.tokens.enhancedEffects
-    val selectedIndex = items.indexOfFirst { (dest, _) ->
-        isNeriNavigationDestinationSelected(currentDestination, dest)
-    }
     val tabDrag = remember { CleanTabDragState() }
     val host = remember { LensHost() }
-    val latestItems by rememberUpdatedState(items)
     val latestOnItemSelected by rememberUpdatedState(onItemSelected)
+    val latestOnItemPositioned by rememberUpdatedState(onItemPositioned)
     val latestSelectedIndex by rememberUpdatedState(selectedIndex)
     val density = LocalDensity.current
     val barHeightPx = with(density) { FloatingBarHeight.toPx() }
     val barLayer = rememberGraphicsLayer()
     val lensPath = remember { Path() }
-    SideEffect { tabDrag.trimItems(items.size) }
+    SideEffect { tabDrag.trimItems(itemCount) }
     LaunchedEffect(selectedIndex, tabDrag.layoutVersion) {
         tabDrag.settleOn(selectedIndex)
     }
@@ -157,7 +228,7 @@ internal fun CleanFloatingTabBar(
                     .onGloballyPositioned { tabDrag.bar = it }
                     .cleanTabDragGesture(tabDrag, enhanced) { index ->
                         if (index == latestSelectedIndex) return@cleanTabDragGesture
-                        latestItems.getOrNull(index)?.let { (dest, _) -> latestOnItemSelected(dest) }
+                        latestOnItemSelected(index)
                     }
                     .drawWithContent {
                         drawBarContentAroundIndicator(
@@ -168,19 +239,18 @@ internal fun CleanFloatingTabBar(
                     },
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items.forEachIndexed { index, (dest, icon) ->
+                for (index in 0 until itemCount) {
                     val selected = index == selectedIndex
-                    val label = stringResource(dest.labelResId)
+                    val label = labelFor(index)
+                    val icon = iconFor(index)
+                    val selectedIcon = selectedIconFor(index)
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .onGloballyPositioned {
                                 tabDrag.reportItem(index, it)
-                                if (dest == Destinations.Her) {
-                                    com.dsh.unzip.ui.her.PrologueHerDockAnchor.centerInWindow =
-                                        it.boundsInWindow().center
-                                }
+                                latestOnItemPositioned(index, it)
                             }
                             .semantics {
                                 role = Role.Tab
@@ -191,12 +261,12 @@ internal fun CleanFloatingTabBar(
                                 indication = null
                             ) {
                                 context.performHapticFeedback()
-                                onItemSelected(dest)
+                                latestOnItemSelected(index)
                             },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        TabGlyph(dest, icon, selected, label, showLabels)
+                        TabGlyph(icon, selectedIcon, selected, label, showLabels)
                     }
                 }
             }
@@ -215,8 +285,8 @@ internal fun CleanFloatingTabBar(
 
 @Composable
 private fun TabGlyph(
-    dest: Destinations,
     icon: ImageVector,
+    selectedIcon: ImageVector?,
     selected: Boolean,
     label: String,
     showLabel: Boolean = true
@@ -224,20 +294,20 @@ private fun TabGlyph(
     val colors = MaterialTheme.colorScheme
     val tint = if (selected) colors.primary else colors.onSurface.copy(alpha = 0.72f)
     CompositionLocalProvider(LocalContentColor provides tint) {
-        CleanTabIcon(dest, icon, selected, label)
+        CleanTabIconGlyph(icon, selectedIcon, selected, label)
     }
     if (showLabel) {
-    Text(
-        text = label,
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontSize = 10.5.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-        ),
-        color = tint,
-        maxLines = 1,
-        softWrap = false,
-        overflow = TextOverflow.Ellipsis
-    )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+            ),
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

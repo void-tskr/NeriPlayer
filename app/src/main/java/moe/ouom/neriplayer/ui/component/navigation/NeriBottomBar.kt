@@ -186,6 +186,22 @@ internal fun CleanTabIcon(
     selected: Boolean,
     contentDescription: String
 ) {
+    CleanTabIconGlyph(
+        outlinedIcon = outlinedIcon,
+        selectedIcon = cleanSelectedTabIcon(destination),
+        selected = selected,
+        contentDescription = contentDescription
+    )
+}
+
+/** 通用版 tab 图标动画，内部 dock 与全局 dock 共用。 */
+@Composable
+internal fun CleanTabIconGlyph(
+    outlinedIcon: ImageVector,
+    selectedIcon: ImageVector?,
+    selected: Boolean,
+    contentDescription: String
+) {
     val pop = remember { Animatable(1f) }
     LaunchedEffect(selected) {
         if (selected) {
@@ -194,7 +210,7 @@ internal fun CleanTabIcon(
         }
     }
     Icon(
-        imageVector = if (selected) cleanSelectedTabIcon(destination) ?: outlinedIcon else outlinedIcon,
+        imageVector = if (selected) selectedIcon ?: outlinedIcon else outlinedIcon,
         contentDescription = contentDescription,
         modifier = Modifier.graphicsLayer {
             scaleX = pop.value

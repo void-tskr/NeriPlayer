@@ -210,8 +210,14 @@ class PrologueHerService : Service() {
                     durationMs = decisionCall.durationMs,
                     success = decisionCall.llmSuccess && decisionCall.parseValid,
                     error = decisionCall.error,
-                    degraded = !decisionCall.llmSuccess || !decisionCall.parseValid,
-                    detail = if (decisionCall.llmSuccess && decisionCall.parseValid) "JSON 有效" else "使用默认决策"
+                    degraded = !decisionCall.llmSuccess || !decisionCall.parseValid ||
+                        decisionCall.warnings.isNotEmpty(),
+                    detail = when {
+                        !decisionCall.llmSuccess || !decisionCall.parseValid -> "使用默认决策"
+                        decisionCall.warnings.isNotEmpty() ->
+                            "JSON 有效，warnings=${decisionCall.warnings.size}"
+                        else -> "JSON 有效"
+                    }
                 )
             )
             val projected = PrologueHerStateEngine.project(state.dynamicState, decision, now)
@@ -221,6 +227,7 @@ class PrologueHerService : Service() {
                 it.decisionRequest = decisionCall.request.map { message -> message.toDebugMessage() }
                 it.decisionRaw = decisionCall.raw
                 it.decisionFallback = !decisionCall.llmSuccess || !decisionCall.parseValid
+                it.decisionWarnings = decisionCall.warnings
                 it.stateProjected = projected
                 it.recall = HerDebugRecall(
                     memories = effectiveRecall.memories,
@@ -596,8 +603,14 @@ class PrologueHerService : Service() {
                                 durationMs = decisionCall.durationMs,
                                 success = decisionCall.llmSuccess && decisionCall.parseValid,
                                 error = decisionCall.error,
-                                degraded = !decisionCall.llmSuccess || !decisionCall.parseValid,
-                                detail = if (decisionCall.llmSuccess && decisionCall.parseValid) "JSON 有效" else "使用默认决策"
+                                degraded = !decisionCall.llmSuccess || !decisionCall.parseValid ||
+                                    decisionCall.warnings.isNotEmpty(),
+                                detail = when {
+                                    !decisionCall.llmSuccess || !decisionCall.parseValid -> "使用默认决策"
+                                    decisionCall.warnings.isNotEmpty() ->
+                                        "JSON 有效，warnings=${decisionCall.warnings.size}"
+                                    else -> "JSON 有效"
+                                }
                             )
                         )
                         val projected = PrologueHerStateEngine.project(groupDynamic, decision)
@@ -606,6 +619,7 @@ class PrologueHerService : Service() {
                             it.decisionRequest = decisionCall.request.map { m -> m.toDebugMessage() }
                             it.decisionRaw = decisionCall.raw
                             it.decisionFallback = !decisionCall.llmSuccess || !decisionCall.parseValid
+                            it.decisionWarnings = decisionCall.warnings
                             it.stateProjected = projected
                         }
                         groupPhase(

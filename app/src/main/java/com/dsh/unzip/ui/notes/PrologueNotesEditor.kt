@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -402,6 +404,10 @@ internal fun PrologueNotesEditorPane(
     }
 
     val imeVisible = WindowInsets.isImeVisible
+    DisposableEffect(Unit) {
+        com.dsh.unzip.ui.PrologueChrome.hideBottomChrome = true
+        onDispose { com.dsh.unzip.ui.PrologueChrome.hideBottomChrome = false }
+    }
     val colors = MaterialTheme.colorScheme
     val statusText = when (saveState) {
         NoteSaveState.SAVING -> "保存中…"
@@ -413,7 +419,9 @@ internal fun PrologueNotesEditorPane(
         modifier = modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.statusBars)
+            .then(if (imeVisible) Modifier else Modifier.navigationBarsPadding())
             .imePadding()
+            .padding(bottom = if (imeVisible) 0.dp else 12.dp)
             .padding(horizontal = 20.dp)
     ) {
         Row(

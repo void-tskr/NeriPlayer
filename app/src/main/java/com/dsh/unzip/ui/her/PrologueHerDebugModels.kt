@@ -123,6 +123,8 @@ internal data class HerDebugTrace(
     var decisionRequest: List<HerDebugMessage> = emptyList(),
     var decisionRaw: String? = null,
     var decisionFallback: Boolean = false,
+    /** 字段级归一化/回退（如中文情绪映射成枚举）的 warning。 */
+    var decisionWarnings: List<String>? = null,
     var generationRequest: HerDebugGenerationRequest? = null,
     var reply: String = "",
     var replyPartial: Boolean = false,

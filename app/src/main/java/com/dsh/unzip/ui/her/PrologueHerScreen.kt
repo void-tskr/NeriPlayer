@@ -51,6 +51,8 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -206,7 +209,10 @@ internal fun PrologueHerScreen(
                                 subpage = "ai"
                             }
                         )
-                        HerTab.Space -> HerSpaceTab(controller)
+                        HerTab.Space -> HerSpaceTab(
+                            controller = controller,
+                            onOpenDiaryArchive = { subpage = "diary" }
+                        )
                         HerTab.Memory -> HerMemoryTab(controller)
                         HerTab.Settings -> HerSettingsTab(
                             controller = controller,
@@ -333,7 +339,6 @@ private fun HerBottomChrome(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (imeVisible) Modifier else Modifier.navigationBarsPadding())
             .imePadding()
     ) {
         if (tab == HerTab.Chat) {
@@ -574,7 +579,134 @@ private fun HerChatTab(
 }
 
 @Composable
-private fun HerSpaceTab(controller: PrologueHerController) {
+@Composable
+internal fun HerDiaryArchivePage(controller: PrologueHerController) {
+    val colors = MaterialTheme.colorScheme
+    val diaries = controller.state.diaries
+        .filter { it.date.isNotBlank() }
+        .sortedByDescending { it.date }
+    var query by rememberSaveable { mutableStateOf("") }
+    var expandedMonths by rememberSaveable { mutableStateOf("") }
+    var expandedDiaries by rememberSaveable { mutableStateOf("") }
+    fun toggle(csv: String, key: String): String {
+        val set = csv.split('|').filter { it.isNotBlank() }.toMutableSet()
+        if (!set.add(key)) set.remove(key)
+        return set.joinToString("|")
+    }
+    fun monthLabel(key: String): String {
+        val parts = key.split("-")
+        val year = parts.getOrNull(0).orEmpty()
+        val month = parts.getOrNull(1)?.toIntOrNull()
+        return if (year.isNotBlank() && month != null) "${year}年${month}月" else key
+    }
+
+    val trimmedQuery = query.trim()
+    val filtered = if (trimmedQuery.isEmpty()) {
+        diaries
+    } else {
+        diaries.filter { it.date.contains(trimmedQuery) }
+    }
+    val grouped = filtered.groupBy { it.date.take(7) }.toList().sortedByDescending { it.first }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("按日期查找") },
+                placeholder = { Text("如 2026-12 或 2026-12-18") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) }
+            )
+        }
+        if (grouped.isEmpty()) {
+            item {
+                Text(
+                    if (trimmedQuery.isEmpty()) "还没有日记" else "没有找到匹配日期的日记",
+                    fontSize = 13.sp,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            }
+        }
+        grouped.forEach { (month, entries) ->
+            val monthSet = expandedMonths.split('|').filter { it.isNotBlank() }.toSet()
+            val expanded = month in monthSet
+            item(key = "month-$month") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expandedMonths = toggle(expandedMonths, month) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        monthLabel(month),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text("${entries.size} 篇", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = if (expanded) "收起月份" else "展开月份",
+                        tint = colors.onSurfaceVariant
+                    )
+                }
+            }
+            if (expanded) {
+                items(entries, key = { it.id }) { diary ->
+                    val openSet = expandedDiaries.split('|').filter { it.isNotBlank() }.toSet()
+                    val open = diary.id in openSet
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { expandedDiaries = toggle(expandedDiaries, diary.id) }
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                diary.date,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.onSurface
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                if (open) "收起" else "展开",
+                                fontSize = 11.5.sp,
+                                color = colors.primary
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            diary.content,
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                            color = colors.onSurfaceVariant,
+                            maxLines = if (open) Int.MAX_VALUE else 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun HerSpaceTab(
+    controller: PrologueHerController,
+    onOpenDiaryArchive: () -> Unit
+) {
     val colors = MaterialTheme.colorScheme
     val state = controller.state
     val diaries = state.diaries
@@ -640,6 +772,25 @@ private fun HerSpaceTab(controller: PrologueHerController) {
             }
         }
         item {
+            HerGlassCard(modifier = Modifier.clickable { onOpenDiaryArchive() }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "日记归档",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onSurface
+                        )
+                        Text(
+                            "共 ${diaries.size} 篇 · 按月份查看",
+                            fontSize = 12.sp,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                    Text("查看", color = colors.primary, fontSize = 13.sp)
+                }
+            }
+        }
+        item {
             HerGlassCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("她眼中的自己", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
@@ -676,32 +827,6 @@ private fun HerSpaceTab(controller: PrologueHerController) {
                         lineHeight = 23.sp,
                         color = colors.onSurface
                     )
-                }
-            }
-        }
-        if (diaries.size > 1) {
-            item {
-                Text("以前的日记", fontSize = 11.5.sp, color = colors.onSurfaceVariant)
-            }
-            items(diaries.drop(1), key = { it.id }) { diary ->
-                Column(Modifier.fillMaxWidth().clickable { }) {
-                    Text(
-                        diary.date,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.onSurface
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        diary.content,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    androidx.compose.material3.HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
                 }
             }
         }
