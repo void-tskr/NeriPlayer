@@ -62,6 +62,18 @@ internal class PrologueHerController(context: Context) {
         PrologueHerStores.vectorCache = PrologueHerVector.validate(cache, model)
     }
 
+    private fun scheduleVectorBackfill() {
+        val snapshot = state
+        if (!snapshot.settings.cloud.embeddingEnabled ||
+            !PrologueHerAi.isConfigured(snapshot)
+        ) return
+        scope.launch {
+            backgroundMutex.withLock {
+                runCatching { backfillVectors(snapshot) }
+            }
+        }
+    }
+
     private fun load() {
         scope.launch {
             val loadedState = PrologueHerStore.load(appContext)
@@ -74,6 +86,8 @@ internal class PrologueHerController(context: Context) {
             if (state.settings.backgroundEnabled) {
                 PrologueHerService.start(appContext)
             }
+            // 文档向量在后台补算，不进普通聊天的固定调用计数。
+            scheduleVectorBackfill()
         }
     }
 
@@ -179,6 +193,7 @@ internal class PrologueHerController(context: Context) {
         update { current ->
             current.copy(dialogueSamples = current.dialogueSamples + sample)
         }
+        if (sample.reviewStatus == "approved") scheduleVectorBackfill()
     }
 
     fun updateSample(sample: HerDialogueSample) {
@@ -189,6 +204,7 @@ internal class PrologueHerController(context: Context) {
                 }
             )
         }
+        if (sample.reviewStatus == "approved") scheduleVectorBackfill()
     }
 
     fun deleteSample(id: String) {
@@ -206,6 +222,7 @@ internal class PrologueHerController(context: Context) {
                 }
             )
         }
+        if (status == "approved") scheduleVectorBackfill()
     }
 
     /** 先完整解析校验，再一次性写入；失败不改旧样本。 */
@@ -232,6 +249,7 @@ internal class PrologueHerController(context: Context) {
                 current.copy(dialogueSamples = result.samples)
             }
         }
+        if (!evaluation) scheduleVectorBackfill()
         onDone(true, "已导入 $added 条" + if (evaluation) "负例（不进入检索）" else "样本")
     }
 
@@ -419,11 +437,6 @@ internal class PrologueHerController(context: Context) {
     private fun launchBackgroundAfterReply(query: String) {
         val snapshot = state
         turnsSinceExtraction++
-        scope.launch {
-            backgroundMutex.withLock {
-                runCatching { backfillVectors(snapshot) }
-            }
-        }
         if (turnsSinceExtraction >= 6) {
             turnsSinceExtraction = 0
             scope.launch {
@@ -735,6 +748,7 @@ internal class PrologueHerController(context: Context) {
                 events = (s.events + eventAdditions).takeLast(500)
             )
         }
+        runCatching { backfillVectors(state) }
         return null
     }
 
