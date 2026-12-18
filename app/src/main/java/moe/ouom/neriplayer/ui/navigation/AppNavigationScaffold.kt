@@ -203,6 +203,7 @@ internal fun AppNavigationScaffold(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
     var showTrashHub by remember { mutableStateOf(false) }
+    var showVault by remember { mutableStateOf(false) }
     val drawerOpenToken = com.dsh.unzip.ui.PrologueDrawer.openToken
     var handledDrawerToken by remember { mutableIntStateOf(drawerOpenToken) }
     LaunchedEffect(drawerOpenToken) {
@@ -252,6 +253,10 @@ internal fun AppNavigationScaffold(
                             drawerScope.launch { drawerState.close() }
                             com.dsh.unzip.ui.PrologueDrawer.openPrivateAlbum = true
                             onMainTabSelected(Destinations.Albums.route)
+                        },
+                        onVault = {
+                            drawerScope.launch { drawerState.close() }
+                            showVault = true
                         },
                         onTrash = {
                             drawerScope.launch { drawerState.close() }
@@ -367,6 +372,16 @@ internal fun AppNavigationScaffold(
                         onClose = {
                             showTrashHub = false
                             com.dsh.unzip.ui.PrologueRefresh.bump()
+                        }
+                    )
+                }
+                if (showVault) {
+                    com.dsh.unzip.ui.PrologueVaultScreen(
+                        onClose = { showVault = false },
+                        onOpenPrivateAlbum = {
+                            showVault = false
+                            com.dsh.unzip.ui.PrologueDrawer.openPrivateAlbum = true
+                            onMainTabSelected(Destinations.Albums.route)
                         }
                     )
                 }

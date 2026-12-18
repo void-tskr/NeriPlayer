@@ -484,7 +484,8 @@ internal class PrologueHerController(context: Context) {
                 it.cacheVersion == HER_VECTOR_CACHE_VERSION
         }.toMutableList()
         batch.forEachIndexed { index, item ->
-            val (type, idHash) = item.second
+            val type = item.first
+            val idHash = item.second
             validEntries.removeAll { it.targetType == type && it.id == idHash.first }
             validEntries += HerVectorEntry(
                 id = idHash.first,

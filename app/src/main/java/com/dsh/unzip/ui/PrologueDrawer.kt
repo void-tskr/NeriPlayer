@@ -76,6 +76,7 @@ object PrologueRefresh {
 internal fun PrologueDrawerContent(
     onSettings: () -> Unit,
     onPrivateAlbum: () -> Unit,
+    onVault: () -> Unit,
     onTrash: () -> Unit,
     onAbout: () -> Unit
 ) {
@@ -118,6 +119,8 @@ internal fun PrologueDrawerContent(
             PrologueDrawerItem(Icons.Outlined.Settings, "设置", onSettings)
             Spacer(Modifier.height(6.dp))
             PrologueDrawerItem(Icons.Outlined.Lock, "私密相册", onPrivateAlbum)
+            Spacer(Modifier.height(6.dp))
+            PrologueDrawerItem(Icons.Outlined.Lock, "保险库", onVault)
             Spacer(Modifier.height(6.dp))
             PrologueDrawerItem(Icons.Outlined.Delete, "回收站", onTrash)
             Spacer(Modifier.height(6.dp))

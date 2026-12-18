@@ -60,6 +60,8 @@ internal object ProloguePrivateVault {
     private const val MARKER_NAME = ".active"
     private const val ALBUM_NAME = "相册"
     private const val TRASH_NAME = "回收站"
+    private const val FILES_NAME = "文件"
+    private const val NOTES_NAME = "笔记"
 
     private const val LEGACY_TRASH_BASE = "回收站"
     private const val LEGACY_PRIVATE_BUCKET = "私密"
@@ -178,6 +180,14 @@ internal object ProloguePrivateVault {
     fun sessionTrashRoot(ctx: Context): File =
         File(File(ctx.filesDir, SESSION_NAME), TRASH_NAME)
 
+    /** 工作态保险库文件目录（只有会话打开时才应被读写）。 */
+    fun sessionFilesRoot(ctx: Context): File =
+        File(File(ctx.filesDir, SESSION_NAME), FILES_NAME)
+
+    /** 工作态保险库笔记目录（只有会话打开时才应被读写）。 */
+    fun sessionNotesRoot(ctx: Context): File =
+        File(File(ctx.filesDir, SESSION_NAME), NOTES_NAME)
+
     // ---------------- 路径 ----------------
 
     private fun sessionRoot(ctx: Context): File = File(ctx.filesDir, SESSION_NAME)
@@ -208,6 +218,8 @@ internal object ProloguePrivateVault {
     private fun ensureSessionDirs(ctx: Context) {
         sessionAlbumRoot(ctx).mkdirs()
         sessionTrashRoot(ctx).mkdirs()
+        sessionFilesRoot(ctx).mkdirs()
+        sessionNotesRoot(ctx).mkdirs()
     }
 
     private fun cleanupTransientLocked(ctx: Context) {
@@ -284,11 +296,14 @@ internal object ProloguePrivateVault {
     }
 
     private fun clearSessionDirs(ctx: Context) {
-        val album = sessionAlbumRoot(ctx)
-        val trash = sessionTrashRoot(ctx)
-        album.deleteRecursively()
-        trash.deleteRecursively()
-        if (album.exists() || trash.exists()) {
+        val roots = listOf(
+            sessionAlbumRoot(ctx),
+            sessionTrashRoot(ctx),
+            sessionFilesRoot(ctx),
+            sessionNotesRoot(ctx)
+        )
+        roots.forEach { it.deleteRecursively() }
+        if (roots.any { it.exists() }) {
             throw IOException("无法清理私密会话目录")
         }
     }
@@ -537,6 +552,8 @@ internal object ProloguePrivateVault {
         ZipOutputStream(BufferedOutputStream(FileOutputStream(dest))).use { zos ->
             addDirectoryToZip(zos, sessionAlbumRoot(ctx), ALBUM_NAME)
             addDirectoryToZip(zos, sessionTrashRoot(ctx), TRASH_NAME)
+            addDirectoryToZip(zos, sessionFilesRoot(ctx), FILES_NAME)
+            addDirectoryToZip(zos, sessionNotesRoot(ctx), NOTES_NAME)
         }
     }
 
@@ -573,6 +590,8 @@ internal object ProloguePrivateVault {
                 val root = when (parts[0]) {
                     ALBUM_NAME -> albumRoot
                     TRASH_NAME -> trashRoot
+                    FILES_NAME -> sessionFilesRoot(ctx)
+                    NOTES_NAME -> sessionNotesRoot(ctx)
                     else -> null
                 }
                 if (root == null) {

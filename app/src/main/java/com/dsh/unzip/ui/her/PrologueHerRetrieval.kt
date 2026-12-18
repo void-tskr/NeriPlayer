@@ -117,7 +117,7 @@ internal object PrologueHerRetrieval {
         val vectorOk = queryVector != null && queryVector.isNotEmpty() &&
             cache.embeddingModel == model &&
             (cache.dimension == 0 || cache.dimension == queryVector.size)
-        val decisionText = listOf(decision.scenario, decision.mood, decision.behavior, decision.posture)
+        val decisionText = listOf(decision.scenario, decision.suggestedMood, decision.behavior, decision.posture)
             .joinToString(" ")
         fun score(sample: HerDialogueSample): Float {
             val text = sample.userText + " " + sample.herText
