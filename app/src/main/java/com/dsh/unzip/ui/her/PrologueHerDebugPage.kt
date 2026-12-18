@@ -460,7 +460,7 @@ private fun HerDebugTraceDetail(
         DebugSection("用户输入", trace.userInput)
         DebugSection("用户输入时的动态状态", debugJson(trace.dynamicStateBefore))
         DebugSection(
-            "样本候选检索结果（不注入，仅用于对照）",
+            "样本候选检索结果（按评分排名；实际注入见下一节）",
             debugJson(trace.sampleCandidates)
         )
         DebugSection(
