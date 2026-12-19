@@ -29,8 +29,8 @@ internal object PrologueHerAtomicFile {
     internal fun writeBlocking(
         target: File,
         bytes: ByteArray,
-        mover: (File, File) -> Unit = ::replace,
-        rollbackMover: (File, File) -> Unit = ::restoreRollback
+        rollbackMover: (File, File) -> Unit = ::restoreRollback,
+        mover: (File, File) -> Unit = ::replace
     ) {
         val parent = target.parentFile ?: error("target has no parent: $target")
         if (!parent.exists() && !parent.mkdirs()) {
