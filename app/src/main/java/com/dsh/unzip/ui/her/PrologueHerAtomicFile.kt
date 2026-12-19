@@ -125,7 +125,7 @@ internal object PrologueHerAtomicFile {
         val rollback = rollbacks.single()
         val meta = metaFileFor(rollback)
         val expected = readExpectedSha(meta)
-        if (expected != null && target.isFile && sha256Hex(target) == expected) {
+        if (expected != null && target.isFile && sha256Hex(target.readBytes()) == expected) {
             // The replacement completed; the old-data copy is no longer needed.
             discardRollback(rollback, meta)
             metas.filter { it != meta }.forEach { runCatching { it.delete() } }
