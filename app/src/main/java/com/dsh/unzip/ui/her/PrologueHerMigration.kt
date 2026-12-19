@@ -99,7 +99,7 @@ internal object PrologueHerMigration {
                 closeness = relationship.closeness.coerceIn(0, 100)
             )
         )
-        return state.copy(
+        val migrated = state.copy(
             schemaVersion = HER_SCHEMA_VERSION,
             examples = emptyList(),
             memories = memories,
@@ -108,6 +108,7 @@ internal object PrologueHerMigration {
             evaluationSamples = evaluation,
             settings = normalizeSettings(state.settings)
         )
+        return PrologueHerIdentityBootstrap.ensureLocalIdentity(migrated)
     }
 
     private fun normalizeMemory(memory: HerMemory): HerMemory = memory.copy(

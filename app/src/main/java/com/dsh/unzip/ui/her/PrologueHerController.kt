@@ -133,6 +133,12 @@ internal class PrologueHerController(context: Context) {
             is HerStateCommitResult.TransformFailed -> {
                 error = "状态更新失败：" + (result.cause.message ?: "未知错误")
             }
+            is HerStateCommitResult.PermissionDenied -> {
+                error = "权限拒绝：" + result.reason
+            }
+            is HerStateCommitResult.AccessStale -> {
+                error = "权限已失效：" + result.reason
+            }
         }
         return result
     }
@@ -153,6 +159,8 @@ internal class PrologueHerController(context: Context) {
             "读取状态失败，无法导入：" + readFailureMessage(result.readResult)
         is HerStateCommitResult.TransformFailed ->
             "导入失败：" + (result.cause.message ?: "未知错误")
+        is HerStateCommitResult.PermissionDenied -> "权限拒绝：" + result.reason
+        is HerStateCommitResult.AccessStale -> "权限已失效：" + result.reason
     }
 
     private fun readFailureMessage(result: HerStateReadResult): String = result.describeFailure()

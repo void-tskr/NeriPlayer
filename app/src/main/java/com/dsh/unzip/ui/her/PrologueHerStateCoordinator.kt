@@ -23,6 +23,8 @@ internal sealed interface HerStateCommitResult {
     data class PersistFailed(val cause: Throwable) : HerStateCommitResult
     data class Unavailable(val readResult: HerStateReadResult) : HerStateCommitResult
     data class TransformFailed(val cause: Throwable) : HerStateCommitResult
+    data class PermissionDenied(val reason: String) : HerStateCommitResult
+    data class AccessStale(val reason: String, val currentStatus: String? = null) : HerStateCommitResult
 }
 
 /**
@@ -81,6 +83,55 @@ internal class PrologueHerStateCoordinator(
         HerStateCommitResult.Committed(next, next.stateRevision)
     }
 
+    suspend fun updateWithAccess(
+        access: HerAccessContext,
+        expectedRevision: Long? = null,
+        reason: String,
+        transform: (HerState, HerAccessContext) -> HerState
+    ): HerStateCommitResult = mutex.withLock {
+        val read = loadLocked()
+        val current = state
+        if (current == null) {
+            return@withLock HerStateCommitResult.Unavailable(read)
+        }
+        when (val validation = validateAccessInState(current, access)) {
+            HerAccessValidation.Valid -> Unit
+            is HerAccessValidation.Invalid -> {
+                return@withLock if (validation.reason.startsWith("stale:")) {
+                    HerStateCommitResult.AccessStale(validation.reason, validation.currentStatus)
+                } else {
+                    HerStateCommitResult.PermissionDenied(validation.reason)
+                }
+            }
+        }
+        val targetScopeId = access.scopeId
+        if (targetScopeId == null ||
+            access.grants.none {
+                it.scopeId == targetScopeId && HER_SCOPE_CAPABILITY_WRITE in it.capabilities
+            }
+        ) {
+            return@withLock HerStateCommitResult.PermissionDenied("target scope has no write grant")
+        }
+        if (expectedRevision != null && expectedRevision != current.stateRevision) {
+            return@withLock HerStateCommitResult.Conflict(current.stateRevision)
+        }
+        val transformed = try {
+            transform(current, access)
+        } catch (error: Throwable) {
+            return@withLock HerStateCommitResult.TransformFailed(error)
+        }
+        val next = transformed.copy(stateRevision = current.stateRevision + 1)
+        val saved = withContext(NonCancellable) { storage.save(next) }
+        if (saved.isFailure) {
+            return@withLock HerStateCommitResult.PersistFailed(
+                saved.exceptionOrNull() ?: IllegalStateException("state save failed")
+            )
+        }
+        state = next
+        loadResult = HerStateReadResult.Success(next)
+        HerStateCommitResult.Committed(next, next.stateRevision)
+    }
+
     suspend fun replace(
         reason: String,
         newState: HerState,
@@ -123,7 +174,7 @@ internal class PrologueHerStateCoordinator(
         loadResult = result
         state = when (result) {
             is HerStateReadResult.Success -> result.state
-            HerStateReadResult.NotFound -> HerState()
+            HerStateReadResult.NotFound -> PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
             is HerStateReadResult.DecryptionFailed,
             is HerStateReadResult.JsonParseFailed,
             is HerStateReadResult.Corrupted,

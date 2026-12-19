@@ -22,7 +22,9 @@ internal data class HerVectorEntry(
     val contentHash: String = "",
     val generatedAt: Long = System.currentTimeMillis(),
     val cacheVersion: Int = HER_VECTOR_CACHE_VERSION,
-    val vector: List<Float> = emptyList()
+    val vector: List<Float> = emptyList(),
+    val scopeId: String = "",
+    val characterInstanceId: String = ""
 )
 
 internal data class HerVectorCache(

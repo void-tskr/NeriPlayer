@@ -2,7 +2,7 @@ package com.dsh.unzip.ui.her
 
 import java.util.UUID
 
-internal const val HER_SCHEMA_VERSION = 2
+internal const val HER_SCHEMA_VERSION = 3
 internal const val HER_CHAT_MAX_HISTORY = 60
 internal const val HER_CHAT_CONTEXT_TURNS = 40
 
@@ -13,6 +13,8 @@ internal data class HerPersona(
     val style: String = "",
     val boundaries: String = "",
     val relationship: String = "",
+    /** 角色级通用关系原则；旧 relationship 保留为 legacy。 */
+    val relationshipPrinciples: String = "",
     /** 自定义头像：压缩后的 JPEG Base64；空 = 用名字首字。 */
     val avatarBase64: String = ""
 )
@@ -37,7 +39,11 @@ internal data class HerChatMessage(
     val source: String = "local",
     val proactive: Boolean = false,
     /** 用户发来的图片 URL（QQ 图片/表情附件）；只用于多模态请求。 */
-    val images: List<String>? = emptyList()
+    val images: List<String>? = emptyList(),
+    val scopeId: String = "",
+    val channelId: String = "",
+    val conversationId: String = "",
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
 )
 
 internal data class HerMemory(
@@ -48,6 +54,12 @@ internal data class HerMemory(
     val importance: Int = 3,
     val sourceMessageId: String? = null,
     val occurredAt: Long? = null,
+    val scopeId: String = "",
+    val sourceChannelId: String = "",
+    val sourceConversationId: String = "",
+    val sourceMessageIds: List<String> = emptyList(),
+    val extractedAt: Long? = null,
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN,
     val confidence: Float = 1f,
     val userConfirmed: Boolean = false,
     val supersededBy: String? = null,
@@ -63,7 +75,13 @@ internal data class HerEvent(
     val importance: Int = 3,
     val sourceMessageId: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val scopeId: String = "",
+    val sourceChannelId: String = "",
+    val sourceConversationId: String = "",
+    val sourceMessageIds: List<String> = emptyList(),
+    val extractedAt: Long? = null,
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
 )
 
 internal data class HerReflection(
@@ -72,7 +90,11 @@ internal data class HerReflection(
     val periodEnd: Long = 0L,
     val content: String = "",
     val sourceMemoryIds: List<String> = emptyList(),
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val scopeId: String = "",
+    val sourceEventIds: List<String> = emptyList(),
+    val sourceChannelIds: List<String> = emptyList(),
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
 )
 
 internal data class HerDialogueSample(
@@ -94,7 +116,10 @@ internal data class HerDialogueSample(
     val reviewStatus: String = "candidate",
     /** legacy_state / legacy_unknown / jsonl / manual / import 等 */
     val source: String = "manual",
-    val lastUsedAt: Long? = null
+    val lastUsedAt: Long? = null,
+    val scopeId: String = "",
+    val sampleClass: String = HER_SAMPLE_CLASS_CANDIDATE,
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
 )
 
 internal data class HerDiary(
@@ -103,14 +128,23 @@ internal data class HerDiary(
     val date: String = "",
     val content: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val scopeId: String = "",
+    val sourceMessageIds: List<String> = emptyList(),
+    val sourceChannelId: String = "",
+    val sourceConversationId: String = "",
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
 )
 
 internal data class HerSelfVersion(
     val id: String = newHerId("self"),
     val content: String = "",
     val note: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val scopeId: String = "",
+    val sourceMemoryIds: List<String> = emptyList(),
+    val sourceEventIds: List<String> = emptyList(),
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
 )
 
 internal data class HerMood(
@@ -222,6 +256,8 @@ internal data class HerState(
     val schemaVersion: Int = HER_SCHEMA_VERSION,
     /** 每次成功持久化的状态修订号；只由 StateCoordinator 推进。 */
     val stateRevision: Long = 0L,
+    val characterInstanceId: String = "",
+    val identity: HerIdentityState = HerIdentityState(),
     val persona: HerPersona = HerPersona(),
     /** 旧样本；迁移后为空。 */
     val examples: List<HerExample> = emptyList(),
