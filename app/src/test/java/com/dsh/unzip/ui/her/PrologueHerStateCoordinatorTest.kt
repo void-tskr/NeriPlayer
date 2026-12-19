@@ -124,6 +124,7 @@ class PrologueHerStateCoordinatorTest {
         assertTrue(result is HerStateCommitResult.Committed)
         assertEquals(5L, (result as HerStateCommitResult.Committed).revision)
         assertEquals("导入", storage.savedState?.persona?.name)
+        assertEquals(1L, storage.savedState?.identity?.globalEpoch)
     }
 
     @Test

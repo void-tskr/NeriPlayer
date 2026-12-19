@@ -154,7 +154,14 @@ internal class PrologueHerStateCoordinator(
                 )
             }
         }
-        val next = newState.copy(stateRevision = current.stateRevision + 1)
+        val nextEpoch = maxOf(
+            newState.identity.globalEpoch,
+            current.identity.globalEpoch + 1L
+        )
+        val next = newState.copy(
+            stateRevision = current.stateRevision + 1,
+            identity = newState.identity.copy(globalEpoch = nextEpoch)
+        )
         val saved = withContext(NonCancellable) { storage.save(next) }
         if (saved.isFailure) {
             return@withLock HerStateCommitResult.PersistFailed(
