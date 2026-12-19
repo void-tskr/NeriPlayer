@@ -145,7 +145,6 @@ internal object PrologueHerStore {
         withContext(Dispatchers.IO) {
             mutex.withLock { stateRepository(context).backupBlocking(prefix) }
         }
-        }
 
     internal suspend fun exportZip(context: Context, state: HerState, output: OutputStream): Boolean =
         withContext(Dispatchers.IO) {
