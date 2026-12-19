@@ -1,11 +1,13 @@
 package com.dsh.unzip.ui.her
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
 
 class PrologueHerScopeResolverTest {
     @Test
@@ -122,7 +124,8 @@ class PrologueHerScopeResolverTest {
     @Test
     fun `revoked binding invalidates old access and update is rejected`() = runTest {
         val state = bootstrap()
-        val coordinator = coordinator(state)
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
         val resolver = PrologueHerScopeResolver(coordinator)
         val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
         val oldAccess = (resolver.resolve(
@@ -157,6 +160,9 @@ class PrologueHerScopeResolverTest {
         ) is HerScopeResolution.Revoked)
         val update = coordinator.updateWithAccess(oldAccess, reason = "test") { s, _ -> s }
         assertTrue(update is HerStateCommitResult.AccessStale)
+        assertTrue(storage.persistedState.identity.bindings.first {
+            it.channelId == localChannel.id
+        }.bindingStatus == HER_BINDING_REVOKED)
     }
 
     @Test
@@ -175,13 +181,199 @@ class PrologueHerScopeResolverTest {
         )
         val forgedVersion = access.copy(bindingPermissionVersion = access.bindingPermissionVersion + 1)
         val forgedEpoch = access.copy(globalEpoch = access.globalEpoch + 1)
+        val forgedTarget = access.copy(scopeId = "scope-forged")
 
         assertTrue(resolver.validateAccess(forgedGrants) is HerAccessValidation.Invalid)
         assertTrue(resolver.validateAccess(forgedVersion) is HerAccessValidation.Invalid)
         assertTrue(resolver.validateAccess(forgedEpoch) is HerAccessValidation.Invalid)
+        assertTrue(resolver.validateAccess(forgedTarget) is HerAccessValidation.Invalid)
         assertTrue(
             coordinator.updateWithAccess(forgedGrants, reason = "test") { s, _ -> s }
                 is HerStateCommitResult.PermissionDenied
+        )
+        assertTrue(
+            coordinator.updateWithAccess(forgedTarget, reason = "test") { s, _ -> s }
+                is HerStateCommitResult.PermissionDenied
+        )
+    }
+
+    @Test
+    fun `private scope cannot modify group memory`() = runTest {
+        val base = addGroup(bootstrap(), "group-openid")
+        val groupScope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_GROUP }
+        val groupMemory = HerMemory(content = "group memory", scopeId = groupScope.id)
+        val state = base.copy(memories = base.memories + groupMemory)
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val access = (resolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+
+        val result = coordinator.updateWithAccess(access, reason = "test") { current, _ ->
+            current.copy(
+                memories = current.memories.map {
+                    if (it.id == groupMemory.id) it.copy(content = "changed") else it
+                }
+            )
+        }
+
+        assertTrue(result is HerStateCommitResult.PermissionDenied)
+        assertEquals("group memory", storage.persistedState.memories.first {
+            it.id == groupMemory.id
+        }.content)
+    }
+
+    @Test
+    fun `group scope cannot modify private memory`() = runTest {
+        val base = addGroup(bootstrap(), "group-openid")
+        val privateScope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val privateMemory = HerMemory(content = "private memory", scopeId = privateScope.id)
+        val state = base.copy(memories = base.memories + privateMemory)
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val access = (resolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_QQ_GROUP,
+            "group-openid"
+        ) as HerScopeResolution.Granted).access
+
+        val result = coordinator.updateWithAccess(access, reason = "test") { current, _ ->
+            current.copy(
+                memories = current.memories.map {
+                    if (it.id == privateMemory.id) it.copy(content = "changed") else it
+                }
+            )
+        }
+
+        assertTrue(result is HerStateCommitResult.PermissionDenied)
+        assertEquals("private memory", storage.persistedState.memories.first {
+            it.id == privateMemory.id
+        }.content)
+    }
+
+    @Test
+    fun `private scope cannot modify another channel binding`() = runTest {
+        val state = addGroup(bootstrap(), "group-openid")
+        val groupBinding = state.identity.bindings.first {
+            it.characterInstanceId == state.characterInstanceId &&
+                state.identity.channels.first { channel -> channel.id == it.channelId }
+                    .channelType == HER_CHANNEL_QQ_GROUP
+        }
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val access = (resolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+
+        val result = coordinator.updateWithAccess(access, reason = "test") { current, _ ->
+            current.copy(
+                identity = current.identity.copy(
+                    bindings = current.identity.bindings.map {
+                        if (it.id == groupBinding.id) {
+                            it.copy(permissionVersion = it.permissionVersion + 1)
+                        } else it
+                    }
+                )
+            )
+        }
+
+        assertTrue(result is HerStateCommitResult.PermissionDenied)
+        assertEquals(state.identity, storage.persistedState.identity)
+    }
+
+    @Test
+    fun `ordinary scope write cannot change management fields`() = runTest {
+        val state = bootstrap()
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val access = (resolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+        val localBinding = state.identity.bindings.first { it.channelId == access.channelId }
+        val attempts: List<(HerState) -> HerState> = listOf(
+            { current -> current.copy(identity = current.identity.copy(ownerUserId = "attacker")) },
+            { current -> current.copy(identity = current.identity.copy(globalEpoch = current.identity.globalEpoch + 1)) },
+            { current ->
+                current.copy(
+                    identity = current.identity.copy(
+                        bindings = current.identity.bindings.map {
+                            if (it.id == localBinding.id) {
+                                it.copy(permissionVersion = it.permissionVersion + 1)
+                            } else it
+                        }
+                    )
+                )
+            }
+        )
+
+        attempts.forEach { transform ->
+            val result = coordinator.updateWithAccess(access, reason = "test") { current, _ ->
+                transform(current)
+            }
+            assertTrue(result is HerStateCommitResult.PermissionDenied)
+        }
+        assertEquals(state.identity, storage.persistedState.identity)
+    }
+
+    @Test
+    fun `concurrent revoke and write cannot commit stale write`() = runTest {
+        val state = bootstrap()
+        val storage = BlockingStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val access = (resolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+        val raceMemory = HerMemory(content = "must not commit", scopeId = access.scopeId ?: "")
+
+        val revoke = async {
+            coordinator.update("revoke") { latest ->
+                latest.copy(
+                    identity = latest.identity.copy(
+                        bindings = latest.identity.bindings.map { binding ->
+                            if (binding.channelId == localChannel.id) {
+                                binding.copy(
+                                    bindingStatus = HER_BINDING_REVOKED,
+                                    permissionVersion = binding.permissionVersion + 1,
+                                    revokedAt = System.currentTimeMillis(),
+                                    revokeReason = "race test"
+                                )
+                            } else binding
+                        }
+                    )
+                )
+            }
+        }
+        storage.firstSaveStarted.await()
+        val write = async {
+            coordinator.updateWithAccess(access, reason = "race test") { current, _ ->
+                current.copy(memories = current.memories + raceMemory)
+            }
+        }
+        yield()
+        storage.releaseFirstSave.complete(Unit)
+
+        assertTrue(revoke.await() is HerStateCommitResult.Committed)
+        assertTrue(write.await() is HerStateCommitResult.AccessStale)
+        assertTrue(storage.persistedState.memories.none { it.id == raceMemory.id })
+        assertEquals(
+            HER_BINDING_REVOKED,
+            storage.persistedState.identity.bindings.first {
+                it.channelId == localChannel.id
+            }.bindingStatus
         )
     }
 
@@ -212,9 +404,10 @@ class PrologueHerScopeResolverTest {
     }
 
     @Test
-    fun `updateWithAccess commits only valid access`() = runTest {
+    fun `updateWithAccess commits legal scoped data and persists it`() = runTest {
         val state = bootstrap()
-        val coordinator = coordinator(state)
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
         val resolver = PrologueHerScopeResolver(coordinator)
         val access = (resolver.resolve(
             state.characterInstanceId,
@@ -222,13 +415,14 @@ class PrologueHerScopeResolverTest {
             HER_LOCAL_EXTERNAL_ID
         ) as HerScopeResolution.Granted).access
 
+        val memory = HerMemory(content = "合法私人记忆", scopeId = access.scopeId ?: "")
         val result = coordinator.updateWithAccess(access, reason = "test") { current, _ ->
-            current.copy(persona = current.persona.copy(name = "新名字"))
+            current.copy(memories = current.memories + memory)
         }
 
         assertTrue(result is HerStateCommitResult.Committed)
-        assertEquals("新名字", (result as HerStateCommitResult.Committed).state.persona.name)
-        assertTrue(result.revision > state.stateRevision)
+        assertTrue(storage.persistedState.memories.any { it.id == memory.id })
+        assertEquals(memory.scopeId, storage.persistedState.memories.first { it.id == memory.id }.scopeId)
     }
 
     private fun bootstrap(): HerState = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
@@ -296,11 +490,36 @@ class PrologueHerScopeResolverTest {
 
     private class FakeStorage(initial: HerState) : HerStateStorage {
         private var state = initial
+        var persistedState: HerState = initial
         override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(state)
         override suspend fun save(state: HerState): Result<Unit> {
+            this.persistedState = state
             this.state = state
             return Result.success(Unit)
         }
+        override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
+    }
+
+    private class BlockingStorage(initial: HerState) : HerStateStorage {
+        private var state = initial
+        var persistedState: HerState = initial
+        val firstSaveStarted = CompletableDeferred<Unit>()
+        val releaseFirstSave = CompletableDeferred<Unit>()
+        private var saveCount = 0
+
+        override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(state)
+
+        override suspend fun save(state: HerState): Result<Unit> {
+            saveCount++
+            if (saveCount == 1) {
+                firstSaveStarted.complete(Unit)
+                releaseFirstSave.await()
+            }
+            this.persistedState = state
+            this.state = state
+            return Result.success(Unit)
+        }
+
         override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
     }
 }

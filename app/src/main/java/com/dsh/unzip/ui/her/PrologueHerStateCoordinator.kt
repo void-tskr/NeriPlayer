@@ -104,9 +104,20 @@ internal class PrologueHerStateCoordinator(
                 }
             }
         }
-        val targetScopeId = access.scopeId
+        val channel = current.identity.channels.firstOrNull { it.id == access.channelId }
+            ?: return@withLock HerStateCommitResult.AccessStale("channel no longer exists")
+        val authorized = when (val resolution = resolveScopeInState(
+            current,
+            access.characterInstanceId,
+            channel.channelType,
+            channel.externalAccountId
+        )) {
+            is HerScopeResolution.Granted -> resolution.access
+            else -> return@withLock HerStateCommitResult.AccessStale("access no longer resolves")
+        }
+        val targetScopeId = authorized.scopeId
         if (targetScopeId == null ||
-            access.grants.none {
+            authorized.grants.none {
                 it.scopeId == targetScopeId && HER_SCOPE_CAPABILITY_WRITE in it.capabilities
             }
         ) {
@@ -119,6 +130,14 @@ internal class PrologueHerStateCoordinator(
             transform(current, access)
         } catch (error: Throwable) {
             return@withLock HerStateCommitResult.TransformFailed(error)
+        }
+        validateOrdinaryScopeWrite(
+            current = current,
+            transformed = transformed,
+            authorizedScopeId = targetScopeId,
+            channelType = channel.channelType
+        )?.let { reason ->
+            return@withLock HerStateCommitResult.PermissionDenied(reason)
         }
         val next = transformed.copy(stateRevision = current.stateRevision + 1)
         val saved = withContext(NonCancellable) { storage.save(next) }
@@ -191,6 +210,67 @@ internal class PrologueHerStateCoordinator(
         loaded = true
         return result
     }
+}
+
+private fun validateOrdinaryScopeWrite(
+    current: HerState,
+    transformed: HerState,
+    authorizedScopeId: String,
+    channelType: String
+): String? {
+    if (transformed.identity != current.identity) return "identity/binding/epoch fields are management-only"
+    if (transformed.characterInstanceId != current.characterInstanceId) return "character instance is management-only"
+    if (transformed.schemaVersion != current.schemaVersion) return "schema version is management-only"
+    if (transformed.stateRevision != current.stateRevision) return "stateRevision is management-only"
+    if (transformed.persona != current.persona) return "persona is management-only"
+    if (transformed.settings != current.settings) return "settings are management-only"
+    if (transformed.examples != current.examples) return "legacy examples are management-only"
+    if (transformed.dynamicState != current.dynamicState && channelType == HER_CHANNEL_QQ_GROUP) {
+        return "group scope cannot modify global dynamic/private relationship state"
+    }
+    val errors = listOf(
+        validateScopedList("messages", current.messages, transformed.messages, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("memories", current.memories, transformed.memories, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("events", current.events, transformed.events, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("diaries", current.diaries, transformed.diaries, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("reflections", current.reflections, transformed.reflections, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("selfVersions", current.selfVersions, transformed.selfVersions, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("dialogueSamples", current.dialogueSamples, transformed.dialogueSamples, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("evaluationSamples", current.evaluationSamples, transformed.evaluationSamples, { it.id }, { it.scopeId }, authorizedScopeId)
+    )
+    return errors.firstOrNull { it != null }
+}
+
+private fun <T> validateScopedList(
+    name: String,
+    before: List<T>,
+    after: List<T>,
+    idOf: (T) -> String,
+    scopeOf: (T) -> String,
+    authorizedScopeId: String
+): String? {
+    val beforeById = before.associateBy(idOf)
+    if (beforeById.size != before.size) return "$name contains duplicate ids"
+    val afterById = after.associateBy(idOf)
+    if (afterById.size != after.size) return "$name contains duplicate ids"
+    for ((id, old) in beforeById) {
+        val new = afterById[id]
+        if (new == null) {
+            if (scopeOf(old) != authorizedScopeId) {
+                return "$name cannot delete a record outside authorized scope"
+            }
+        } else if (new != old) {
+            if (scopeOf(old) != authorizedScopeId || scopeOf(new) != authorizedScopeId) {
+                return "$name cannot modify a record outside authorized scope"
+            }
+        }
+    }
+    for ((id, new) in afterById) {
+        if (id !in beforeById && scopeOf(new) != authorizedScopeId) {
+            return "$name cannot add a record outside authorized scope"
+        }
+    }
+    return null
 }
 
 internal class PrologueHerStoreStateStorage(
