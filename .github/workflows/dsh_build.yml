@@ -24,7 +24,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
       - name: Compile Debug and Release
-        run: ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin --no-daemon --stacktrace
+        run: ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin -PallowUnsignedRelease=true --no-daemon --stacktrace
       - name: Run Phase 1 unit tests
         run: ./gradlew :app:testDebugUnitTest --tests 'com.dsh.unzip.ui.her.*' --no-daemon --stacktrace
       - name: Run full app unit tests
