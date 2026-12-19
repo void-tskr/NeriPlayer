@@ -861,14 +861,9 @@ class PrologueHerService : Service() {
         if (prefs.getString(KEY_DIARY_ATTEMPT, null) == today) return
         if (!PrologueHerAi.isConfigured(state) || !state.settings.qq.enabled && !state.settings.cloud.enabled) return
         prefs.edit().putString(KEY_DIARY_ATTEMPT, today).apply()
-        val scopedMessages = state.scopedMessages(access)
-        val dayMessages = scopedMessages.filter {
-            Instant.ofEpochMilli(it.createdAt).atZone(ZoneId.systemDefault()).toLocalDate().toString() == today
-        }.ifEmpty { scopedMessages.takeLast(12) }
-        if (dayMessages.isEmpty()) return
-        val transcript = dayMessages.joinToString("\n") {
-            (if (it.role == "user") "用户" else state.persona.name.ifBlank { "她" }) + "：" + it.content
-        }.take(10_000)
+        val promptInput = PrologueHerScopePrompt.diaryInput(state, access, today)
+        if (promptInput.transcript.isBlank()) return
+        val transcript = promptInput.transcript
         val system = "你是${state.persona.name.ifBlank { "她" }}。请以她的第一人称写一篇简短自然的日记，只输出正文，不要标题和 Markdown。"
         val prompt = "日期：$today\n今天的聊天：\n$transcript\n\n请写今天的日记，约 150-300 字。"
         try {

@@ -184,8 +184,9 @@ class PrologueHerStateCoordinatorTest {
 
     @Test
     fun `import backs up before replacing`() = runTest {
-        val storage = FakeStorage(HerState(stateRevision = 10))
+        val storage = FakeStorage(bootstrap(10))
         val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
         val startRevision = (coordinator.snapshot() as HerStateReadResult.Success).state.stateRevision
 
         val result = coordinator.replace(
@@ -205,8 +206,9 @@ class PrologueHerStateCoordinatorTest {
 
     @Test
     fun `import aborts when backup fails`() = runTest {
-        val storage = FakeStorage(HerState(stateRevision = 10), failBackup = true)
+        val storage = FakeStorage(bootstrap(10), failBackup = true)
         val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
         val startRevision = (coordinator.snapshot() as HerStateReadResult.Success).state.stateRevision
 
         val result = coordinator.replace(

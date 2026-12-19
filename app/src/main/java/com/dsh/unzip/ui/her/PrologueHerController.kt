@@ -1070,17 +1070,8 @@ internal class PrologueHerController(context: Context) {
                     ?: throw IllegalStateException("本地业主读取权限不可用")
                 val current = state
                 val day = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
-                val scopedMessages = current.scopedMessages(access)
-                val dayMessages = scopedMessages.filter {
-                    it.content.isNotBlank() && LocalDate.ofInstant(
-                        java.time.Instant.ofEpochMilli(it.createdAt),
-                        java.time.ZoneId.systemDefault()
-                    ).format(DateTimeFormatter.ISO_LOCAL_DATE) == day
-                }.ifEmpty { scopedMessages.takeLast(12) }
-                val transcript = dayMessages.joinToString("\n") {
-                    (if (it.role == "user") "用户" else current.persona.name.ifBlank { "她" }) +
-                        "：" + it.content
-                }.take(10_000)
+                val promptInput = PrologueHerScopePrompt.diaryInput(current, access, day)
+                val transcript = promptInput.transcript
                 val system = "你是${current.persona.name.ifBlank { "她" }}。请以她的第一人称写一篇简短、自然、带一点私心的日记。只写日记正文，不要标题、不要 Markdown、不要解释。"
                 val prompt = "日期：$day\n今天的聊天：\n$transcript\n\n请写今天的日记，约 150-300 字。"
                 val content = PrologueHerAi.complete(current, apiKey, system, prompt)
@@ -1129,14 +1120,11 @@ internal class PrologueHerController(context: Context) {
                 val access = localAccess()
                     ?: throw IllegalStateException("本地业主读取权限不可用")
                 val current = state
-                val existing = current.scopedSelfVersions(access).lastOrNull()?.content.orEmpty()
-                val diary = current.scopedDiaries(access).firstOrNull()?.content.orEmpty()
-                val memoryLines = current.scopedMemories(access)
-                    .takeLast(12)
-                    .joinToString("\n") { "- ${it.content}" }
-                val transcript = current.scopedMessages(access).takeLast(12).joinToString("\n") {
-                    (if (it.role == "user") "用户" else "她") + "：" + it.content
-                }.take(6_000)
+                val promptInput = PrologueHerScopePrompt.selfInput(current, access)
+                val existing = promptInput.existing
+                val diary = promptInput.diary
+                val memoryLines = promptInput.memoryLines
+                val transcript = promptInput.transcript
                 val system = "你在帮${current.persona.name.ifBlank { "她" }}整理一段“她眼中的自己”。第一人称，简短，像人会有的自我认识，避免空泛的 AI 自夸；只输出正文。"
                 val prompt = buildString {
                     append("旧的自述：\n").append(existing.ifBlank { "（暂无）" }).append("\n\n")
@@ -1187,16 +1175,15 @@ internal class PrologueHerController(context: Context) {
     private suspend fun extractInternal(auto: Boolean, query: String): String? {
         val access = localAccess() ?: return if (auto) null else "本地业主读取权限不可用"
         val current = state
-        val inputMessages = current.scopedMessages(access)
-        val scopedMemories = current.scopedMemories(access)
-        val scopedEvents = current.scopedEvents(access)
-        val sourceMessage = inputMessages.lastOrNull()
-        val transcript = inputMessages.takeLast(if (auto) 16 else 24).joinToString("\n") {
-            (if (it.role == "user") "用户" else "她") + "：" + it.content
-        }.take(8_000)
+        val promptInput = PrologueHerScopePrompt.extractionInput(current, access, auto, query)
+        val inputMessages = promptInput.inputMessages
+        val scopedMemories = promptInput.scopedMemories
+        val scopedEvents = promptInput.scopedEvents
+        val sourceMessage = promptInput.sourceMessage
+        val transcript = promptInput.transcript
         if (transcript.isBlank()) return if (auto) null else "没有可整理的对话"
-        val existing = scopedMemories.takeLast(20).joinToString("\n") { "- ${it.content}" }
-        val events = scopedEvents.takeLast(10).joinToString("\n") { "- ${it.summary}" }
+        val existing = promptInput.existing
+        val events = promptInput.events
         val system = "你负责从对话中提取长期记忆和经历事件。只输出一个 JSON 对象，不要 Markdown，不要解释。格式：" +
             "{\"memories\":[{\"kind\":\"fact|preference|event|relationship|promise|intention\",\"content\":\"一句中文事实\",\"importance\":1-5}]," +
             "\"events\":[{\"summary\":\"一件发生过的事\",\"importance\":1-5}]}。" +
@@ -1277,11 +1264,11 @@ internal class PrologueHerController(context: Context) {
         if (!PrologueHerAi.isConfigured(snapshot)) return
         val access = localAccess() ?: return
         val now = System.currentTimeMillis()
-        val periodStart = snapshot.scopedReflections(access).lastOrNull()?.periodEnd
-            ?: (now - 7 * 86_400_000L)
+        val promptInput = PrologueHerScopePrompt.reflectionInput(snapshot, access, now)
+        val periodStart = promptInput.periodStart
         if (now - periodStart < 3 * 86_400_000L) return
-        val memories = snapshot.scopedMemories(access).takeLast(20)
-        val events = snapshot.scopedEvents(access).takeLast(20)
+        val memories = promptInput.memories
+        val events = promptInput.events
         if (memories.size + events.size < 10) return
         val name = snapshot.persona.name.ifBlank { "她" }
         val system = "你在帮$name 整理最近一段时间的自我反思。第一人称，简短，不空泛、不编造；只输出正文。"

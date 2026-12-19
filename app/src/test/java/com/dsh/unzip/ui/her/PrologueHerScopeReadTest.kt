@@ -25,7 +25,7 @@ class PrologueHerScopeReadTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
         val access = localAccess(coordinator, state)
 
-        val recall = PrologueHerRetrieval.recall(state, access, "private alpha event")
+        val recall = PrologueHerRetrieval.recall(state, access, "private alpha event", queryVector = null)
 
         assertEquals(listOf("private-memory"), recall.memories.map { it.id })
         assertEquals(listOf("private-event"), recall.events.map { it.id })
@@ -49,7 +49,7 @@ class PrologueHerScopeReadTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
         val access = groupAccess(coordinator, state, "group-openid")
 
-        val recall = PrologueHerRetrieval.recall(state, access, "group alpha event")
+        val recall = PrologueHerRetrieval.recall(state, access, "group alpha event", queryVector = null)
 
         assertEquals(listOf("group-memory"), recall.memories.map { it.id })
         assertEquals(listOf("group-event"), recall.events.map { it.id })
@@ -148,6 +148,89 @@ class PrologueHerScopeReadTest {
         assertEquals(listOf("private-event"), state.scopedEvents(access).map { it.id })
         assertEquals(listOf("private-diary"), state.scopedDiaries(access).map { it.id })
         assertEquals(listOf("private-self"), state.scopedSelfVersions(access).map { it.id })
+    }
+
+    @Test
+    fun `private prompt inputs exclude group material and keep real source message`() = runTest {
+        val base = addGroup(bootstrap(), "group-openid")
+        val privateScope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val groupScope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_GROUP }
+        val state = base.copy(
+            messages = listOf(
+                HerChatMessage(id = "private-message", content = "private-diary-text", scopeId = privateScope.id),
+                HerChatMessage(id = "group-message", content = "group-diary-text", scopeId = groupScope.id)
+            ),
+            memories = listOf(
+                HerMemory(id = "private-memory", content = "private-memory-text", scopeId = privateScope.id),
+                HerMemory(id = "group-memory", content = "group-memory-text", scopeId = groupScope.id)
+            ),
+            events = listOf(
+                HerEvent(id = "private-event", summary = "private-event-text", scopeId = privateScope.id),
+                HerEvent(id = "group-event", summary = "group-event-text", scopeId = groupScope.id)
+            ),
+            diaries = listOf(
+                HerDiary(id = "private-diary", content = "private-old-diary", scopeId = privateScope.id),
+                HerDiary(id = "group-diary", content = "group-old-diary", scopeId = groupScope.id)
+            ),
+            selfVersions = listOf(
+                HerSelfVersion(id = "private-self", content = "private-self-text", scopeId = privateScope.id),
+                HerSelfVersion(id = "group-self", content = "group-self-text", scopeId = groupScope.id)
+            )
+        )
+        val access = localAccess(PrologueHerStateCoordinator(FakeStorage(state)), state)
+
+        val diary = PrologueHerScopePrompt.diaryInput(state, access)
+        val self = PrologueHerScopePrompt.selfInput(state, access)
+        val extraction = PrologueHerScopePrompt.extractionInput(state, access, auto = false, query = "")
+        val reflection = PrologueHerScopePrompt.reflectionInput(state, access)
+
+        assertTrue("private-diary-text" in diary.transcript)
+        assertFalse("group-diary-text" in diary.transcript)
+        assertFalse("group-memory-text" in self.memoryLines)
+        assertFalse("group-diary-text" in self.transcript)
+        assertFalse("group-memory-text" in extraction.existing)
+        assertFalse("group-event-text" in extraction.events)
+        assertFalse("group-diary-text" in extraction.transcript)
+        assertEquals("private-message", extraction.sourceMessage?.id)
+        assertEquals(listOf("private-memory"), reflection.memories.map { it.id })
+        assertEquals(listOf("private-event"), reflection.events.map { it.id })
+    }
+
+    @Test
+    fun `new generation records persist in authorized private scope`() = runTest {
+        val state = bootstrap()
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator, state)
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val message = HerChatMessage(content = "new message")
+        val memory = HerMemory(content = "new memory")
+        val event = HerEvent(summary = "new event")
+        val diary = HerDiary(content = "new diary")
+        val reflection = HerReflection(content = "new reflection")
+        val selfVersion = HerSelfVersion(content = "new self")
+
+        val result = coordinator.updateWithAccess(access, reason = "generation") { current, _ ->
+            current.copy(
+                messages = current.messages + message,
+                memories = current.memories + memory,
+                events = current.events + event,
+                diaries = current.diaries + diary,
+                reflections = current.reflections + reflection,
+                selfVersions = current.selfVersions + selfVersion
+            )
+        }
+
+        assertTrue(result is HerStateCommitResult.Committed)
+        val persisted = storage.persistedState
+        assertEquals(access.scopeId, persisted.messages.first { it.id == message.id }.scopeId)
+        assertEquals(localChannel.id, persisted.messages.first { it.id == message.id }.channelId)
+        assertEquals(localChannel.id, persisted.messages.first { it.id == message.id }.conversationId)
+        assertEquals(access.scopeId, persisted.memories.first { it.id == memory.id }.scopeId)
+        assertEquals(access.scopeId, persisted.events.first { it.id == event.id }.scopeId)
+        assertEquals(access.scopeId, persisted.diaries.first { it.id == diary.id }.scopeId)
+        assertEquals(access.scopeId, persisted.reflections.first { it.id == reflection.id }.scopeId)
+        assertEquals(access.scopeId, persisted.selfVersions.first { it.id == selfVersion.id }.scopeId)
     }
 
     @Test
