@@ -9,6 +9,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 
 class PrologueHerAtomicFileTest {
     @get:Rule
@@ -83,12 +84,17 @@ class PrologueHerAtomicFileTest {
             writeBytes("old".toByteArray())
             setLastModified(old)
         }
+        val currentRollbackMeta = File(temp.root, ".state.enc.rollback.current.meta").apply {
+            writeText("expectedSha256=${sha256Hex("new".toByteArray())}\n")
+            setLastModified(old)
+        }
 
-        PrologueHerAtomicFile.writeBlocking(target, "new".toByteArray())
+        PrologueHerAtomicFile.cleanupStaleTempFiles(target)
 
         assertFalse(staleWrite.exists())
         assertTrue(legacyRollback.exists())
         assertTrue(currentRollback.exists())
+        assertTrue(currentRollbackMeta.exists())
     }
 
     @Test
@@ -107,14 +113,82 @@ class PrologueHerAtomicFileTest {
 
         assertTrue(failure.isFailure)
         assertArrayEquals("new".toByteArray(), target.readBytes())
-        val rollback = temp.root.listFiles().orEmpty()
-            .firstOrNull { it.name.startsWith(".state.enc.rollback.") }
-        assertTrue(rollback != null)
-        assertArrayEquals("old".toByteArray(), rollback!!.readBytes())
+        val files = temp.root.listFiles().orEmpty()
+        val rollback = files.firstOrNull { it.name.startsWith(".state.enc.rollback.") && it.name.endsWith(".bak") }
+            ?: error("rollback file was not retained")
+        val meta = files.firstOrNull { it.name.startsWith(".state.enc.rollback.") && it.name.endsWith(".meta") }
+            ?: error("rollback metadata was not retained")
+        assertArrayEquals("old".toByteArray(), rollback.readBytes())
+
+        PrologueHerAtomicFile.cleanupStaleTempFiles(target)
+
+        assertTrue(rollback.exists())
+        assertTrue(meta.exists())
+        assertArrayEquals("old".toByteArray(), rollback.readBytes())
+    }
+
+    @Test
+    fun `crash recovery keeps verified replacement and removes rollback`() {
+        val target = File(temp.root, "state.enc")
+        target.writeBytes("new".toByteArray())
+        val rollback = File(temp.root, ".state.enc.rollback.crash.bak")
+        rollback.writeBytes("old".toByteArray())
+        val meta = File(temp.root, ".state.enc.rollback.crash.meta")
+        meta.writeText("expectedSha256=${sha256Hex("new".toByteArray())}\n")
+
+        PrologueHerAtomicFile.recoverPendingRollbacks(target)
+
+        assertArrayEquals("new".toByteArray(), target.readBytes())
+        assertFalse(rollback.exists())
+        assertFalse(meta.exists())
+    }
+
+    @Test
+    fun `crash recovery restores old data when replacement is not verified`() {
+        val target = File(temp.root, "state.enc")
+        target.writeBytes("corrupt".toByteArray())
+        val rollback = File(temp.root, ".state.enc.rollback.crash.bak")
+        rollback.writeBytes("old".toByteArray())
+        val meta = File(temp.root, ".state.enc.rollback.crash.meta")
+        meta.writeText("expectedSha256=${sha256Hex("new".toByteArray())}\n")
+
+        PrologueHerAtomicFile.recoverPendingRollbacks(target)
+
+        assertArrayEquals("old".toByteArray(), target.readBytes())
+        assertFalse(rollback.exists())
+        assertFalse(meta.exists())
+    }
+
+    @Test
+    fun `crash recovery restores legacy rollback without metadata`() {
+        val target = File(temp.root, "state.enc")
+        target.writeBytes("new".toByteArray())
+        val rollback = File(temp.root, ".state.enc.rollback.legacy.tmp")
+        rollback.writeBytes("old".toByteArray())
+
+        PrologueHerAtomicFile.recoverPendingRollbacks(target)
+
+        assertArrayEquals("old".toByteArray(), target.readBytes())
+        assertFalse(rollback.exists())
+    }
+
+    @Test
+    fun `write recovers an unresolved rollback before starting a new write`() {
+        val target = File(temp.root, "state.enc")
+        target.writeBytes("corrupt".toByteArray())
+        val rollback = File(temp.root, ".state.enc.rollback.pending.bak")
+        rollback.writeBytes("old".toByteArray())
+        val meta = File(temp.root, ".state.enc.rollback.pending.meta")
+        meta.writeText("expectedSha256=${sha256Hex("new".toByteArray())}\n")
 
         PrologueHerAtomicFile.writeBlocking(target, "next".toByteArray())
 
-        assertTrue(rollback.exists())
-        assertArrayEquals("old".toByteArray(), rollback.readBytes())
+        assertArrayEquals("next".toByteArray(), target.readBytes())
+        assertFalse(rollback.exists())
+        assertFalse(meta.exists())
     }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { byte -> (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
 }

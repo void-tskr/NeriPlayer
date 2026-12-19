@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 
 class PrologueHerStateRepositoryTest {
     @get:Rule
@@ -196,6 +197,34 @@ class PrologueHerStateRepositoryTest {
             .load() as HerStateReadResult.Success
         assertEquals("当前状态", safetyLoaded.state.persona.name)
     }
+
+    @Test
+    fun `load recovers a leftover rollback before reading state`() = runTest {
+        val newBytes = cipher.encrypt(
+            Gson().toJson(HerState(persona = HerPersona(name = "新"))).toByteArray(Charsets.UTF_8)
+        )
+        stateFile.writeBytes(newBytes)
+        val rollback = File(temp.root, ".state.enc.rollback.crash.bak").apply {
+            writeBytes(
+                cipher.encrypt(
+                    Gson().toJson(HerState(persona = HerPersona(name = "旧"))).toByteArray(Charsets.UTF_8)
+                )
+            )
+        }
+        val meta = File(temp.root, ".state.enc.rollback.crash.meta").apply {
+            writeText("expectedSha256=${sha256Hex(newBytes)}\n")
+        }
+
+        val loaded = repo.load() as HerStateReadResult.Success
+
+        assertEquals("新", loaded.state.persona.name)
+        assertFalse(rollback.exists())
+        assertFalse(meta.exists())
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { byte -> (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
 
     private fun writeState(state: HerState) {
         writeEncrypted(Gson().toJson(state))

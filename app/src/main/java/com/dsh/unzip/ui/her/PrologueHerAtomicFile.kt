@@ -18,13 +18,21 @@ import java.util.UUID
  * The previous target is copied to a rollback file before replacement and the final
  * target is verified by SHA-256. A detected failure restores the rollback file.
  * The destination is never deleted before the replacement attempt.
+ *
+ * A rollback is paired with a metadata file containing the expected SHA-256 of the
+ * replacement. If the process dies, [recoverPendingRollbacks] can distinguish a
+ * completed replacement (target matches the expected hash) from an interrupted one
+ * (restore the rollback). Rollback files are never treated as ordinary temp files.
  */
 internal object PrologueHerAtomicFile {
+    private const val META_EXPECTED_SHA = "expectedSha256="
+
     internal suspend fun write(target: File, bytes: ByteArray): Result<Unit> =
         withContext(Dispatchers.IO) { runCatching { writeBlocking(target, bytes) } }
 
     /**
      * Exposed for JVM tests. [mover] is a test seam; production uses [replace].
+     * [rollbackMover] is also a test seam; production uses [restoreRollback].
      */
     internal fun writeBlocking(
         target: File,
@@ -36,10 +44,14 @@ internal object PrologueHerAtomicFile {
         if (!parent.exists() && !parent.mkdirs()) {
             error("cannot create parent directory: $parent")
         }
-        val temp = File(parent, ".${target.name}.write.${UUID.randomUUID()}.tmp")
-        cleanupStaleWriteTemps(parent, target)
+        // Resolve any rollback left by a previous process before starting a new write.
+        recoverPendingRollbacks(target)
+        cleanupStaleTempFiles(target)
+
+        val temp = File(parent, writeTempPrefix(target) + "${UUID.randomUUID()}.tmp")
         val hadTarget = target.isFile
         var rollback: File? = null
+        var rollbackMeta: File? = null
         var keepRollback = false
         try {
             FileOutputStream(temp).use { output ->
@@ -55,18 +67,22 @@ internal object PrologueHerAtomicFile {
             }
             if (hadTarget) {
                 rollback = createRollback(target)
+                rollbackMeta = createRollbackMeta(rollback, bytes)
             }
             mover(temp, target)
             syncDirectory(parent)
             if (!target.isFile || !sameSha256(target, bytes)) {
                 error("replaced file SHA-256 verification failed")
             }
-            // Only after the new target is verified do we discard the old-data rollback.
-            runCatching { rollback?.delete() }
+            // The target is verified. Only now is the old-data rollback safe to discard.
+            discardRollback(rollback, rollbackMeta)
             syncDirectory(parent)
         } catch (error: Throwable) {
             if (rollback?.exists() == true) {
-                if (runCatching { rollbackMover(rollback!!, target) }.isFailure) {
+                if (runCatching { rollbackMover(rollback!!, target) }.isSuccess) {
+                    // restoreRollback verifies the target before returning.
+                    discardRollback(rollback, rollbackMeta)
+                } else {
                     keepRollback = true
                 }
             } else if (!hadTarget && target.isFile) {
@@ -76,9 +92,55 @@ internal object PrologueHerAtomicFile {
         } finally {
             runCatching { if (temp.exists()) temp.delete() }
             if (!keepRollback) {
-                runCatching { if (rollback?.exists() == true) rollback!!.delete() }
+                discardRollback(rollback, rollbackMeta)
             }
         }
+    }
+
+    /**
+     * Recover a rollback left by a process crash. A leftover target that matches the
+     * expected replacement hash is kept and the rollback is discarded; otherwise the
+     * rollback is restored and verified. If recovery cannot be verified, both the
+     * rollback and its metadata are preserved.
+     */
+    internal fun recoverPendingRollbacks(target: File) {
+        val parent = target.parentFile ?: return
+        val rollbackPrefix = rollbackPrefix(target)
+        val files = parent.listFiles()
+            ?.filter { it.isFile && it.name.startsWith(rollbackPrefix) }
+            ?: return
+        val rollbacks = files.filter { it.name.endsWith(".bak") || it.name.endsWith(".tmp") }
+        val metas = files.filter { it.name.endsWith(".meta") }
+
+        if (rollbacks.size > 1) {
+            error("multiple pending rollbacks for ${target.name}")
+        }
+        if (rollbacks.isEmpty()) {
+            // A crash after the rollback was consumed but before its metadata was
+            // removed leaves only metadata, with no old-data copy to recover.
+            metas.forEach { runCatching { it.delete() } }
+            return
+        }
+
+        val rollback = rollbacks.single()
+        val meta = metaFileFor(rollback)
+        val expected = readExpectedSha(meta)
+        if (expected != null && target.isFile && sha256Hex(target) == expected) {
+            // The replacement completed; the old-data copy is no longer needed.
+            discardRollback(rollback, meta)
+            metas.filter { it != meta }.forEach { runCatching { it.delete() } }
+            return
+        }
+
+        // No usable expected hash, target missing, or target does not match:
+        // restore the old data and verify it while keeping the rollback until confirmed.
+        val oldBytes = rollback.readBytes()
+        restoreRollback(rollback, target)
+        if (!sameSha256(target, oldBytes)) {
+            error("rollback recovery verification failed")
+        }
+        discardRollback(rollback, meta)
+        metas.filter { it != meta }.forEach { runCatching { it.delete() } }
     }
 
     /**
@@ -106,7 +168,7 @@ internal object PrologueHerAtomicFile {
 
     private fun createRollback(target: File): File {
         val parent = target.parentFile ?: error("target has no parent: $target")
-        val rollback = File(parent, ".${target.name}.rollback.${UUID.randomUUID()}.bak")
+        val rollback = File(parent, rollbackPrefix(target) + "${UUID.randomUUID()}.bak")
         val bytes = target.readBytes()
         try {
             FileOutputStream(rollback).use { output ->
@@ -124,22 +186,66 @@ internal object PrologueHerAtomicFile {
         return rollback
     }
 
-    private fun restoreRollback(rollback: File, target: File) {
+    private fun createRollbackMeta(rollback: File, expectedTarget: ByteArray): File {
+        val meta = metaFileFor(rollback)
+        val text = "$META_EXPECTED_SHA${sha256Hex(expectedTarget)}\n"
         try {
-            Files.move(
-                rollback.toPath(),
-                target.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(
-                rollback.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING
-            )
+            FileOutputStream(meta).use { output ->
+                output.write(text.toByteArray(Charsets.UTF_8))
+                output.flush()
+                output.fd.sync()
+            }
+            return meta
+        } catch (error: Throwable) {
+            runCatching { meta.delete() }
+            throw error
         }
-        syncDirectory(target.parentFile!!)
+    }
+
+    /**
+     * Restore the rollback without consuming it. The rollback is deleted only by the
+     * caller after [restoreRollback] has verified the restored target.
+     */
+    private fun restoreRollback(rollback: File, target: File) {
+        val bytes = rollback.readBytes()
+        writeBytesWithoutRollback(target, bytes)
+        if (!sameSha256(target, bytes)) {
+            error("rollback restore verification failed")
+        }
+    }
+
+    private fun writeBytesWithoutRollback(target: File, bytes: ByteArray) {
+        val parent = target.parentFile ?: error("target has no parent: $target")
+        if (!parent.exists() && !parent.mkdirs()) {
+            error("cannot create parent directory: $parent")
+        }
+        val temp = File(parent, writeTempPrefix(target) + "${UUID.randomUUID()}.tmp")
+        try {
+            FileOutputStream(temp).use { output ->
+                output.write(bytes)
+                output.flush()
+                output.fd.sync()
+            }
+            if (temp.length() != bytes.size.toLong() || !sameSha256(temp, bytes)) {
+                error("restore temporary file verification failed")
+            }
+            replace(temp, target)
+            syncDirectory(parent)
+            if (!target.isFile || !sameSha256(target, bytes)) {
+                error("restore target verification failed")
+            }
+        } finally {
+            runCatching { if (temp.exists()) temp.delete() }
+        }
+    }
+
+    private fun discardRollback(rollback: File?, meta: File?) {
+        val rollbackGone = rollback?.let { file ->
+            !file.exists() || runCatching { file.delete() }.getOrDefault(false)
+        } ?: true
+        if (rollbackGone) {
+            runCatching { meta?.delete() }
+        }
     }
 
     /**
@@ -155,11 +261,14 @@ internal object PrologueHerAtomicFile {
         }
     }
 
-    private fun cleanupStaleWriteTemps(parent: File, target: File) {
-        // Deliberately excludes ".<name>.rollback.<uuid>.tmp" (old layout) and
-        // ".<name>.rollback.<uuid>.bak" (current layout). A rollback file may be the only
-        // remaining copy of the old data and is never removed by stale-temp cleanup.
-        val prefix = ".${target.name}.write."
+    /**
+     * Cleanup only ordinary write temporaries. Rollback (.bak/.tmp) and rollback
+     * metadata files are deliberately excluded; they require recovery or an explicit
+     * safe discard.
+     */
+    internal fun cleanupStaleTempFiles(target: File) {
+        val parent = target.parentFile ?: return
+        val prefix = writeTempPrefix(target)
         val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
         runCatching {
             parent.listFiles()
@@ -168,6 +277,34 @@ internal object PrologueHerAtomicFile {
                 ?.forEach { it.delete() }
         }
     }
+
+    private fun writeTempPrefix(target: File): String = ".${target.name}.write."
+
+    private fun rollbackPrefix(target: File): String = ".${target.name}.rollback."
+
+    private fun metaFileFor(rollback: File): File {
+        val name = rollback.name
+        val base = when {
+            name.endsWith(".bak") -> name.removeSuffix(".bak")
+            name.endsWith(".tmp") -> name.removeSuffix(".tmp")
+            else -> name
+        }
+        return File(rollback.parentFile, "$base.meta")
+    }
+
+    private fun readExpectedSha(meta: File): String? {
+        if (!meta.isFile) return null
+        val text = runCatching { meta.readText(Charsets.UTF_8) }.getOrNull() ?: return null
+        return text.lineSequence()
+            .firstOrNull { it.startsWith(META_EXPECTED_SHA) }
+            ?.substringAfter(META_EXPECTED_SHA)
+            ?.trim()
+            ?.takeIf { it.length == 64 && it.all { ch -> ch in "0123456789abcdef" } }
+    }
+
+    internal fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { byte -> (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
 
     private fun sameSha256(file: File, expected: ByteArray): Boolean {
         val expectedDigest = MessageDigest.getInstance("SHA-256").digest(expected)

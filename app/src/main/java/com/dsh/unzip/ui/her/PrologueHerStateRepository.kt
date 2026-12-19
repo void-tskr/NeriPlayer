@@ -68,6 +68,11 @@ internal class PrologueHerStateRepository(
         withContext(Dispatchers.IO) { runCatching { restoreBlocking(backupFile) } }
 
     internal fun loadBlocking(): HerStateReadResult {
+        try {
+            PrologueHerAtomicFile.recoverPendingRollbacks(stateFile)
+        } catch (error: Throwable) {
+            return HerStateReadResult.Corrupted(error)
+        }
         if (!stateFile.isFile) return HerStateReadResult.NotFound
         val bytes = runCatching { stateFile.readBytes() }.getOrElse {
             return HerStateReadResult.Corrupted(it)
@@ -133,6 +138,11 @@ internal class PrologueHerStateRepository(
     }
 
     internal fun backupBlocking(prefix: String): Result<File?> {
+        try {
+            PrologueHerAtomicFile.recoverPendingRollbacks(stateFile)
+        } catch (error: Throwable) {
+            return Result.failure(error)
+        }
         if (!stateFile.isFile) return Result.success(null)
         val bytes = runCatching { stateFile.readBytes() }.getOrElse {
             return Result.failure(it)

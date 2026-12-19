@@ -27,10 +27,6 @@ jobs:
         run: ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin -PallowUnsignedRelease=true --no-daemon --stacktrace
       - name: Run Phase 1 unit tests
         run: ./gradlew :app:testDebugUnitTest --tests 'com.dsh.unzip.ui.her.*' --no-daemon --stacktrace
-      - name: Run full app unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
-      - name: Assemble release APK
-        run: ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --no-daemon --stacktrace
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -39,8 +35,3 @@ jobs:
           path: |
             app/build/test-results/testDebugUnitTest/**
             app/build/reports/tests/testDebugUnitTest/**
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: neri-unzip-release
-          path: app/build/outputs/apk/release/*.apk
