@@ -40,7 +40,7 @@ internal object PrologueHerAtomicFile {
     internal fun writeBlocking(
         target: File,
         bytes: ByteArray,
-        prepareRollback: (File) -> File = ::createRollback,
+        prepareRollback: (File) -> File = { target -> createRollback(target) },
         rollbackMover: (File, File) -> Unit = ::restoreRollback,
         mover: (File, File) -> Unit = ::replace
     ) {
@@ -210,12 +210,18 @@ internal object PrologueHerAtomicFile {
         }
     }
 
-    private fun createRollback(target: File): File {
+    internal fun createRollback(
+        target: File,
+        publish: (File, File) -> Unit = { prepare, rollback ->
+            publishRollbackAtomically(prepare, rollback)
+        }
+    ): File {
         val parent = target.parentFile ?: error("target has no parent: $target")
         val uuid = UUID.randomUUID()
         val prepare = File(parent, rollbackPrefix(target) + "$uuid.prepare")
         val rollback = File(parent, rollbackPrefix(target) + "$uuid.bak")
         val bytes = target.readBytes()
+        var prepareVerified = false
         try {
             FileOutputStream(prepare).use { output ->
                 output.write(bytes)
@@ -225,8 +231,10 @@ internal object PrologueHerAtomicFile {
             if (prepare.length() != bytes.size.toLong() || !sameSha256(prepare, bytes)) {
                 error("rollback prepare file verification failed")
             }
-            // Publish only after the complete copy is synced and verified.
-            replace(prepare, rollback)
+            prepareVerified = true
+            // Rollback publication is stricter than ordinary target replacement:
+            // it must be a same-directory ATOMIC_MOVE and never falls back to copy/move.
+            publish(prepare, rollback)
             syncDirectory(parent)
             if (!rollback.isFile || rollback.length() != bytes.size.toLong() ||
                 !sameSha256(rollback, bytes)
@@ -234,11 +242,36 @@ internal object PrologueHerAtomicFile {
                 error("published rollback verification failed")
             }
         } catch (error: Throwable) {
-            runCatching { if (prepare.exists()) prepare.delete() }
             runCatching { if (rollback.exists()) rollback.delete() }
+            // A verified prepare may remain for diagnosis; it is never a valid rollback.
+            if (!prepareVerified) {
+                runCatching { if (prepare.exists()) prepare.delete() }
+            }
             throw error
         }
         return rollback
+    }
+
+    /**
+     * Strict rollback publication: same-directory ATOMIC_MOVE only. There is no
+     * REPLACE_EXISTING/copy fallback here; unsupported filesystems fail closed.
+     */
+    internal fun publishRollbackAtomically(
+        prepare: File,
+        rollback: File,
+        atomicMove: (File, File) -> Unit = { source, destination ->
+            Files.move(
+                source.toPath(),
+                destination.toPath(),
+                StandardCopyOption.ATOMIC_MOVE
+            )
+        }
+    ) {
+        try {
+            atomicMove(prepare, rollback)
+        } catch (error: AtomicMoveNotSupportedException) {
+            throw IllegalStateException("rollback publication requires ATOMIC_MOVE", error)
+        }
     }
 
     private fun createRollbackMeta(rollback: File, expectedTarget: ByteArray): File {

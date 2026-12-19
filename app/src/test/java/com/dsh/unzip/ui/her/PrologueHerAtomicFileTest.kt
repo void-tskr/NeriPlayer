@@ -9,6 +9,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
 import java.security.MessageDigest
 
 class PrologueHerAtomicFileTest {
@@ -207,6 +208,72 @@ class PrologueHerAtomicFileTest {
         assertArrayEquals("old".toByteArray(), target.readBytes())
         assertFalse(temp.root.listFiles().orEmpty().any { it.name.endsWith(".bak") })
         assertTrue(prepare.exists())
+    }
+
+    @Test
+    fun `atomic rollback publication publishes prepare as verified bak`() {
+        val target = File(temp.root, "state.enc")
+        target.writeBytes("old".toByteArray())
+
+        val rollback = PrologueHerAtomicFile.createRollback(target)
+
+        assertTrue(rollback.isFile)
+        assertArrayEquals("old".toByteArray(), rollback.readBytes())
+        assertFalse(temp.root.listFiles().orEmpty().any { it.name.endsWith(".prepare") })
+    }
+
+    @Test
+    fun `simulated unsupported atomic move fails closed and leaves target intact`() {
+        val target = File(temp.root, "state.enc")
+        target.writeBytes("old".toByteArray())
+
+        val failure = runCatching {
+            PrologueHerAtomicFile.writeBlocking(
+                target = target,
+                bytes = "new".toByteArray(),
+                prepareRollback = { t ->
+                    PrologueHerAtomicFile.createRollback(t) { prepare, rollback ->
+                        PrologueHerAtomicFile.publishRollbackAtomically(
+                            prepare,
+                            rollback
+                        ) { _, _ ->
+                            throw AtomicMoveNotSupportedException(
+                                prepare.name,
+                                rollback.name,
+                                "simulated unsupported ATOMIC_MOVE"
+                            )
+                        }
+                    }
+                }
+            )
+        }
+
+        assertTrue(failure.isFailure)
+        assertArrayEquals("old".toByteArray(), target.readBytes())
+        assertFalse(temp.root.listFiles().orEmpty().any { it.name.endsWith(".bak") })
+        val prepare = temp.root.listFiles().orEmpty()
+            .firstOrNull { it.name.endsWith(".prepare") }
+        assertTrue(prepare != null)
+
+        // Simulated unpublished prepare must not be used as a formal rollback.
+        PrologueHerAtomicFile.recoverPendingRollbacks(target)
+        assertArrayEquals("old".toByteArray(), target.readBytes())
+    }
+
+    @Test
+    fun `published rollback before target replacement safely preserves original`() {
+        val target = File(temp.root, "state.enc")
+        target.writeBytes("old".toByteArray())
+        val rollback = PrologueHerAtomicFile.createRollback(target)
+        val meta = File(temp.root, rollback.name.removeSuffix(".bak") + ".meta").apply {
+            writeText("expectedSha256=${sha256Hex("new".toByteArray())}\n")
+        }
+
+        PrologueHerAtomicFile.recoverPendingRollbacks(target)
+
+        assertArrayEquals("old".toByteArray(), target.readBytes())
+        assertFalse(rollback.exists())
+        assertFalse(meta.exists())
     }
 
     @Test
