@@ -160,16 +160,53 @@ class PrologueHerAtomicFileTest {
     }
 
     @Test
-    fun `crash recovery restores legacy rollback without metadata`() {
+    fun `legacy tmp rollback is preserved and never overwrites a valid target`() {
         val target = File(temp.root, "state.enc")
-        target.writeBytes("new".toByteArray())
+        target.writeBytes("valid".toByteArray())
         val rollback = File(temp.root, ".state.enc.rollback.legacy.tmp")
-        rollback.writeBytes("old".toByteArray())
+        rollback.writeBytes("partial".toByteArray())
+
+        val failure = runCatching { PrologueHerAtomicFile.recoverPendingRollbacks(target) }
+
+        assertTrue(failure.exceptionOrNull() is PrologueHerRollbackRecoveryPendingException)
+        assertArrayEquals("valid".toByteArray(), target.readBytes())
+        assertTrue(rollback.exists())
+    }
+
+    @Test
+    fun `prepare leftover is ignored and does not overwrite target`() {
+        val target = File(temp.root, "state.enc")
+        target.writeBytes("valid".toByteArray())
+        val prepare = File(temp.root, ".state.enc.rollback.crash.prepare")
+        prepare.writeBytes("partial".toByteArray())
 
         PrologueHerAtomicFile.recoverPendingRollbacks(target)
 
+        assertArrayEquals("valid".toByteArray(), target.readBytes())
+        assertTrue(prepare.exists())
+    }
+
+    @Test
+    fun `interrupted rollback copy leaves target intact`() {
+        val target = File(temp.root, "state.enc")
+        target.writeBytes("old".toByteArray())
+        val prepare = File(temp.root, ".state.enc.rollback.crash.prepare")
+
+        val failure = runCatching {
+            PrologueHerAtomicFile.writeBlocking(
+                target = target,
+                bytes = "new".toByteArray(),
+                prepareRollback = {
+                    prepare.writeBytes("partial".toByteArray())
+                    throw IOException("interrupted during rollback copy")
+                }
+            )
+        }
+
+        assertTrue(failure.isFailure)
         assertArrayEquals("old".toByteArray(), target.readBytes())
-        assertFalse(rollback.exists())
+        assertFalse(temp.root.listFiles().orEmpty().any { it.name.endsWith(".bak") })
+        assertTrue(prepare.exists())
     }
 
     @Test

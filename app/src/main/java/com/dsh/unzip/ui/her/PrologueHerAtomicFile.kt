@@ -12,6 +12,9 @@ import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.UUID
 
+internal class PrologueHerRollbackRecoveryPendingException(message: String) :
+    IllegalStateException(message)
+
 /**
  * Same-directory, write-then-replace primitive.
  *
@@ -37,6 +40,7 @@ internal object PrologueHerAtomicFile {
     internal fun writeBlocking(
         target: File,
         bytes: ByteArray,
+        prepareRollback: (File) -> File = ::createRollback,
         rollbackMover: (File, File) -> Unit = ::restoreRollback,
         mover: (File, File) -> Unit = ::replace
     ) {
@@ -66,7 +70,7 @@ internal object PrologueHerAtomicFile {
                 error("temporary file verification failed")
             }
             if (hadTarget) {
-                rollback = createRollback(target)
+                rollback = prepareRollback(target)
                 rollbackMeta = createRollbackMeta(rollback, bytes)
             }
             mover(temp, target)
@@ -109,38 +113,78 @@ internal object PrologueHerAtomicFile {
         val files = parent.listFiles()
             ?.filter { it.isFile && it.name.startsWith(rollbackPrefix) }
             ?: return
-        val rollbacks = files.filter { it.name.endsWith(".bak") || it.name.endsWith(".tmp") }
+        val formalRollbacks = files.filter { it.name.endsWith(".bak") }
+        val legacyRollbacks = files.filter { it.name.endsWith(".tmp") }
         val metas = files.filter { it.name.endsWith(".meta") }
 
-        if (rollbacks.size > 1) {
-            error("multiple pending rollbacks for ${target.name}")
+        // Preparation files are never considered published rollbacks. They are ignored
+        // here and must not affect the current target. A target is not touched until a
+        // verified preparation has been atomically published as .bak.
+        if (legacyRollbacks.isNotEmpty()) {
+            throw PrologueHerRollbackRecoveryPendingException(
+                "legacy .tmp rollback preserved for manual recovery: " +
+                    legacyRollbacks.joinToString { it.name }
+            )
         }
-        if (rollbacks.isEmpty()) {
-            // A crash after the rollback was consumed but before its metadata was
-            // removed leaves only metadata, with no old-data copy to recover.
-            metas.forEach { runCatching { it.delete() } }
+        if (formalRollbacks.size > 1) {
+            throw PrologueHerRollbackRecoveryPendingException(
+                "multiple formal rollbacks require manual review: " +
+                    formalRollbacks.joinToString { it.name }
+            )
+        }
+        if (formalRollbacks.isEmpty()) {
+            validateOrphanMetadata(target, metas)
             return
         }
 
-        val rollback = rollbacks.single()
+        val rollback = formalRollbacks.single()
         val meta = metaFileFor(rollback)
         val expected = readExpectedSha(meta)
-        if (expected != null && target.isFile && sha256Hex(target.readBytes()) == expected) {
-            // The replacement completed; the old-data copy is no longer needed.
+        if (expected != null) {
+            if (target.isFile && sha256Hex(target.readBytes()) == expected) {
+                // The replacement completed; the old-data copy is no longer needed.
+                discardRollback(rollback, meta)
+                return
+            }
+            // A formal rollback is published only after complete copy+sync+hash
+            // verification, so it is safe to use for recovery.
+            val oldBytes = rollback.readBytes()
+            restoreRollback(rollback, target)
+            if (!sameSha256(target, oldBytes)) {
+                error("rollback recovery verification failed")
+            }
             discardRollback(rollback, meta)
-            metas.filter { it != meta }.forEach { runCatching { it.delete() } }
             return
         }
 
-        // No usable expected hash, target missing, or target does not match:
-        // restore the old data and verify it while keeping the rollback until confirmed.
-        val oldBytes = rollback.readBytes()
-        restoreRollback(rollback, target)
-        if (!sameSha256(target, oldBytes)) {
-            error("rollback recovery verification failed")
+        // No valid expected hash: the formal rollback may be complete, but we cannot
+        // prove the relationship safely. If target already equals it, cleanup is safe;
+        // otherwise preserve everything for manual recovery.
+        if (target.isFile && sameSha256(target, rollback.readBytes())) {
+            discardRollback(rollback, meta)
+            return
         }
-        discardRollback(rollback, meta)
-        metas.filter { it != meta }.forEach { runCatching { it.delete() } }
+        throw PrologueHerRollbackRecoveryPendingException(
+            "rollback ${rollback.name} has no verified replacement hash and target differs"
+        )
+    }
+
+    private fun validateOrphanMetadata(target: File, metas: List<File>) {
+        val unresolved = metas.filter { meta ->
+            val expected = readExpectedSha(meta)
+            if (expected != null && target.isFile && sha256Hex(target.readBytes()) == expected) {
+                runCatching { meta.delete() }
+                false
+            } else {
+                true
+            }
+        }
+        if (unresolved.isNotEmpty()) {
+            throw PrologueHerRollbackRecoveryPendingException(
+                "orphan rollback metadata requires manual review: " +
+                    unresolved.joinToString { it.name }
+            )
+        }
     }
 
     /**
@@ -168,19 +212,30 @@ internal object PrologueHerAtomicFile {
 
     private fun createRollback(target: File): File {
         val parent = target.parentFile ?: error("target has no parent: $target")
-        val rollback = File(parent, rollbackPrefix(target) + "${UUID.randomUUID()}.bak")
+        val uuid = UUID.randomUUID()
+        val prepare = File(parent, rollbackPrefix(target) + "$uuid.prepare")
+        val rollback = File(parent, rollbackPrefix(target) + "$uuid.bak")
         val bytes = target.readBytes()
         try {
-            FileOutputStream(rollback).use { output ->
+            FileOutputStream(prepare).use { output ->
                 output.write(bytes)
                 output.flush()
                 output.fd.sync()
             }
-            if (rollback.length() != bytes.size.toLong() || !sameSha256(rollback, bytes)) {
-                error("rollback file verification failed")
+            if (prepare.length() != bytes.size.toLong() || !sameSha256(prepare, bytes)) {
+                error("rollback prepare file verification failed")
+            }
+            // Publish only after the complete copy is synced and verified.
+            replace(prepare, rollback)
+            syncDirectory(parent)
+            if (!rollback.isFile || rollback.length() != bytes.size.toLong() ||
+                !sameSha256(rollback, bytes)
+            ) {
+                error("published rollback verification failed")
             }
         } catch (error: Throwable) {
-            runCatching { rollback.delete() }
+            runCatching { if (prepare.exists()) prepare.delete() }
+            runCatching { if (rollback.exists()) rollback.delete() }
             throw error
         }
         return rollback

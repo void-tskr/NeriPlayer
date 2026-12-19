@@ -34,7 +34,12 @@ internal fun HerStateReadResult.describeFailure(): String = when (this) {
         "解密失败（Keystore 密钥或密文不可用）：" + (cause.message ?: "未知原因")
     is HerStateReadResult.JsonParseFailed ->
         "JSON 解析失败：" + (cause.message ?: "未知原因")
-    is HerStateReadResult.Corrupted -> "数据损坏：" + (cause.message ?: "未知原因")
+    is HerStateReadResult.Corrupted ->
+        if (cause is PrologueHerRollbackRecoveryPendingException) {
+            "回滚恢复待处理：" + (cause.message ?: "需要人工检查")
+        } else {
+            "数据损坏：" + (cause.message ?: "未知原因")
+        }
     is HerStateReadResult.UnsupportedVersion -> "数据版本 $version 不受支持"
     is HerStateReadResult.MigrationFailed -> "迁移失败：" + (cause.message ?: "未知原因")
 }

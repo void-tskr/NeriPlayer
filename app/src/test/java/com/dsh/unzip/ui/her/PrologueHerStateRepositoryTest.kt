@@ -199,6 +199,22 @@ class PrologueHerStateRepositoryTest {
     }
 
     @Test
+    fun `legacy tmp rollback reports pending recovery and keeps valid state file`() = runTest {
+        repo.save(HerState(persona = HerPersona(name = "有效"))).getOrThrow()
+        val before = stateFile.readBytes()
+        val legacy = File(temp.root, ".state.enc.rollback.legacy.tmp")
+        legacy.writeBytes("partial".toByteArray())
+
+        val result = repo.load()
+
+        assertTrue(result is HerStateReadResult.Corrupted)
+        assertTrue((result as HerStateReadResult.Corrupted).cause is PrologueHerRollbackRecoveryPendingException)
+        assertTrue(result.describeFailure().startsWith("回滚恢复待处理"))
+        assertArrayEquals(before, stateFile.readBytes())
+        assertTrue(legacy.exists())
+    }
+
+    @Test
     fun `load recovers a leftover rollback before reading state`() = runTest {
         val newBytes = cipher.encrypt(
             Gson().toJson(HerState(persona = HerPersona(name = "新"))).toByteArray(Charsets.UTF_8)
