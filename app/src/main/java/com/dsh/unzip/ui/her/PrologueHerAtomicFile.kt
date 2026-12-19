@@ -29,14 +29,15 @@ internal object PrologueHerAtomicFile {
     internal fun writeBlocking(
         target: File,
         bytes: ByteArray,
-        mover: (File, File) -> Unit = ::replace
+        mover: (File, File) -> Unit = ::replace,
+        rollbackMover: (File, File) -> Unit = ::restoreRollback
     ) {
         val parent = target.parentFile ?: error("target has no parent: $target")
         if (!parent.exists() && !parent.mkdirs()) {
             error("cannot create parent directory: $parent")
         }
-        val temp = File(parent, ".${target.name}.${UUID.randomUUID()}.tmp")
-        cleanupStaleTemps(parent, target)
+        val temp = File(parent, ".${target.name}.write.${UUID.randomUUID()}.tmp")
+        cleanupStaleWriteTemps(parent, target)
         val hadTarget = target.isFile
         var rollback: File? = null
         var keepRollback = false
@@ -60,11 +61,12 @@ internal object PrologueHerAtomicFile {
             if (!target.isFile || !sameSha256(target, bytes)) {
                 error("replaced file SHA-256 verification failed")
             }
+            // Only after the new target is verified do we discard the old-data rollback.
             runCatching { rollback?.delete() }
             syncDirectory(parent)
         } catch (error: Throwable) {
             if (rollback?.exists() == true) {
-                if (runCatching { restoreRollback(rollback!!, target) }.isFailure) {
+                if (runCatching { rollbackMover(rollback!!, target) }.isFailure) {
                     keepRollback = true
                 }
             } else if (!hadTarget && target.isFile) {
@@ -104,7 +106,7 @@ internal object PrologueHerAtomicFile {
 
     private fun createRollback(target: File): File {
         val parent = target.parentFile ?: error("target has no parent: $target")
-        val rollback = File(parent, ".${target.name}.rollback.${UUID.randomUUID()}.tmp")
+        val rollback = File(parent, ".${target.name}.rollback.${UUID.randomUUID()}.bak")
         val bytes = target.readBytes()
         try {
             FileOutputStream(rollback).use { output ->
@@ -153,8 +155,11 @@ internal object PrologueHerAtomicFile {
         }
     }
 
-    private fun cleanupStaleTemps(parent: File, target: File) {
-        val prefix = ".${target.name}."
+    private fun cleanupStaleWriteTemps(parent: File, target: File) {
+        // Deliberately excludes ".<name>.rollback.<uuid>.tmp" (old layout) and
+        // ".<name>.rollback.<uuid>.bak" (current layout). A rollback file may be the only
+        // remaining copy of the old data and is never removed by stale-temp cleanup.
+        val prefix = ".${target.name}.write."
         val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
         runCatching {
             parent.listFiles()
