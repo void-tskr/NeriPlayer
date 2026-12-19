@@ -54,6 +54,7 @@ internal class PrologueHerStateCoordinator(
     }
 
     private suspend fun updateInternal(
+        access: HerAccessContext,
         reason: String = "management",
         expectedRevision: Long? = null,
         transform: (HerState) -> HerState
@@ -63,6 +64,7 @@ internal class PrologueHerStateCoordinator(
         if (current == null) {
             return@withLock HerStateCommitResult.Unavailable(read)
         }
+        managementAccessFailure(current, access)?.let { return@withLock it }
         if (expectedRevision != null && expectedRevision != current.stateRevision) {
             return@withLock HerStateCommitResult.Conflict(current.stateRevision)
         }
@@ -84,26 +86,29 @@ internal class PrologueHerStateCoordinator(
     }
 
     suspend fun updateSettings(
+        access: HerAccessContext,
         reason: String,
         expectedRevision: Long? = null,
         transform: (HerSettings) -> HerSettings
-    ): HerStateCommitResult = updateInternal(reason, expectedRevision) { state ->
+    ): HerStateCommitResult = updateInternal(access, reason, expectedRevision) { state ->
         state.copy(settings = transform(state.settings))
     }
 
     suspend fun updatePersona(
+        access: HerAccessContext,
         reason: String,
         expectedRevision: Long? = null,
         transform: (HerPersona) -> HerPersona
-    ): HerStateCommitResult = updateInternal(reason, expectedRevision) { state ->
+    ): HerStateCommitResult = updateInternal(access, reason, expectedRevision) { state ->
         state.copy(persona = transform(state.persona))
     }
 
     suspend fun revokeBinding(
+        access: HerAccessContext,
         bindingId: String,
         reason: String,
         expectedRevision: Long? = null
-    ): HerStateCommitResult = updateInternal("binding.revoke", expectedRevision) { state ->
+    ): HerStateCommitResult = updateInternal(access, "binding.revoke", expectedRevision) { state ->
         val binding = state.identity.bindings.firstOrNull { it.id == bindingId }
             ?: return@updateInternal state
         if (binding.bindingStatus == HER_BINDING_REVOKED) return@updateInternal state
@@ -204,6 +209,7 @@ internal class PrologueHerStateCoordinator(
     }
 
     suspend fun replace(
+        access: HerAccessContext,
         reason: String,
         newState: HerState,
         expectedRevision: Long? = null,
@@ -214,6 +220,7 @@ internal class PrologueHerStateCoordinator(
         if (current == null) {
             return@withLock HerStateCommitResult.Unavailable(read)
         }
+        managementAccessFailure(current, access)?.let { return@withLock it }
         if (expectedRevision != null && expectedRevision != current.stateRevision) {
             return@withLock HerStateCommitResult.Conflict(current.stateRevision)
         }
@@ -264,6 +271,26 @@ internal class PrologueHerStateCoordinator(
     }
 }
 
+private fun managementAccessFailure(
+    current: HerState,
+    access: HerAccessContext
+): HerStateCommitResult? {
+    return when (val validation = validateAccessInState(current, access)) {
+        HerAccessValidation.Valid -> {
+            if (!access.canManageOwner()) {
+                HerStateCommitResult.PermissionDenied("owner/admin management capability required")
+            } else null
+        }
+        is HerAccessValidation.Invalid -> {
+            if (validation.reason.startsWith("stale:")) {
+                HerStateCommitResult.AccessStale(validation.reason, validation.currentStatus)
+            } else {
+                HerStateCommitResult.PermissionDenied(validation.reason)
+            }
+        }
+    }
+}
+
 private fun fillNewRecordScopes(
     transformed: HerState,
     current: HerState,
@@ -282,7 +309,13 @@ private fun fillNewRecordScopes(
     return transformed.copy(
         messages = transformed.messages.map {
             if (it.id !in oldMessageIds && it.scopeId.isBlank()) {
-                it.copy(scopeId = scopeId, channelId = it.channelId.ifBlank { access.channelId })
+                it.copy(
+                    scopeId = scopeId,
+                    channelId = it.channelId.ifBlank { access.channelId },
+                    conversationId = it.conversationId.ifBlank {
+                        access.conversationId ?: access.channelId
+                    }
+                )
             } else it
         },
         memories = transformed.memories.map {

@@ -37,6 +37,7 @@ internal object PrologueHerRetrieval {
 
     internal suspend fun recall(
         state: HerState,
+        access: HerAccessContext,
         query: String,
         queryVector: List<Float>?,
         now: Long = System.currentTimeMillis()
@@ -47,7 +48,7 @@ internal object PrologueHerRetrieval {
             cache.embeddingModel == model &&
             (cache.dimension == 0 || cache.dimension == queryVector.size)
 
-        val memories = state.memories
+        val memories = state.readableMemories(access)
             .asSequence()
             .filter { it.content.isNotBlank() && it.supersededBy.isNullOrBlank() }
             .mapNotNull { memory ->
@@ -73,7 +74,7 @@ internal object PrologueHerRetrieval {
             .take(6)
             .toList()
 
-        val events = state.events
+        val events = state.readableEvents(access)
             .asSequence()
             .filter { it.summary.isNotBlank() }
             .mapNotNull { event ->
@@ -182,12 +183,14 @@ internal object PrologueHerRetrieval {
      */
     internal fun selectSamples(
         state: HerState,
+        access: HerAccessContext,
         query: String,
         decision: HerDecision,
         queryVector: List<Float>?
     ): List<HerDialogueSample> {
         val approved = state.dialogueSamples.filter {
             it.reviewStatus == "approved" &&
+                access.canReadScope(it.scopeId) &&
                 it.userText.isNotBlank() &&
                 it.herText.isNotBlank()
         }
@@ -209,12 +212,14 @@ internal object PrologueHerRetrieval {
     /** 调试用：所有样本（含候选/已拒绝）的排名、相似度与审核状态。 */
     internal fun sampleCandidates(
         state: HerState,
+        access: HerAccessContext,
         query: String,
         decision: HerDecision,
         queryVector: List<Float>?
     ): List<HerDebugSampleCandidate> {
         val samples = state.dialogueSamples.filter {
-            it.userText.isNotBlank() && it.herText.isNotBlank()
+            access.canReadScope(it.scopeId) &&
+                it.userText.isNotBlank() && it.herText.isNotBlank()
         }
         return scoreSamples(state, samples, query, decision, queryVector)
             .sortedByDescending { it.score }
@@ -238,6 +243,7 @@ internal object PrologueHerRetrieval {
      */
     internal fun chooseSamples(
         state: HerState,
+        access: HerAccessContext,
         query: String,
         decision: HerDecision,
         queryVector: List<Float>?,
@@ -245,10 +251,10 @@ internal object PrologueHerRetrieval {
     ): HerSampleSelection {
         if (!debug.enabled) {
             return HerSampleSelection(
-                injected = selectSamples(state, query, decision, queryVector)
+                injected = selectSamples(state, access, query, decision, queryVector)
             )
         }
-        val candidates = sampleCandidates(state, query, decision, queryVector)
+        val candidates = sampleCandidates(state, access, query, decision, queryVector)
         return when (debug.mode.trim().uppercase()) {
             HER_DEBUG_MODE_DISABLED -> HerSampleSelection(
                 injected = emptyList(),
@@ -260,9 +266,14 @@ internal object PrologueHerRetrieval {
                     .map { it.trim() }
                     .filter { it.isNotBlank() }
                     .distinct()
-                val map = state.dialogueSamples.associateBy { it.id }
-                val found = requested.mapNotNull { map[it] }.distinctBy { it.id }
-                val missing = requested.filter { it !in map }
+                val eligible = state.dialogueSamples.filter {
+                    it.reviewStatus == "approved" &&
+                        access.canReadScope(it.scopeId) &&
+                        it.userText.isNotBlank() &&
+                        it.herText.isNotBlank()
+                }.associateBy { it.id }
+                val found = requested.mapNotNull { eligible[it] }.distinctBy { it.id }
+                val missing = requested.filter { it !in eligible }
                 HerSampleSelection(
                     injected = found,
                     candidates = candidates,
@@ -271,7 +282,7 @@ internal object PrologueHerRetrieval {
                 )
             }
             else -> HerSampleSelection(
-                injected = selectSamples(state, query, decision, queryVector),
+                injected = selectSamples(state, access, query, decision, queryVector),
                 candidates = candidates
             )
         }

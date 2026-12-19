@@ -132,15 +132,19 @@ class PrologueHerStateCoordinatorTest {
 
     @Test
     fun `replacement increments revision and persists`() = runTest {
-        val storage = FakeStorage(HerState(stateRevision = 4))
+        val storage = FakeStorage(bootstrap(4))
         val coordinator = PrologueHerStateCoordinator(storage)
 
-        val result = coordinator.replace("import", HerState(persona = HerPersona(name = "导入")))
+        val result = coordinator.replace(
+            access = localAccess(coordinator),
+            reason = "import",
+            newState = HerState(persona = HerPersona(name = "导入"))
+        )
 
         assertTrue(result is HerStateCommitResult.Committed)
         assertEquals(5L, (result as HerStateCommitResult.Committed).revision)
         assertEquals("导入", storage.savedState?.persona?.name)
-        assertEquals(1L, storage.savedState?.identity?.globalEpoch)
+        assertEquals(2L, storage.savedState?.identity?.globalEpoch)
     }
 
     @Test
@@ -165,6 +169,7 @@ class PrologueHerStateCoordinatorTest {
         val concurrent = coordinator.updateWithAccess(access, reason = "test", transform = addMemory("导入期间的新状态"))
         assertTrue(concurrent is HerStateCommitResult.Committed)
         val result = coordinator.replace(
+            access = access,
             reason = "import",
             newState = HerState(persona = HerPersona(name = "导入数据")),
             expectedRevision = startRevision,
@@ -184,6 +189,7 @@ class PrologueHerStateCoordinatorTest {
         val startRevision = (coordinator.snapshot() as HerStateReadResult.Success).state.stateRevision
 
         val result = coordinator.replace(
+            access = access,
             reason = "import",
             newState = HerState(persona = HerPersona(name = "导入数据")),
             expectedRevision = startRevision,
@@ -204,6 +210,7 @@ class PrologueHerStateCoordinatorTest {
         val startRevision = (coordinator.snapshot() as HerStateReadResult.Success).state.stateRevision
 
         val result = coordinator.replace(
+            access = access,
             reason = "import",
             newState = HerState(persona = HerPersona(name = "导入数据")),
             expectedRevision = startRevision,

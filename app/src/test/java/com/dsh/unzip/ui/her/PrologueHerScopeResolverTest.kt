@@ -34,7 +34,11 @@ class PrologueHerScopeResolverTest {
             it.type == HER_SCOPE_TYPE_CHARACTER
         }.id))
         assertEquals(
-            setOf(HER_ADMIN_QUARANTINE_REVIEW, HER_ADMIN_QUARANTINE_RESTORE),
+            setOf(
+                HER_ADMIN_QUARANTINE_REVIEW,
+                HER_ADMIN_QUARANTINE_RESTORE,
+                HER_ADMIN_MANAGE
+            ),
             access.adminCapabilities
         )
         assertTrue(resolver.validateAccess(access) is HerAccessValidation.Valid)
@@ -135,7 +139,7 @@ class PrologueHerScopeResolverTest {
             HER_LOCAL_EXTERNAL_ID
         ) as HerScopeResolution.Granted).access
 
-        val revoke = coordinator.revokeBinding(localBinding.id, "test")
+        val revoke = coordinator.revokeBinding(oldAccess, localBinding.id, "test")
         assertTrue(revoke is HerStateCommitResult.Committed)
 
         assertTrue(resolver.validateAccess(oldAccess) is HerAccessValidation.Invalid)
@@ -447,7 +451,7 @@ class PrologueHerScopeResolverTest {
         val raceMemory = HerMemory(content = "must not commit", scopeId = access.scopeId ?: "")
 
         val revoke = async {
-            coordinator.revokeBinding(localBinding.id, "race test")
+            coordinator.revokeBinding(access, localBinding.id, "race test")
         }
         storage.firstSaveStarted.await()
         val write = async {

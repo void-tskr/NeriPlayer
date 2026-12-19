@@ -143,6 +143,7 @@ class PrologueHerService : Service() {
     /** 私聊：1 次 Query Embedding + 2 次 LLM；成功才提交动态状态。 */
     private suspend fun generatePrivateReply(
         state: HerState,
+        access: HerAccessContext,
         secrets: HerSecrets,
         query: String,
         images: List<String>,
@@ -187,8 +188,8 @@ class PrologueHerService : Service() {
             )
             currentStage = "retrieval"
             val recallStarted = System.currentTimeMillis()
-            val history = state.messages.takeLast(HER_CHAT_CONTEXT_TURNS)
-            val recall = PrologueHerRetrieval.recall(state, query, queryVector)
+            val history = state.contextMessages(access).takeLast(HER_CHAT_CONTEXT_TURNS)
+            val recall = PrologueHerRetrieval.recall(state, access, query, queryVector)
             addPhase(
                 HerDebugPhase(
                     name = "retrieval",
@@ -243,6 +244,7 @@ class PrologueHerService : Service() {
             val selectionStarted = System.currentTimeMillis()
             val selection = PrologueHerRetrieval.chooseSamples(
                 state = state,
+                access = access,
                 query = query,
                 decision = decision,
                 queryVector = queryVector,
@@ -396,7 +398,8 @@ class PrologueHerService : Service() {
                         .ifBlank { base.settings.cloud.model },
                     embeddingModel = base.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
                     userInput = content,
-                    contextBefore = base.messages.takeLast(HER_CHAT_CONTEXT_TURNS)
+                    contextBefore = base.contextMessages(access)
+                        .takeLast(HER_CHAT_CONTEXT_TURNS)
                         .map { it.toDebugMessage() },
                     dynamicStateBefore = base.dynamicState
                 )
@@ -432,7 +435,7 @@ class PrologueHerService : Service() {
                     }
                 } else {
                     outcome = try {
-                        generatePrivateReply(base, secrets, content, message.images, trace)
+                        generatePrivateReply(base, access, secrets, content, message.images, trace)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -858,9 +861,10 @@ class PrologueHerService : Service() {
         if (prefs.getString(KEY_DIARY_ATTEMPT, null) == today) return
         if (!PrologueHerAi.isConfigured(state) || !state.settings.qq.enabled && !state.settings.cloud.enabled) return
         prefs.edit().putString(KEY_DIARY_ATTEMPT, today).apply()
-        val dayMessages = state.messages.filter {
+        val scopedMessages = state.scopedMessages(access)
+        val dayMessages = scopedMessages.filter {
             Instant.ofEpochMilli(it.createdAt).atZone(ZoneId.systemDefault()).toLocalDate().toString() == today
-        }.ifEmpty { state.messages.takeLast(12) }
+        }.ifEmpty { scopedMessages.takeLast(12) }
         if (dayMessages.isEmpty()) return
         val transcript = dayMessages.joinToString("\n") {
             (if (it.role == "user") "用户" else state.persona.name.ifBlank { "她" }) + "：" + it.content
@@ -879,7 +883,8 @@ class PrologueHerService : Service() {
                             it.date == today && it.scopeId == currentAccess.scopeId
                         } + HerDiary(
                             date = today,
-                            content = content
+                            content = content,
+                            scopeId = currentAccess.scopeId ?: ""
                         )).sortedByDescending { it.date }
                     )
                 }

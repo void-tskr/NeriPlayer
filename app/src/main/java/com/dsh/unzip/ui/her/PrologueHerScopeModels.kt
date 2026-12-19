@@ -20,6 +20,7 @@ internal const val HER_SCOPE_CAPABILITY_WRITE = "write"
 
 internal const val HER_ADMIN_QUARANTINE_REVIEW = "quarantine_review"
 internal const val HER_ADMIN_QUARANTINE_RESTORE = "quarantine_restore"
+internal const val HER_ADMIN_MANAGE = "owner_manage"
 
 internal const val HER_PROVENANCE_VERIFIED = "verified"
 internal const val HER_PROVENANCE_LEGACY_QQ_UNVERIFIED = "legacy_qq_unverified"
@@ -435,7 +436,11 @@ internal fun resolveScopeInState(
         )
     }
     val adminCapabilities = if (channelType == HER_CHANNEL_LOCAL) {
-        setOf(HER_ADMIN_QUARANTINE_REVIEW, HER_ADMIN_QUARANTINE_RESTORE)
+        setOf(
+            HER_ADMIN_QUARANTINE_REVIEW,
+            HER_ADMIN_QUARANTINE_RESTORE,
+            HER_ADMIN_MANAGE
+        )
     } else {
         emptySet()
     }
