@@ -27,7 +27,7 @@ class PrologueHerStateCoordinatorTest {
         val storage = FakeStorage(HerState(stateRevision = 5))
         val coordinator = PrologueHerStateCoordinator(storage)
 
-        val result = coordinator.update(expectedRevision = 4) { it.copy(persona = HerPersona(name = "不应写入")) }
+        val result = coordinator.update(expectedRevision = 4L) { it.copy(persona = HerPersona(name = "不应写入")) }
 
         assertTrue(result is HerStateCommitResult.Conflict)
         assertEquals(5L, (result as HerStateCommitResult.Conflict).currentRevision)

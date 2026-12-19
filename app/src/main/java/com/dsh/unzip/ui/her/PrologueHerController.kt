@@ -108,7 +108,11 @@ internal class PrologueHerController(context: Context) {
         expectedRevision: Long? = null,
         transform: (HerState) -> HerState
     ): HerStateCommitResult {
-        val result = coordinator.update(expectedRevision, reason, transform)
+        val result = coordinator.update(
+            reason = reason,
+            expectedRevision = expectedRevision,
+            transform = transform
+        )
         when (result) {
             is HerStateCommitResult.Committed -> {
                 state = result.state

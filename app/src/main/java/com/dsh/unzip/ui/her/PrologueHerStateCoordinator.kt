@@ -50,8 +50,8 @@ internal class PrologueHerStateCoordinator(
     }
 
     suspend fun update(
+        reason: String = "update",
         expectedRevision: Long? = null,
-        reason: String,
         transform: (HerState) -> HerState
     ): HerStateCommitResult = mutex.withLock {
         val read = loadLocked()
