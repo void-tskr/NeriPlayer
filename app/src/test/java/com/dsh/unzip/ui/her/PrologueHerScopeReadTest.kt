@@ -262,6 +262,34 @@ class PrologueHerScopeReadTest {
     }
 
     @Test
+    fun `qq private scope cannot call management APIs`() = runTest {
+        val state = addVerifiedQq(bootstrap(), "openid-owner")
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = qqAccess(coordinator, state, "openid-owner")
+        val qqBinding = state.identity.bindings.first {
+            it.characterInstanceId == state.characterInstanceId &&
+                state.identity.channels.first { channel -> channel.id == it.channelId }
+                    .channelType == HER_CHANNEL_QQ_PRIVATE
+        }
+
+        val settings = coordinator.updateSettings(access, "test") { it }
+        val persona = coordinator.updatePersona(access, "test") { it }
+        val revoke = coordinator.revokeBinding(access, qqBinding.id, "test")
+        val replace = coordinator.replace(
+            access = access,
+            reason = "test",
+            newState = state
+        )
+
+        assertTrue(settings is HerStateCommitResult.PermissionDenied)
+        assertTrue(persona is HerStateCommitResult.PermissionDenied)
+        assertTrue(revoke is HerStateCommitResult.PermissionDenied)
+        assertTrue(replace is HerStateCommitResult.PermissionDenied)
+        assertEquals(state, storage.persistedState)
+    }
+
+    @Test
     fun `local owner management write succeeds`() = runTest {
         val state = bootstrap()
         val storage = FakeStorage(state)
