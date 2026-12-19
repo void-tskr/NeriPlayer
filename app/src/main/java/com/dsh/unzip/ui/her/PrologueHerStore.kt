@@ -39,15 +39,14 @@ internal object PrologueHerStore {
     private fun vectorsFile(context: Context) = File(root(context), VECTORS_NAME)
 
     private fun writeAtomic(file: File, bytes: ByteArray) {
-        file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, file.name + ".tmp")
-        temp.writeBytes(bytes)
-        if (file.exists()) file.delete()
-        if (!temp.renameTo(file)) {
-            temp.copyTo(file, overwrite = true)
-            temp.delete()
-        }
+        PrologueHerAtomicFile.writeBlocking(file, bytes)
     }
+
+    private fun stateRepository(context: Context): PrologueHerStateRepository =
+        PrologueHerStateRepository(
+            stateFile = stateFile(context),
+            backupDir = File(root(context), BACKUP_DIR)
+        )
 
     private fun backupFile(context: Context, source: File, prefix: String) {
         if (!source.isFile) return
@@ -55,28 +54,6 @@ internal object PrologueHerStore {
             val dir = File(root(context), BACKUP_DIR).apply { mkdirs() }
             source.copyTo(File(dir, "$prefix-${System.currentTimeMillis()}.enc"), overwrite = false)
         }
-    }
-
-    private fun readState(context: Context): HerState {
-        val file = stateFile(context)
-        if (!file.isFile) return HerState()
-        return runCatching {
-            val plain = PrologueHerCrypto.decryptText(file.readBytes())
-            val root = runCatching { JsonParser.parseString(plain).asJsonObject }.getOrNull()
-            val oldSchema = root?.get("schemaVersion")?.takeIf { !it.isJsonNull }?.asInt ?: 1
-            val hasLegacyExamples = root?.get("examples")?.let {
-                it.isJsonArray && it.asJsonArray.size() > 0
-            } == true
-            val state = PrologueHerMigration.parseState(plain)
-            // 迁移前保底备份原文件；只在确实要升级格式时写回。
-            if (oldSchema < HER_SCHEMA_VERSION || hasLegacyExamples || state.schemaVersion < HER_SCHEMA_VERSION) {
-                backupFile(context, file, "state-migrate")
-                runCatching {
-                    writeAtomic(stateFile(context), PrologueHerCrypto.encryptText(gson.toJson(state)))
-                }
-            }
-            state
-        }.getOrDefault(HerState())
     }
 
     private fun readSecrets(context: Context): HerSecrets {
@@ -119,9 +96,10 @@ internal object PrologueHerStore {
         return result
     }
 
-    internal suspend fun load(context: Context): HerState = withContext(Dispatchers.IO) {
-        mutex.withLock { readState(context) }
-    }
+    internal suspend fun loadState(context: Context): HerStateReadResult =
+        withContext(Dispatchers.IO) {
+            mutex.withLock { stateRepository(context).loadBlocking() }
+        }
 
     internal suspend fun loadSecrets(context: Context): HerSecrets = withContext(Dispatchers.IO) {
         mutex.withLock { readSecrets(context) }
@@ -131,15 +109,10 @@ internal object PrologueHerStore {
         mutex.withLock { readVectors(context) }
     }
 
-    internal suspend fun save(context: Context, state: HerState): Boolean =
+    internal suspend fun saveState(context: Context, state: HerState): Result<Unit> =
         withContext(Dispatchers.IO) {
             mutex.withLock {
-                runCatching {
-                    writeAtomic(
-                        stateFile(context),
-                        PrologueHerCrypto.encryptText(gson.toJson(state))
-                    )
-                }.isSuccess
+                runCatching { stateRepository(context).saveBlocking(state) }
             }
         }
 
@@ -176,16 +149,21 @@ internal object PrologueHerStore {
     }
 
     /** 导入前留一份本机数据，避免导入错文件后无法回退。 */
-    internal suspend fun backupBeforeImport(context: Context) {
+    internal suspend fun backupBeforeImport(context: Context): Result<Unit> =
         withContext(Dispatchers.IO) {
             mutex.withLock {
+                val stateBackup = stateRepository(context).backupBlocking("state")
+                if (stateBackup.isFailure) {
+                    return@withLock Result.failure(
+                        stateBackup.exceptionOrNull() ?: IllegalStateException("state backup failed")
+                    )
+                }
                 runCatching {
-                    backupFile(context, stateFile(context), "state")
                     backupFile(context, secretsFile(context), "secrets")
                 }
+                Result.success(Unit)
             }
         }
-    }
 
     internal suspend fun exportZip(context: Context, state: HerState, output: OutputStream): Boolean =
         withContext(Dispatchers.IO) {

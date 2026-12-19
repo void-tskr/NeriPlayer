@@ -220,6 +220,8 @@ internal data class HerSettings(
 internal data class HerState(
     /** 1 = 1.3.0 之前（无字段），2 = 1.4.0 */
     val schemaVersion: Int = HER_SCHEMA_VERSION,
+    /** 每次成功持久化的状态修订号；只由 StateCoordinator 推进。 */
+    val stateRevision: Long = 0L,
     val persona: HerPersona = HerPersona(),
     /** 旧样本；迁移后为空。 */
     val examples: List<HerExample> = emptyList(),

@@ -8,11 +8,16 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+internal interface PrologueHerCipher {
+    fun encrypt(plain: ByteArray): ByteArray
+    fun decrypt(blob: ByteArray): ByteArray
+}
+
 /**
  * “她”模块的本地静态加密。和笔记模块分开一把 Keystore 密钥，
  * 避免一个模块的密钥/格式迁移影响另一个模块。
  */
-internal object PrologueHerCrypto {
+internal object PrologueHerCrypto : PrologueHerCipher {
     private const val KEYSTORE = "AndroidKeyStore"
     private const val ALIAS = "prologue_her_master_v1"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -38,7 +43,7 @@ internal object PrologueHerCrypto {
     }
 
     @Synchronized
-    internal fun encrypt(plain: ByteArray): ByteArray {
+    override fun encrypt(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey())
         val iv = cipher.iv
@@ -53,7 +58,7 @@ internal object PrologueHerCrypto {
     }
 
     @Synchronized
-    internal fun decrypt(blob: ByteArray): ByteArray {
+    override fun decrypt(blob: ByteArray): ByteArray {
         require(blob.size > MAGIC.size + 1) { "ciphertext too short" }
         require(blob[0] == MAGIC[0] && blob[1] == MAGIC[1] && blob[2] == MAGIC[2]) {
             "unknown her ciphertext format"

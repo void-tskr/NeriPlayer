@@ -10,13 +10,21 @@ import com.google.gson.JsonParser
 internal object PrologueHerMigration {
     private val gson = GsonBuilder().disableHtmlEscaping().create()
 
-    internal fun parseState(json: String): HerState {
-        val root = runCatching { JsonParser.parseString(json) }.getOrNull()
-        if (root == null || !root.isJsonObject) return HerState()
+    /** 解析并迁移；解析失败抛出异常，调用方不得把失败当成空 State。 */
+    internal fun parseState(json: String): HerState = migrate(parseStateRaw(json))
+
+    /** 只解析旧/当前字段，不执行迁移；用于区分解析失败与迁移失败。 */
+    internal fun parseStateRaw(json: String): HerState {
+        val parsed = runCatching { JsonParser.parseString(json) }.getOrElse {
+            throw IllegalArgumentException("state JSON is invalid", it)
+        }
+        if (!parsed.isJsonObject) {
+            throw IllegalArgumentException("state JSON root is not an object")
+        }
         val defaults = gson.toJsonTree(HerState()).asJsonObject
-        val merged = mergeDefaults(root.asJsonObject, defaults)
-        val state = gson.fromJson(merged, HerState::class.java) ?: HerState()
-        return migrate(state)
+        val merged = mergeDefaults(parsed.asJsonObject, defaults)
+        return gson.fromJson(merged, HerState::class.java)
+            ?: throw IllegalArgumentException("state JSON could not be mapped to HerState")
     }
 
     /** 递归补齐缺失字段；数组保持原样。 */

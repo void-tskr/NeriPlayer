@@ -10,9 +10,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -24,7 +24,7 @@ import java.time.format.DateTimeFormatter
 internal class PrologueHerController(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val saveChannel = Channel<HerState>(Channel.CONFLATED)
+    private val coordinator = PrologueHerRuntime.coordinator(appContext)
     private val backgroundMutex = Mutex()
     private var streamJob: Job? = null
     private var turnsSinceExtraction = 0
@@ -46,13 +46,6 @@ internal class PrologueHerController(context: Context) {
     private var qqAppSecret: String = ""
 
     init {
-        scope.launch {
-            for (snapshot in saveChannel) {
-                withContext(Dispatchers.IO) {
-                    PrologueHerStore.save(appContext, snapshot)
-                }
-            }
-        }
         load()
     }
 
@@ -76,18 +69,26 @@ internal class PrologueHerController(context: Context) {
 
     private fun load() {
         scope.launch {
-            val loadedState = PrologueHerStore.load(appContext)
+            val result = coordinator.load()
+            val readable = result is HerStateReadResult.Success || result is HerStateReadResult.NotFound
+            state = when (result) {
+                is HerStateReadResult.Success -> result.state
+                HerStateReadResult.NotFound -> HerState()
+                else -> HerState()
+            }
+            if (!readable) {
+                error = "读取她的数据失败，已停止写入以保护原文件：" + readFailureMessage(result)
+            }
             val secrets = PrologueHerStore.loadSecrets(appContext)
-            state = loadedState
             apiKey = secrets.apiKey
             qqAppSecret = secrets.qqAppSecret
-            refreshVectorCache(loadedState)
+            refreshVectorCache(state)
             loaded = true
-            if (state.settings.backgroundEnabled) {
+            if (readable && state.settings.backgroundEnabled) {
                 PrologueHerService.start(appContext)
             }
             // 文档向量在后台补算，不进普通聊天的固定调用计数。
-            scheduleVectorBackfill()
+            if (readable) scheduleVectorBackfill()
         }
     }
 
@@ -96,13 +97,49 @@ internal class PrologueHerController(context: Context) {
         scope.cancel()
     }
 
-    private fun persist() {
-        saveChannel.trySend(state)
+    private fun update(transform: (HerState) -> HerState) {
+        scope.launch {
+            commitState("ui", transform = transform)
+        }
     }
 
-    private fun update(persistNow: Boolean = true, transform: (HerState) -> HerState) {
+    private suspend fun commitState(
+        reason: String,
+        expectedRevision: Long? = null,
+        transform: (HerState) -> HerState
+    ): HerStateCommitResult {
+        val result = coordinator.update(expectedRevision, reason, transform)
+        when (result) {
+            is HerStateCommitResult.Committed -> {
+                state = result.state
+                error = null
+            }
+            is HerStateCommitResult.Conflict -> {
+                error = "状态已被其他操作更新，请重试"
+            }
+            is HerStateCommitResult.PersistFailed -> {
+                error = "保存失败，原数据未修改：" + (result.cause.message ?: "未知错误")
+            }
+            is HerStateCommitResult.Unavailable -> {
+                error = "读取状态失败，已停止写入：" + readFailureMessage(result.readResult)
+            }
+            is HerStateCommitResult.TransformFailed -> {
+                error = "状态更新失败：" + (result.cause.message ?: "未知错误")
+            }
+        }
+        return result
+    }
+
+    private fun updateDisplayOnly(transform: (HerState) -> HerState) {
         state = transform(state)
-        if (persistNow) persist()
+    }
+
+    private fun readFailureMessage(result: HerStateReadResult): String = when (result) {
+        is HerStateReadResult.Corrupted -> result.cause.message ?: "数据损坏"
+        is HerStateReadResult.UnsupportedVersion -> "数据版本 ${result.version} 不受支持"
+        is HerStateReadResult.MigrationFailed -> "迁移失败：${result.cause.message ?: "未知原因"}"
+        is HerStateReadResult.Success -> "成功"
+        HerStateReadResult.NotFound -> "文件不存在"
     }
 
     fun clearError() {
@@ -113,9 +150,19 @@ internal class PrologueHerController(context: Context) {
     fun refreshFromDisk() {
         if (!loaded || streaming || busyLabel != null) return
         scope.launch {
-            val latest = PrologueHerStore.load(appContext)
-            if (!streaming && busyLabel == null && latest != state) {
-                state = latest
+            val latest = coordinator.snapshot()
+            if (!streaming && busyLabel == null) {
+                when (latest) {
+                    is HerStateReadResult.Success -> {
+                        if (latest.state != state) state = latest.state
+                    }
+                    is HerStateReadResult.Corrupted,
+                    is HerStateReadResult.UnsupportedVersion,
+                    is HerStateReadResult.MigrationFailed -> {
+                        error = "读取状态失败，已停止写入：" + readFailureMessage(latest)
+                    }
+                    HerStateReadResult.NotFound -> Unit
+                }
             }
         }
     }
@@ -129,14 +176,14 @@ internal class PrologueHerController(context: Context) {
     fun saveCloud(cloud: HerCloudConfig, newApiKey: String) {
         if (newApiKey.isNotBlank()) apiKey = newApiKey.trim()
         val previousModel = state.settings.cloud.embeddingModel
-        update { it.copy(settings = it.settings.copy(cloud = cloud)) }
-        persistSecrets()
-        if (previousModel != cloud.embeddingModel) {
-            scope.launch {
-                PrologueHerStores.vectorCache = HerVectorCache(
-                    embeddingModel = cloud.embeddingModel
-                )
-                PrologueHerStore.clearVectors(appContext)
+        scope.launch {
+            val result = commitState("saveCloud") { it.copy(settings = it.settings.copy(cloud = cloud)) }
+            if (result is HerStateCommitResult.Committed) {
+                persistSecrets()
+                if (previousModel != cloud.embeddingModel) {
+                    PrologueHerStores.vectorCache = HerVectorCache(embeddingModel = cloud.embeddingModel)
+                    PrologueHerStore.clearVectors(appContext)
+                }
             }
         }
     }
@@ -148,22 +195,28 @@ internal class PrologueHerController(context: Context) {
 
     fun saveQQConfig(config: HerQQConfig, newSecret: String) {
         if (newSecret.isNotBlank()) qqAppSecret = newSecret.trim()
-        update {
-            val background = it.settings.backgroundEnabled || config.enabled
-            it.copy(
-                settings = it.settings.copy(
-                    qq = config,
-                    backgroundEnabled = background
+        scope.launch {
+            val result = commitState("saveQQConfig") {
+                val background = it.settings.backgroundEnabled || config.enabled
+                it.copy(
+                    settings = it.settings.copy(
+                        qq = config,
+                        backgroundEnabled = background
+                    )
                 )
-            )
+            }
+            if (result is HerStateCommitResult.Committed) {
+                persistSecrets()
+                syncService()
+            }
         }
-        persistSecrets()
-        syncService()
     }
 
     fun saveSettings(settings: HerSettings) {
-        update { it.copy(settings = settings) }
-        syncService()
+        scope.launch {
+            val result = commitState("saveSettings") { it.copy(settings = settings) }
+            if (result is HerStateCommitResult.Committed) syncService()
+        }
     }
 
     /** 只保存调试开关/测试模式，不重启常驻服务。 */
@@ -205,21 +258,29 @@ internal class PrologueHerController(context: Context) {
     // ---------- 风格样本 / 审核 ----------
 
     fun addSample(sample: HerDialogueSample) {
-        update { current ->
-            current.copy(dialogueSamples = current.dialogueSamples + sample)
+        scope.launch {
+            val result = commitState("addSample") { current ->
+                current.copy(dialogueSamples = current.dialogueSamples + sample)
+            }
+            if (result is HerStateCommitResult.Committed && sample.reviewStatus == "approved") {
+                scheduleVectorBackfill()
+            }
         }
-        if (sample.reviewStatus == "approved") scheduleVectorBackfill()
     }
 
     fun updateSample(sample: HerDialogueSample) {
-        update { current ->
-            current.copy(
-                dialogueSamples = current.dialogueSamples.map {
-                    if (it.id == sample.id) sample else it
-                }
-            )
+        scope.launch {
+            val result = commitState("updateSample") { current ->
+                current.copy(
+                    dialogueSamples = current.dialogueSamples.map {
+                        if (it.id == sample.id) sample else it
+                    }
+                )
+            }
+            if (result is HerStateCommitResult.Committed && sample.reviewStatus == "approved") {
+                scheduleVectorBackfill()
+            }
         }
-        if (sample.reviewStatus == "approved") scheduleVectorBackfill()
     }
 
     fun deleteSample(id: String) {
@@ -230,14 +291,18 @@ internal class PrologueHerController(context: Context) {
 
     fun setSampleReview(id: String, status: String) {
         if (status !in setOf("candidate", "approved", "rejected")) return
-        update { current ->
-            current.copy(
-                dialogueSamples = current.dialogueSamples.map {
-                    if (it.id == id) it.copy(reviewStatus = status) else it
-                }
-            )
+        scope.launch {
+            val result = commitState("setSampleReview") { current ->
+                current.copy(
+                    dialogueSamples = current.dialogueSamples.map {
+                        if (it.id == id) it.copy(reviewStatus = status) else it
+                    }
+                )
+            }
+            if (result is HerStateCommitResult.Committed && status == "approved") {
+                scheduleVectorBackfill()
+            }
         }
-        if (status == "approved") scheduleVectorBackfill()
     }
 
     /** 先完整解析校验，再一次性写入；失败不改旧样本。 */
@@ -252,20 +317,26 @@ internal class PrologueHerController(context: Context) {
             onDone(false, parsed.exceptionOrNull()?.message ?: "导入失败")
             return
         }
-        var added = 0
-        update { current ->
-            if (evaluation) {
-                val result = PrologueHerSampleImport.merge(current.evaluationSamples, samples)
-                added = result.added
-                current.copy(evaluationSamples = result.samples)
+        scope.launch {
+            var added = 0
+            val result = commitState("importSamples") { current ->
+                if (evaluation) {
+                    val merge = PrologueHerSampleImport.merge(current.evaluationSamples, samples)
+                    added = merge.added
+                    current.copy(evaluationSamples = merge.samples)
+                } else {
+                    val merge = PrologueHerSampleImport.merge(current.dialogueSamples, samples)
+                    added = merge.added
+                    current.copy(dialogueSamples = merge.samples)
+                }
+            }
+            if (result is HerStateCommitResult.Committed) {
+                if (!evaluation) scheduleVectorBackfill()
+                onDone(true, "已导入 $added 条" + if (evaluation) "负例（不进入检索）" else "样本")
             } else {
-                val result = PrologueHerSampleImport.merge(current.dialogueSamples, samples)
-                added = result.added
-                current.copy(dialogueSamples = result.samples)
+                onDone(false, error ?: "导入失败")
             }
         }
-        if (!evaluation) scheduleVectorBackfill()
-        onDone(true, "已导入 $added 条" + if (evaluation) "负例（不进入检索）" else "样本")
     }
 
     fun importSamplesFromUri(
@@ -339,15 +410,17 @@ internal class PrologueHerController(context: Context) {
     fun applyPendingSelf(note: String = "") {
         val content = pendingSelfContent?.trim().orEmpty()
         if (content.isBlank()) return
-        update { current ->
-            current.copy(
-                selfVersions = current.selfVersions + HerSelfVersion(
-                    content = content,
-                    note = note.trim()
+        scope.launch {
+            val result = commitState("applyPendingSelf") { current ->
+                current.copy(
+                    selfVersions = current.selfVersions + HerSelfVersion(
+                        content = content,
+                        note = note.trim()
+                    )
                 )
-            )
+            }
+            if (result is HerStateCommitResult.Committed) pendingSelfContent = null
         }
-        pendingSelfContent = null
     }
 
     fun discardPendingSelf() {
@@ -369,7 +442,6 @@ internal class PrologueHerController(context: Context) {
         val now = System.currentTimeMillis()
         val userMessage = HerChatMessage(role = "user", content = trimmed)
         val assistantMessage = HerChatMessage(role = "assistant", content = "")
-        update { it.withMessage(userMessage).withMessage(assistantMessage) }
         streaming = true
         val debugConfig = baseState.settings.debug
         val trace = if (debugConfig.enabled) {
@@ -392,6 +464,7 @@ internal class PrologueHerController(context: Context) {
         streamJob = scope.launch {
             val builder = StringBuilder()
             var committed = false
+            var terminalCommit = false
             var currentStage = "init"
             var samples: List<HerDialogueSample> = emptyList()
             var recall = HerRecall()
@@ -400,6 +473,15 @@ internal class PrologueHerController(context: Context) {
                 current.phases = current.phases + phase
             }
             try {
+                currentStage = "persist_user"
+                val initial = commitState("sendMessage.start") {
+                    it.withMessage(userMessage).withMessage(assistantMessage)
+                }
+                if (initial !is HerStateCommitResult.Committed) {
+                    terminalCommit = true
+                    throw IllegalStateException(error ?: "无法保存用户消息")
+                }
+
                 // 1 次 Query Embedding；失败自动降级关键词。
                 currentStage = "embedding"
                 val embeddingStarted = System.currentTimeMillis()
@@ -558,7 +640,7 @@ internal class PrologueHerController(context: Context) {
                             firstTokenMs = System.currentTimeMillis() - generationStarted
                         }
                         builder.append(delta)
-                        update(persistNow = false) { current ->
+                        updateDisplayOnly { current ->
                             current.copy(
                                 messages = current.messages.map {
                                     if (it.id == assistantMessage.id) it.copy(content = builder.toString()) else it
@@ -591,7 +673,12 @@ internal class PrologueHerController(context: Context) {
                     )
                 )
                 if (content.isEmpty()) {
-                    removeMessage(assistantMessage.id)
+                    terminalCommit = true
+                    withContext(NonCancellable) {
+                        commitState("sendMessage.empty") { current ->
+                            current.copy(messages = current.messages.filterNot { it.id == assistantMessage.id })
+                        }
+                    }
                     error = "模型没有返回内容"
                     trace?.let {
                         it.status = "failed"
@@ -601,11 +688,16 @@ internal class PrologueHerController(context: Context) {
                     }
                 } else {
                     val successAt = System.currentTimeMillis()
-                    val committedState = PrologueHerStateEngine.commit(projected, successAt)
                     val recalledMemoryIds = effectiveRecall.memories.map { it.id }.toSet()
                     val recalledEventIds = effectiveRecall.events.map { it.id }.toSet()
                     val usedSampleIds = samples.map { it.id }.toSet()
-                    update { current ->
+                    val result = commitState("sendMessage.reply") { current ->
+                        val latestProjected = PrologueHerStateEngine.project(
+                            current.dynamicState,
+                            decision,
+                            successAt
+                        )
+                        val committedState = PrologueHerStateEngine.commit(latestProjected, successAt)
                         current.copy(
                             messages = current.messages.map {
                                 if (it.id == assistantMessage.id) it.copy(content = content) else it
@@ -624,42 +716,101 @@ internal class PrologueHerController(context: Context) {
                             }
                         )
                     }
-                    committed = true
-                    trace?.let {
-                        it.reply = content
-                        it.stateCommitted = true
-                        it.stateAfterCommit = committedState
-                        it.usedMemoryIds = recalledMemoryIds.toList()
-                        it.usedEventIds = recalledEventIds.toList()
-                        it.usedSampleIds = usedSampleIds.toList()
-                        it.status = "completed"
+                    terminalCommit = true
+                    if (result is HerStateCommitResult.Committed) {
+                        committed = true
+                        trace?.let {
+                            it.reply = content
+                            it.stateCommitted = true
+                            it.stateAfterCommit = result.state.dynamicState
+                            it.usedMemoryIds = recalledMemoryIds.toList()
+                            it.usedEventIds = recalledEventIds.toList()
+                            it.usedSampleIds = usedSampleIds.toList()
+                            it.status = "completed"
+                        }
+                    } else {
+                        val message = "回复保存失败，状态未提交：" + (error ?: "未知错误")
+                        withContext(NonCancellable) {
+                            commitState("sendMessage.reply_failed") { current ->
+                                current.copy(
+                                    messages = current.messages.filterNot { it.id == assistantMessage.id }
+                                )
+                            }
+                        }
+                        error = message
+                        trace?.let {
+                            it.reply = content
+                            it.status = "failed"
+                            it.failureStage = "persist"
+                            it.error = message
+                            it.stateCommitted = false
+                        }
                     }
                 }
             } catch (e: CancellationException) {
-                // 保留已生成的内容，停止按钮用；但不提交本轮状态变化。
+                terminalCommit = true
+                val partial = builder.toString().trim()
+                withContext(NonCancellable) {
+                    if (partial.isNotEmpty()) {
+                        commitState("sendMessage.partial") { current ->
+                            current.copy(
+                                messages = current.messages.map {
+                                    if (it.id == assistantMessage.id) it.copy(content = partial) else it
+                                }
+                            )
+                        }
+                    } else {
+                        commitState("sendMessage.cancelled") { current ->
+                            current.copy(messages = current.messages.filterNot { it.id == assistantMessage.id })
+                        }
+                    }
+                }
                 trace?.let {
                     it.status = "cancelled"
                     it.failureStage = currentStage
-                    it.reply = builder.toString().trim()
-                    it.replyPartial = it.reply.isNotBlank()
-                    it.stateCommitted = false
+                    it.reply = partial
+                    it.replyPartial = partial.isNotBlank()
+                    it.stateCommitted = partial.isNotEmpty()
                 }
                 throw e
             } catch (e: Throwable) {
-                removeMessage(assistantMessage.id)
-                error = e.message ?: "请求失败"
+                terminalCommit = true
+                val message = e.message ?: "请求失败"
+                withContext(NonCancellable) {
+                    commitState("sendMessage.fail") { current ->
+                        current.copy(messages = current.messages.filterNot { it.id == assistantMessage.id })
+                    }
+                }
+                error = message
                 trace?.let {
                     it.status = "failed"
                     it.failureStage = currentStage
-                    it.error = e.message ?: "请求失败"
+                    it.error = message
                     it.reply = builder.toString().trim()
                     it.replyPartial = it.reply.isNotBlank()
                     it.stateCommitted = false
                 }
             } finally {
+                if (!terminalCommit) {
+                    val partial = builder.toString().trim()
+                    withContext(NonCancellable) {
+                        if (partial.isNotEmpty()) {
+                            commitState("sendMessage.partial") { current ->
+                                current.copy(
+                                    messages = current.messages.map {
+                                        if (it.id == assistantMessage.id) it.copy(content = partial) else it
+                                    }
+                                )
+                            }
+                        } else {
+                            commitState("sendMessage.cancelled") { current ->
+                                current.copy(messages = current.messages.filterNot { it.id == assistantMessage.id })
+                            }
+                        }
+                    }
+                }
                 streaming = false
                 streamJob = null
-                persist()
                 trace?.let {
                     it.finishedAt = System.currentTimeMillis()
                     if (it.status == "running") {
@@ -791,17 +942,10 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
-    private fun removeMessage(id: String) {
-        update(persistNow = false) { current ->
-            current.copy(messages = current.messages.filterNot { it.id == id })
-        }
-    }
-
     fun stopStreaming() {
         streamJob?.cancel()
         streamJob = null
         streaming = false
-        persist()
     }
 
     /** 只清对话消息；人格、记忆、日记、设定和密钥全部保留。 */
@@ -834,7 +978,7 @@ internal class PrologueHerController(context: Context) {
             try {
                 val content = PrologueHerAi.complete(current, apiKey, system, prompt)
                 if (content.isNotBlank()) {
-                    update { s ->
+                    commitState("generateDiary") { s ->
                         val existing = s.diaries.firstOrNull { it.date == day }
                         val diary = HerDiary(
                             id = existing?.id ?: newHerId("diary"),
@@ -983,13 +1127,15 @@ internal class PrologueHerController(context: Context) {
         if (additions.isEmpty() && eventAdditions.isEmpty()) {
             return if (auto) null else "没有整理出新的记忆"
         }
-        update { s ->
+        val committed = commitState("extractMemories") { s ->
             s.copy(
                 memories = (s.memories + additions).takeLast(500),
                 events = (s.events + eventAdditions).takeLast(500)
             )
         }
-        runCatching { backfillVectors(state) }
+        if (committed is HerStateCommitResult.Committed) {
+            runCatching { backfillVectors(committed.state) }
+        }
         return null
     }
 
@@ -1022,14 +1168,21 @@ internal class PrologueHerController(context: Context) {
             content = content,
             sourceMemoryIds = memories.map { it.id }
         )
-        update { s ->
+        commitState("generateReflection") { s ->
             s.copy(reflections = (s.reflections + reflection).takeLast(30))
         }
     }
 
     fun exportToUri(uri: Uri, onDone: (Boolean) -> Unit) {
         scope.launch {
-            val snapshot = state
+            val snapshot = when (val result = coordinator.snapshot()) {
+                is HerStateReadResult.Success -> result.state
+                else -> {
+                    error = "读取状态失败，无法导出：" + readFailureMessage(result)
+                    onDone(false)
+                    return@launch
+                }
+            }
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     appContext.contentResolver.openOutputStream(uri)?.use { output ->
@@ -1054,15 +1207,23 @@ internal class PrologueHerController(context: Context) {
                 onDone(false, "导入失败：不是有效的她资料包")
                 return@launch
             }
-            withContext(Dispatchers.IO) { PrologueHerStore.backupBeforeImport(appContext) }
-            state = imported
+            val backup = withContext(Dispatchers.IO) { PrologueHerStore.backupBeforeImport(appContext) }
+            if (backup.isFailure) {
+                onDone(false, "导入前备份失败，已取消：" + (backup.exceptionOrNull()?.message ?: "未知错误"))
+                return@launch
+            }
+            val result = coordinator.replace("importFromUri", imported)
+            if (result !is HerStateCommitResult.Committed) {
+                onDone(false, "导入提交失败：" + (error ?: "状态未写入"))
+                return@launch
+            }
+            state = result.state
             loaded = true
             error = null
-            persist()
             withContext(Dispatchers.IO) {
                 PrologueHerStore.clearVectors(appContext)
                 PrologueHerStores.vectorCache = HerVectorCache(
-                    embeddingModel = imported.settings.cloud.embeddingModel
+                    embeddingModel = result.state.settings.cloud.embeddingModel
                 )
             }
             onDone(true, null)
@@ -1071,10 +1232,17 @@ internal class PrologueHerController(context: Context) {
 
     fun exportZip(output: java.io.OutputStream) {
         scope.launch {
-            val snapshot = state
-            withContext(Dispatchers.IO) {
+            val snapshot = when (val result = coordinator.snapshot()) {
+                is HerStateReadResult.Success -> result.state
+                else -> {
+                    error = "读取状态失败，无法导出：" + readFailureMessage(result)
+                    return@launch
+                }
+            }
+            val ok = withContext(Dispatchers.IO) {
                 PrologueHerStore.exportZip(appContext, snapshot, output)
             }
+            if (!ok) error = "导出失败"
         }
     }
 
@@ -1085,10 +1253,25 @@ internal class PrologueHerController(context: Context) {
                 onDone(false, "导入失败：不是有效的她资料包")
                 return@launch
             }
-            PrologueHerStore.backupBeforeImport(appContext)
-            state = imported
-            persist()
+            val backup = PrologueHerStore.backupBeforeImport(appContext)
+            if (backup.isFailure) {
+                onDone(false, "导入前备份失败，已取消：" + (backup.exceptionOrNull()?.message ?: "未知错误"))
+                return@launch
+            }
+            val result = coordinator.replace("importZip", imported)
+            if (result !is HerStateCommitResult.Committed) {
+                onDone(false, "导入提交失败：" + (error ?: "状态未写入"))
+                return@launch
+            }
+            state = result.state
             loaded = true
+            error = null
+            withContext(Dispatchers.IO) {
+                PrologueHerStore.clearVectors(appContext)
+                PrologueHerStores.vectorCache = HerVectorCache(
+                    embeddingModel = result.state.settings.cloud.embeddingModel
+                )
+            }
             onDone(true, null)
         }
     }

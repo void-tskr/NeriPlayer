@@ -35,6 +35,7 @@ import java.time.format.DateTimeFormatter
 class PrologueHerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val chatMutex = Mutex()
+    private val coordinator by lazy { PrologueHerRuntime.coordinator(this) }
     private var qqClient: PrologueQQClient? = null
     private var loopJob: Job? = null
     private var started = false
@@ -77,7 +78,15 @@ class PrologueHerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private suspend fun runRuntime() {
-        val state = PrologueHerStore.load(this)
+        val state = when (val result = coordinator.load()) {
+            is HerStateReadResult.Success -> result.state
+            HerStateReadResult.NotFound -> HerState()
+            else -> {
+                updateOnlineNotification("读取数据失败")
+                stopSelf()
+                return
+            }
+        }
         val secrets = PrologueHerStore.loadSecrets(this)
         refreshVectors(state)
         if (state.settings.backgroundEnabled) {
@@ -117,18 +126,23 @@ class PrologueHerService : Service() {
 
     private suspend fun handleFriendAdded(openId: String) {
         chatMutex.withLock {
-            val state = PrologueHerStore.load(this)
-            if (state.settings.qq.ownerOpenId.isBlank()) {
-                PrologueHerStore.save(
-                    this,
-                    state.copy(settings = state.settings.copy(qq = state.settings.qq.copy(ownerOpenId = openId)))
-                )
+            coordinator.update("qq.friendAdded") { state ->
+                if (state.settings.qq.ownerOpenId.isBlank()) {
+                    state.copy(
+                        settings = state.settings.copy(
+                            qq = state.settings.qq.copy(ownerOpenId = openId)
+                        )
+                    )
+                } else {
+                    state
+                }
             }
         }
     }
 
     private data class ReplyOutcome(
         val text: String,
+        val decision: HerDecision,
         val dynamicState: HerDynamicState,
         val usedMemoryIds: Set<String> = emptySet(),
         val usedEventIds: Set<String> = emptySet(),
@@ -335,6 +349,7 @@ class PrologueHerService : Service() {
             if (text.isEmpty()) return null
             return ReplyOutcome(
                 text = text,
+                decision = decision,
                 dynamicState = PrologueHerStateEngine.commit(projected, System.currentTimeMillis()),
                 usedMemoryIds = effectiveRecall.memories.map { it.id }.toSet(),
                 usedEventIds = effectiveRecall.events.map { it.id }.toSet(),
@@ -361,16 +376,24 @@ class PrologueHerService : Service() {
 
     private suspend fun handleIncoming(message: QqIncomingMessage) {
         chatMutex.withLock {
-            val state = PrologueHerStore.load(this)
+            val state = when (val result = coordinator.snapshot()) {
+                is HerStateReadResult.Success -> result.state
+                else -> return
+            }
             val secrets = PrologueHerStore.loadSecrets(this)
             val qq = state.settings.qq
             if (!qq.enabled) return
             var current = state
             if (current.settings.qq.ownerOpenId.isBlank()) {
-                current = current.copy(
-                    settings = current.settings.copy(qq = current.settings.qq.copy(ownerOpenId = message.openId))
-                )
-                PrologueHerStore.save(this, current)
+                val ownerCommit = coordinator.update("qq.owner") {
+                    it.copy(
+                        settings = it.settings.copy(
+                            qq = it.settings.qq.copy(ownerOpenId = message.openId)
+                        )
+                    )
+                }
+                if (ownerCommit !is HerStateCommitResult.Committed) return
+                current = ownerCommit.state
             }
             if (current.settings.qq.ownerOpenId != message.openId) return
             val content = message.content.trim()
@@ -401,8 +424,17 @@ class PrologueHerService : Service() {
                 images = message.images
             )
             try {
-                current = current.withMessage(userMessage)
-                PrologueHerStore.save(this, current)
+                val userCommit = coordinator.update("qq.user") { it.withMessage(userMessage) }
+                if (userCommit !is HerStateCommitResult.Committed) {
+                    trace?.let {
+                        it.status = "failed"
+                        it.failureStage = "persist"
+                        it.error = "用户消息保存失败"
+                        it.stateCommitted = false
+                    }
+                    return@withLock
+                }
+                current = userCommit.state
                 val configured = PrologueHerAi.isConfigured(base)
                 var outcome: ReplyOutcome? = null
                 if (!configured) {
@@ -432,48 +464,62 @@ class PrologueHerService : Service() {
                     } else {
                         "我现在有点没回过神来…"
                     }
-                if (outcome != null) {
-                    val successAt = System.currentTimeMillis()
-                    current = current.copy(
-                        dynamicState = outcome.dynamicState,
-                        memories = current.memories.map {
-                            if (it.id in outcome.usedMemoryIds) {
-                                it.copy(lastUsedAt = successAt, updatedAt = successAt)
-                            } else it
-                        },
-                        events = current.events.map {
-                            if (it.id in outcome.usedEventIds) it.copy(updatedAt = successAt) else it
-                        },
-                        dialogueSamples = current.dialogueSamples.map {
-                            if (it.id in outcome.usedSampleIds) it.copy(lastUsedAt = successAt) else it
-                        }
-                    )
+                val successAt = System.currentTimeMillis()
+                val assistant = HerChatMessage(role = "assistant", content = reply, source = "qq")
+                val replyOutcome = outcome
+                val finalCommit = coordinator.update("qq.reply") { latest ->
+                    var next = latest
+                    if (replyOutcome != null) {
+                        val latestProjected = PrologueHerStateEngine.project(
+                            latest.dynamicState,
+                            replyOutcome.decision,
+                            successAt
+                        )
+                        val committedState = PrologueHerStateEngine.commit(latestProjected, successAt)
+                        next = next.copy(
+                            dynamicState = committedState,
+                            memories = next.memories.map {
+                                if (it.id in replyOutcome.usedMemoryIds) {
+                                    it.copy(lastUsedAt = successAt, updatedAt = successAt)
+                                } else it
+                            },
+                            events = next.events.map {
+                                if (it.id in replyOutcome.usedEventIds) it.copy(updatedAt = successAt) else it
+                            },
+                            dialogueSamples = next.dialogueSamples.map {
+                                if (it.id in replyOutcome.usedSampleIds) it.copy(lastUsedAt = successAt) else it
+                            }
+                        )
+                    }
+                    next.withMessage(assistant)
+                }
+                if (finalCommit is HerStateCommitResult.Committed) {
+                    current = finalCommit.state
                     trace?.let {
                         it.reply = reply
                         it.stateCommitted = true
-                        it.stateAfterCommit = outcome.dynamicState
-                        it.usedMemoryIds = outcome.usedMemoryIds.toList()
-                        it.usedEventIds = outcome.usedEventIds.toList()
-                        it.usedSampleIds = outcome.usedSampleIds.toList()
-                        it.status = "completed"
-                    }
-                } else {
-                    trace?.let {
-                        it.reply = reply
-                        it.stateCommitted = false
-                        if (it.status == "running") {
+                        it.stateAfterCommit = finalCommit.state.dynamicState
+                        if (replyOutcome != null) {
+                            it.usedMemoryIds = replyOutcome.usedMemoryIds.toList()
+                            it.usedEventIds = replyOutcome.usedEventIds.toList()
+                            it.usedSampleIds = replyOutcome.usedSampleIds.toList()
+                            it.status = "completed"
+                        } else if (it.status == "running") {
                             it.status = "failed"
                             if (it.failureStage == null) it.failureStage = "generation"
                             if (it.error == null) it.error = "未生成有效回复"
                         }
                     }
+                    qqClient?.sendPrivate(message.openId, reply, message.msgId)
+                } else {
+                    trace?.let {
+                        it.reply = reply
+                        it.stateCommitted = false
+                        it.status = "failed"
+                        it.failureStage = "persist"
+                        it.error = "回复保存失败，未发送"
+                    }
                 }
-                current = current.withMessage(
-                    HerChatMessage(role = "assistant", content = reply, source = "qq")
-                )
-                PrologueHerStore.save(this, current)
-                trace?.let { it.reply = reply }
-                qqClient?.sendPrivate(message.openId, reply, message.msgId)
             } catch (e: CancellationException) {
                 trace?.let {
                     it.status = "cancelled"
@@ -500,7 +546,10 @@ class PrologueHerService : Service() {
      */
     private suspend fun handleGroupIncoming(message: QqGroupIncomingMessage) {
         chatMutex.withLock {
-            var state = PrologueHerStore.load(this)
+            var state = when (val result = coordinator.snapshot()) {
+                is HerStateReadResult.Success -> result.state
+                else -> return
+            }
             val secrets = PrologueHerStore.loadSecrets(this)
             val qq = state.settings.qq
             if (!qq.enabled || !qq.groupEnabled) return
@@ -511,10 +560,15 @@ class PrologueHerService : Service() {
             if (whitelist.isEmpty()) {
                 // 只在被 @ 时自动绑定；全量消息不主动绑定陌生群。
                 if (!message.atMe) return
-                state = state.copy(
-                    settings = state.settings.copy(qq = qq.copy(groupWhitelist = message.groupOpenId))
-                )
-                PrologueHerStore.save(this, state)
+                val commit = coordinator.update("qq.groupWhitelist") {
+                    it.copy(
+                        settings = it.settings.copy(
+                            qq = it.settings.qq.copy(groupWhitelist = message.groupOpenId)
+                        )
+                    )
+                }
+                if (commit !is HerStateCommitResult.Committed) return
+                state = commit.state
             } else if (message.groupOpenId !in whitelist) {
                 return
             }
@@ -784,7 +838,14 @@ class PrologueHerService : Service() {
     }
 
     private suspend fun runPeriodicTasks() {
-        val state = PrologueHerStore.load(this)
+        val state = when (val result = coordinator.snapshot()) {
+            is HerStateReadResult.Success -> result.state
+            else -> {
+                updateOnlineNotification("读取数据失败")
+                stopSelf()
+                return
+            }
+        }
         val secrets = PrologueHerStore.loadSecrets(this)
         if (!state.settings.backgroundEnabled) {
             stopSelf()
@@ -814,15 +875,14 @@ class PrologueHerService : Service() {
         try {
             val content = PrologueHerAi.complete(state, secrets.apiKey, system, prompt, maxTokens = 900)
             if (content.isNotBlank()) {
-                PrologueHerStore.save(
-                    this,
-                    state.copy(
-                        diaries = (state.diaries.filterNot { it.date == today } + HerDiary(
+                coordinator.update("autoDiary") { current ->
+                    current.copy(
+                        diaries = (current.diaries.filterNot { it.date == today } + HerDiary(
                             date = today,
                             content = content
                         )).sortedByDescending { it.date }
                     )
-                )
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -862,24 +922,24 @@ class PrologueHerService : Service() {
             postMessageNotification(name, text)
         }
         val sentAt = System.currentTimeMillis()
-        val withMessage = state.withMessage(
-            HerChatMessage(
-                role = "assistant",
-                content = text,
-                source = if (sentQq) "qq" else "local",
-                proactive = true
-            )
+        val proactiveMessage = HerChatMessage(
+            role = "assistant",
+            content = text,
+            source = if (sentQq) "qq" else "local",
+            proactive = true
         )
-        val updated = if (draft.memoryId != null) {
-            withMessage.copy(
-                memories = withMessage.memories.map {
-                    if (it.id == draft.memoryId) it.copy(lastUsedAt = sentAt) else it
-                }
-            )
-        } else {
-            withMessage
+        coordinator.update("proactive") { current ->
+            val next = current.withMessage(proactiveMessage)
+            if (draft.memoryId != null) {
+                next.copy(
+                    memories = next.memories.map {
+                        if (it.id == draft.memoryId) it.copy(lastUsedAt = sentAt) else it
+                    }
+                )
+            } else {
+                next
+            }
         }
-        PrologueHerStore.save(this, updated)
         prefs.edit()
             .putString(KEY_PROACTIVE_DATE, today)
             .putInt(KEY_PROACTIVE_COUNT, count + 1)
