@@ -30,6 +30,7 @@ class PrologueHerStateCoordinatorTest {
         val result = coordinator.updateWithAccess(
             localAccess(coordinator),
             expectedRevision = 4L,
+            reason = "test",
             transform = addMemory("不应写入")
         )
 
@@ -50,6 +51,7 @@ class PrologueHerStateCoordinatorTest {
         val stale = coordinator.updateWithAccess(
             access,
             expectedRevision = snapshot.state.stateRevision,
+            reason = "test",
             transform = addMemory("旧快照")
         )
 
@@ -94,6 +96,7 @@ class PrologueHerStateCoordinatorTest {
         val read = coordinator.snapshot()
         val write = coordinator.updateWithAccess(
             HerAccessContext(characterInstanceId = "chr"),
+            reason = "test",
             transform = addMemory("不应写入")
         )
 
