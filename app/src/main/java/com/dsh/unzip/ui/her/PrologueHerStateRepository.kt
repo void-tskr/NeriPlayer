@@ -2,6 +2,7 @@ package com.dsh.unzip.ui.her
 
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,6 +16,8 @@ internal sealed interface HerStateReadResult {
     ) : HerStateReadResult
 
     data object NotFound : HerStateReadResult
+    data class DecryptionFailed(val cause: Throwable) : HerStateReadResult
+    data class JsonParseFailed(val cause: Throwable) : HerStateReadResult
     data class Corrupted(val cause: Throwable) : HerStateReadResult
     data class UnsupportedVersion(val version: Int) : HerStateReadResult
     data class MigrationFailed(
@@ -22,6 +25,18 @@ internal sealed interface HerStateReadResult {
         val to: Int,
         val cause: Throwable
     ) : HerStateReadResult
+}
+
+internal fun HerStateReadResult.describeFailure(): String = when (this) {
+    is HerStateReadResult.Success -> "成功"
+    HerStateReadResult.NotFound -> "文件不存在"
+    is HerStateReadResult.DecryptionFailed ->
+        "解密失败（Keystore 密钥或密文不可用）：" + (cause.message ?: "未知原因")
+    is HerStateReadResult.JsonParseFailed ->
+        "JSON 解析失败：" + (cause.message ?: "未知原因")
+    is HerStateReadResult.Corrupted -> "数据损坏：" + (cause.message ?: "未知原因")
+    is HerStateReadResult.UnsupportedVersion -> "数据版本 $version 不受支持"
+    is HerStateReadResult.MigrationFailed -> "迁移失败：" + (cause.message ?: "未知原因")
 }
 
 /**
@@ -34,7 +49,10 @@ internal class PrologueHerStateRepository(
     private val cipher: PrologueHerCipher = PrologueHerCrypto,
     private val gson: Gson = GsonBuilder().disableHtmlEscaping().create(),
     private val maxBackups: Int = 10,
-    private val maxBackupBytes: Long = 64L * 1024L * 1024L
+    private val maxBackupBytes: Long = 64L * 1024L * 1024L,
+    private val writer: (File, ByteArray) -> Unit = { file, bytes ->
+        PrologueHerAtomicFile.writeBlocking(file, bytes)
+    }
 ) {
     suspend fun load(): HerStateReadResult =
         withContext(Dispatchers.IO) { loadBlocking() }
@@ -54,15 +72,26 @@ internal class PrologueHerStateRepository(
         val bytes = runCatching { stateFile.readBytes() }.getOrElse {
             return HerStateReadResult.Corrupted(it)
         }
-        val decoded = runCatching { decodeState(bytes) }.getOrElse {
-            return HerStateReadResult.Corrupted(it)
+        val plain = try {
+            String(cipher.decrypt(bytes), Charsets.UTF_8)
+        } catch (error: Throwable) {
+            return HerStateReadResult.DecryptionFailed(error)
+        }
+        val decoded = try {
+            decodeState(plain)
+        } catch (error: JsonParseException) {
+            return HerStateReadResult.JsonParseFailed(error)
+        } catch (error: Throwable) {
+            return HerStateReadResult.Corrupted(error)
         }
         if (decoded.schemaVersion > HER_SCHEMA_VERSION) {
             return HerStateReadResult.UnsupportedVersion(decoded.schemaVersion)
         }
 
-        val state = runCatching { PrologueHerMigration.parseStateRaw(decoded.plainJson) }.getOrElse {
-            return HerStateReadResult.Corrupted(it)
+        val state = try {
+            PrologueHerMigration.parseStateRaw(decoded.plainJson)
+        } catch (error: Throwable) {
+            return HerStateReadResult.JsonParseFailed(error)
         }
         val needsMigration = decoded.schemaVersion < HER_SCHEMA_VERSION ||
             state.examples.isNotEmpty()
@@ -100,13 +129,18 @@ internal class PrologueHerStateRepository(
     internal fun saveBlocking(state: HerState) {
         val plain = gson.toJson(state).toByteArray(Charsets.UTF_8)
         val encrypted = cipher.encrypt(plain)
-        PrologueHerAtomicFile.writeBlocking(stateFile, encrypted)
+        writer(stateFile, encrypted)
     }
 
     internal fun backupBlocking(prefix: String): Result<File?> {
         if (!stateFile.isFile) return Result.success(null)
         val bytes = runCatching { stateFile.readBytes() }.getOrElse {
             return Result.failure(it)
+        }
+        if (bytes.size.toLong() > maxBackupBytes) {
+            return Result.failure(
+                IllegalStateException("backup exceeds maxBackupBytes: ${bytes.size} > $maxBackupBytes")
+            )
         }
         if (!backupDir.exists() && !backupDir.mkdirs()) {
             return Result.failure(IllegalStateException("cannot create backup dir: $backupDir"))
@@ -117,7 +151,7 @@ internal class PrologueHerStateRepository(
             "$safePrefix-${System.currentTimeMillis()}-${UUID.randomUUID()}.enc"
         )
         return try {
-            PrologueHerAtomicFile.writeBlocking(target, bytes)
+            writer(target, bytes)
             // A backup is not useful if it cannot be decrypted and parsed.
             verifyDecodable(target.readBytes())
             trimBackups()
@@ -136,17 +170,17 @@ internal class PrologueHerStateRepository(
         val safety = if (previousBytes != null) {
             File(backupDir, "restore-safety-${System.currentTimeMillis()}-${UUID.randomUUID()}.enc").also {
                 if (!backupDir.exists()) backupDir.mkdirs()
-                PrologueHerAtomicFile.writeBlocking(it, previousBytes)
+                writer(it, previousBytes)
             }
         } else {
             null
         }
 
-        PrologueHerAtomicFile.writeBlocking(stateFile, bytes)
+        writer(stateFile, bytes)
         val verified = runCatching { verifyDecodable(stateFile.readBytes()) }
         if (verified.isFailure) {
             if (safety != null) {
-                PrologueHerAtomicFile.writeBlocking(stateFile, safety.readBytes())
+                writer(stateFile, safety.readBytes())
             } else {
                 runCatching { stateFile.delete() }
             }
@@ -157,23 +191,27 @@ internal class PrologueHerStateRepository(
         }
     }
 
-    private fun decodeState(bytes: ByteArray): DecodedState {
-        val plain = String(cipher.decrypt(bytes), Charsets.UTF_8)
-        val root = runCatching { JsonParser.parseString(plain) }.getOrElse {
-            throw IllegalArgumentException("state JSON is invalid", it)
-        }
+    private fun decodeState(plain: String): DecodedState {
+        val root = JsonParser.parseString(plain)
         if (!root.isJsonObject) {
             throw IllegalArgumentException("state JSON root is not an object")
         }
         val schema = root.asJsonObject.get("schemaVersion")
             ?.takeIf { !it.isJsonNull }
-            ?.let { runCatching { it.asInt }.getOrElse { throw IllegalArgumentException("invalid schemaVersion", it) } }
+            ?.let { element ->
+                try {
+                    element.asInt
+                } catch (error: Throwable) {
+                    throw IllegalArgumentException("invalid schemaVersion", error)
+                }
+            }
             ?: 1
         return DecodedState(plain, schema)
     }
 
     private fun verifyDecodable(bytes: ByteArray) {
-        val decoded = decodeState(bytes)
+        val plain = String(cipher.decrypt(bytes), Charsets.UTF_8)
+        val decoded = decodeState(plain)
         if (decoded.schemaVersion > HER_SCHEMA_VERSION) {
             throw IllegalStateException("backup schemaVersion ${decoded.schemaVersion} is newer than $HER_SCHEMA_VERSION")
         }
@@ -190,7 +228,10 @@ internal class PrologueHerStateRepository(
         var keptBytes = 0L
         files.forEach { file ->
             val size = file.length()
-            if (kept >= maxBackups || (kept > 0 && keptBytes + size > maxBackupBytes)) {
+            if (size > maxBackupBytes ||
+                kept >= maxBackups.coerceAtLeast(1) ||
+                (kept > 0 && keptBytes + size > maxBackupBytes)
+            ) {
                 runCatching { file.delete() }
             } else {
                 kept++

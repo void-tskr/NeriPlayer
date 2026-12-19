@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 internal interface HerStateStorage {
     suspend fun load(): HerStateReadResult
     suspend fun save(state: HerState): Result<Unit>
+    suspend fun backup(prefix: String): Result<Unit>
 }
 
 internal sealed interface HerStateCommitResult {
@@ -18,6 +19,7 @@ internal sealed interface HerStateCommitResult {
     ) : HerStateCommitResult
 
     data class Conflict(val currentRevision: Long) : HerStateCommitResult
+    data class BackupFailed(val cause: Throwable) : HerStateCommitResult
     data class PersistFailed(val cause: Throwable) : HerStateCommitResult
     data class Unavailable(val readResult: HerStateReadResult) : HerStateCommitResult
     data class TransformFailed(val cause: Throwable) : HerStateCommitResult
@@ -81,12 +83,25 @@ internal class PrologueHerStateCoordinator(
 
     suspend fun replace(
         reason: String,
-        newState: HerState
+        newState: HerState,
+        expectedRevision: Long? = null,
+        backupPrefix: String? = "import"
     ): HerStateCommitResult = mutex.withLock {
         val read = loadLocked()
         val current = state
         if (current == null) {
             return@withLock HerStateCommitResult.Unavailable(read)
+        }
+        if (expectedRevision != null && expectedRevision != current.stateRevision) {
+            return@withLock HerStateCommitResult.Conflict(current.stateRevision)
+        }
+        if (backupPrefix != null) {
+            val backedUp = withContext(NonCancellable) { storage.backup(backupPrefix) }
+            if (backedUp.isFailure) {
+                return@withLock HerStateCommitResult.BackupFailed(
+                    backedUp.exceptionOrNull() ?: IllegalStateException("backup failed")
+                )
+            }
         }
         val next = newState.copy(stateRevision = current.stateRevision + 1)
         val saved = withContext(NonCancellable) { storage.save(next) }
@@ -109,6 +124,8 @@ internal class PrologueHerStateCoordinator(
         state = when (result) {
             is HerStateReadResult.Success -> result.state
             HerStateReadResult.NotFound -> HerState()
+            is HerStateReadResult.DecryptionFailed,
+            is HerStateReadResult.JsonParseFailed,
             is HerStateReadResult.Corrupted,
             is HerStateReadResult.UnsupportedVersion,
             is HerStateReadResult.MigrationFailed -> null
@@ -126,6 +143,9 @@ internal class PrologueHerStoreStateStorage(
 
     override suspend fun save(state: HerState): Result<Unit> =
         PrologueHerStore.saveState(context, state)
+
+    override suspend fun backup(prefix: String): Result<Unit> =
+        PrologueHerStore.backupState(context, prefix).map { Unit }
 }
 
 internal object PrologueHerRuntime {

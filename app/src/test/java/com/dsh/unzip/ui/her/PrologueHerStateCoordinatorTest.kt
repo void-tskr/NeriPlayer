@@ -138,16 +138,89 @@ class PrologueHerStateCoordinatorTest {
         assertEquals("第一版", storage.savedState?.persona?.name)
     }
 
+    @Test
+    fun `import rejects revision changed during import and does not backup or overwrite`() = runTest {
+        val storage = FakeStorage(HerState(stateRevision = 10))
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val startRevision = (coordinator.snapshot() as HerStateReadResult.Success).state.stateRevision
+
+        val concurrent = coordinator.update("concurrent") {
+            it.copy(persona = HerPersona(name = "导入期间的新状态"))
+        }
+        assertTrue(concurrent is HerStateCommitResult.Committed)
+        val result = coordinator.replace(
+            reason = "import",
+            newState = HerState(persona = HerPersona(name = "导入数据")),
+            expectedRevision = startRevision,
+            backupPrefix = "import"
+        )
+
+        assertTrue(result is HerStateCommitResult.Conflict)
+        assertEquals(0, storage.backupCalls)
+        assertEquals("导入期间的新状态", storage.savedState?.persona?.name)
+        assertEquals(11L, coordinator.currentRevision())
+    }
+
+    @Test
+    fun `import backs up before replacing`() = runTest {
+        val storage = FakeStorage(HerState(stateRevision = 10))
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val startRevision = (coordinator.snapshot() as HerStateReadResult.Success).state.stateRevision
+
+        val result = coordinator.replace(
+            reason = "import",
+            newState = HerState(persona = HerPersona(name = "导入数据")),
+            expectedRevision = startRevision,
+            backupPrefix = "import"
+        )
+
+        assertTrue(result is HerStateCommitResult.Committed)
+        assertEquals(1, storage.backupCalls)
+        assertEquals(listOf("backup", "save"), storage.events)
+        assertEquals("导入数据", storage.savedState?.persona?.name)
+        assertEquals(11L, storage.savedState?.stateRevision)
+    }
+
+    @Test
+    fun `import aborts when backup fails`() = runTest {
+        val storage = FakeStorage(HerState(stateRevision = 10), failBackup = true)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val startRevision = (coordinator.snapshot() as HerStateReadResult.Success).state.stateRevision
+
+        val result = coordinator.replace(
+            reason = "import",
+            newState = HerState(persona = HerPersona(name = "导入数据")),
+            expectedRevision = startRevision,
+            backupPrefix = "import"
+        )
+
+        assertTrue(result is HerStateCommitResult.BackupFailed)
+        assertEquals(1, storage.backupCalls)
+        assertEquals(null, storage.savedState)
+        assertEquals(10L, coordinator.currentRevision())
+    }
+
     private class FakeStorage(
         initial: HerState = HerState(),
         private val loadResult: HerStateReadResult = HerStateReadResult.Success(initial),
-        private val failSave: Boolean = false
+        private val failSave: Boolean = false,
+        private val failBackup: Boolean = false
     ) : HerStateStorage {
         var savedState: HerState? = null
+        var backupCalls = 0
+        val events = mutableListOf<String>()
 
         override suspend fun load(): HerStateReadResult = loadResult
 
+        override suspend fun backup(prefix: String): Result<Unit> {
+            backupCalls++
+            events += "backup"
+            if (failBackup) return Result.failure(IOException("injected backup failure"))
+            return Result.success(Unit)
+        }
+
         override suspend fun save(state: HerState): Result<Unit> {
+            events += "save"
             if (failSave) return Result.failure(IOException("injected save failure"))
             savedState = state
             return Result.success(Unit)

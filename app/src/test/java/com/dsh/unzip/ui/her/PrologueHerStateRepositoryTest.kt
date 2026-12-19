@@ -10,6 +10,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 class PrologueHerStateRepositoryTest {
     @get:Rule
@@ -40,7 +41,7 @@ class PrologueHerStateRepositoryTest {
         stateFile.writeBytes(byteArrayOf(1, 2, 3, 4))
         val before = stateFile.readBytes()
 
-        assertTrue(repo.load() is HerStateReadResult.Corrupted)
+        assertTrue(repo.load() is HerStateReadResult.JsonParseFailed)
         assertArrayEquals(before, stateFile.readBytes())
     }
 
@@ -57,13 +58,22 @@ class PrologueHerStateRepositoryTest {
             }
         )
 
-        assertTrue(throwing.load() is HerStateReadResult.Corrupted)
+        assertTrue(throwing.load() is HerStateReadResult.DecryptionFailed)
         assertArrayEquals(before, stateFile.readBytes())
     }
 
     @Test
     fun `invalid json is reported and original remains`() = runTest {
         writeEncrypted("{not valid json")
+        val before = stateFile.readBytes()
+
+        assertTrue(repo.load() is HerStateReadResult.JsonParseFailed)
+        assertArrayEquals(before, stateFile.readBytes())
+    }
+
+    @Test
+    fun `non object root is categorized as general corruption`() = runTest {
+        writeEncrypted("[]")
         val before = stateFile.readBytes()
 
         assertTrue(repo.load() is HerStateReadResult.Corrupted)
@@ -120,6 +130,71 @@ class PrologueHerStateRepositoryTest {
         assertTrue(repo.backup("empty").isSuccess)
         assertEquals(null, repo.backup("empty").getOrThrow())
         assertFalse(stateFile.exists())
+    }
+
+    @Test
+    fun `backup larger than maxBackupBytes is rejected without retaining it`() = runTest {
+        repo.save(HerState(persona = HerPersona(name = "大状态"))).getOrThrow()
+        val limited = PrologueHerStateRepository(
+            stateFile,
+            backupDir,
+            cipher,
+            maxBackupBytes = stateFile.length() - 1
+        )
+
+        assertTrue(limited.backup("too-big").isFailure)
+        assertFalse(backupDir.listFiles().orEmpty().any { it.name.startsWith("too-big-") })
+    }
+
+    @Test
+    fun `existing single backup over maxBackupBytes is removed during trim`() = runTest {
+        repo.save(HerState(persona = HerPersona(name = "小状态"))).getOrThrow()
+        val limit = stateFile.length()
+        val limited = PrologueHerStateRepository(
+            stateFile,
+            backupDir,
+            cipher,
+            maxBackupBytes = limit
+        )
+        limited.backup("ok").getOrThrow()
+        val huge = File(backupDir, "huge.enc").apply {
+            writeBytes(ByteArray((limit + 1).toInt()))
+            setLastModified(System.currentTimeMillis() + 1_000L)
+        }
+
+        limited.backup("again").getOrThrow()
+
+        assertFalse(huge.exists())
+    }
+
+    @Test
+    fun `failed restore keeps original and safety backup`() = runTest {
+        var failTargetWrite = false
+        val writer: (File, ByteArray) -> Unit = { file, bytes ->
+            if (failTargetWrite && file == stateFile) throw IOException("injected restore write failure")
+            PrologueHerAtomicFile.writeBlocking(file, bytes)
+        }
+        val failingRepo = PrologueHerStateRepository(
+            stateFile,
+            backupDir,
+            cipher,
+            writer = writer
+        )
+        failingRepo.save(HerState(persona = HerPersona(name = "旧状态"))).getOrThrow()
+        val backup = failingRepo.backup("test").getOrThrow()!!
+        failingRepo.save(HerState(persona = HerPersona(name = "当前状态"))).getOrThrow()
+
+        failTargetWrite = true
+        assertTrue(failingRepo.restore(backup).isFailure)
+
+        val loaded = failingRepo.load() as HerStateReadResult.Success
+        assertEquals("当前状态", loaded.state.persona.name)
+        val safety = backupDir.listFiles().orEmpty()
+            .firstOrNull { it.name.startsWith("restore-safety-") }
+        assertTrue(safety != null)
+        val safetyLoaded = PrologueHerStateRepository(safety!!, backupDir, cipher)
+            .load() as HerStateReadResult.Success
+        assertEquals("当前状态", safetyLoaded.state.persona.name)
     }
 
     private fun writeState(state: HerState) {

@@ -82,7 +82,7 @@ class PrologueHerService : Service() {
             is HerStateReadResult.Success -> result.state
             HerStateReadResult.NotFound -> HerState()
             else -> {
-                updateOnlineNotification("读取数据失败")
+                updateOnlineNotification("读取数据失败：" + result.describeFailure())
                 stopSelf()
                 return
             }
@@ -841,7 +841,7 @@ class PrologueHerService : Service() {
         val state = when (val result = coordinator.snapshot()) {
             is HerStateReadResult.Success -> result.state
             else -> {
-                updateOnlineNotification("读取数据失败")
+                updateOnlineNotification("读取数据失败：" + result.describeFailure())
                 stopSelf()
                 return
             }

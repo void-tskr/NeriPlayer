@@ -121,6 +121,9 @@ internal class PrologueHerController(context: Context) {
             is HerStateCommitResult.Conflict -> {
                 error = "状态已被其他操作更新，请重试"
             }
+            is HerStateCommitResult.BackupFailed -> {
+                error = "提交前备份失败，已取消：" + (result.cause.message ?: "未知错误")
+            }
             is HerStateCommitResult.PersistFailed -> {
                 error = "保存失败，原数据未修改：" + (result.cause.message ?: "未知错误")
             }
@@ -138,13 +141,21 @@ internal class PrologueHerController(context: Context) {
         state = transform(state)
     }
 
-    private fun readFailureMessage(result: HerStateReadResult): String = when (result) {
-        is HerStateReadResult.Corrupted -> result.cause.message ?: "数据损坏"
-        is HerStateReadResult.UnsupportedVersion -> "数据版本 ${result.version} 不受支持"
-        is HerStateReadResult.MigrationFailed -> "迁移失败：${result.cause.message ?: "未知原因"}"
-        is HerStateReadResult.Success -> "成功"
-        HerStateReadResult.NotFound -> "文件不存在"
+    private fun importFailureMessage(result: HerStateCommitResult): String = when (result) {
+        is HerStateCommitResult.Committed -> "导入成功"
+        is HerStateCommitResult.Conflict ->
+            "导入期间状态已变化，已取消且未覆盖当前数据，请重新导入"
+        is HerStateCommitResult.BackupFailed ->
+            "导入前备份失败，已取消：" + (result.cause.message ?: "未知错误")
+        is HerStateCommitResult.PersistFailed ->
+            "导入保存失败，原数据未修改：" + (result.cause.message ?: "未知错误")
+        is HerStateCommitResult.Unavailable ->
+            "读取状态失败，无法导入：" + readFailureMessage(result.readResult)
+        is HerStateCommitResult.TransformFailed ->
+            "导入失败：" + (result.cause.message ?: "未知错误")
     }
+
+    private fun readFailureMessage(result: HerStateReadResult): String = result.describeFailure()
 
     fun clearError() {
         error = null
@@ -160,6 +171,8 @@ internal class PrologueHerController(context: Context) {
                     is HerStateReadResult.Success -> {
                         if (latest.state != state) state = latest.state
                     }
+                    is HerStateReadResult.DecryptionFailed,
+                    is HerStateReadResult.JsonParseFailed,
                     is HerStateReadResult.Corrupted,
                     is HerStateReadResult.UnsupportedVersion,
                     is HerStateReadResult.MigrationFailed -> {
@@ -1200,6 +1213,15 @@ internal class PrologueHerController(context: Context) {
 
     fun importFromUri(uri: Uri, onDone: (Boolean, String?) -> Unit) {
         scope.launch {
+            val start = when (val snapshot = coordinator.snapshot()) {
+                is HerStateReadResult.Success -> snapshot.state.stateRevision
+                else -> {
+                    val message = "读取状态失败，无法导入：" + readFailureMessage(snapshot)
+                    error = message
+                    onDone(false, message)
+                    return@launch
+                }
+            }
             val imported = withContext(Dispatchers.IO) {
                 runCatching {
                     appContext.contentResolver.openInputStream(uri)?.use { input ->
@@ -1211,14 +1233,16 @@ internal class PrologueHerController(context: Context) {
                 onDone(false, "导入失败：不是有效的她资料包")
                 return@launch
             }
-            val backup = withContext(Dispatchers.IO) { PrologueHerStore.backupBeforeImport(appContext) }
-            if (backup.isFailure) {
-                onDone(false, "导入前备份失败，已取消：" + (backup.exceptionOrNull()?.message ?: "未知错误"))
-                return@launch
-            }
-            val result = coordinator.replace("importFromUri", imported)
+            val result = coordinator.replace(
+                reason = "importFromUri",
+                newState = imported,
+                expectedRevision = start,
+                backupPrefix = "import"
+            )
             if (result !is HerStateCommitResult.Committed) {
-                onDone(false, "导入提交失败：" + (error ?: "状态未写入"))
+                val message = importFailureMessage(result)
+                error = message
+                onDone(false, message)
                 return@launch
             }
             state = result.state
@@ -1252,19 +1276,30 @@ internal class PrologueHerController(context: Context) {
 
     fun importZip(input: java.io.InputStream, onDone: (Boolean, String?) -> Unit) {
         scope.launch {
+            val start = when (val snapshot = coordinator.snapshot()) {
+                is HerStateReadResult.Success -> snapshot.state.stateRevision
+                else -> {
+                    val message = "读取状态失败，无法导入：" + readFailureMessage(snapshot)
+                    error = message
+                    onDone(false, message)
+                    return@launch
+                }
+            }
             val imported = PrologueHerStore.importZip(appContext, input)
             if (imported == null) {
                 onDone(false, "导入失败：不是有效的她资料包")
                 return@launch
             }
-            val backup = PrologueHerStore.backupBeforeImport(appContext)
-            if (backup.isFailure) {
-                onDone(false, "导入前备份失败，已取消：" + (backup.exceptionOrNull()?.message ?: "未知错误"))
-                return@launch
-            }
-            val result = coordinator.replace("importZip", imported)
+            val result = coordinator.replace(
+                reason = "importZip",
+                newState = imported,
+                expectedRevision = start,
+                backupPrefix = "import"
+            )
             if (result !is HerStateCommitResult.Committed) {
-                onDone(false, "导入提交失败：" + (error ?: "状态未写入"))
+                val message = importFailureMessage(result)
+                error = message
+                onDone(false, message)
                 return@launch
             }
             state = result.state

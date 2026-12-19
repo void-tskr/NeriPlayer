@@ -50,4 +50,19 @@ class PrologueHerAtomicFileTest {
         assertTrue(target.isFile)
         assertEquals("payload", String(target.readBytes()))
     }
+
+    @Test
+    fun `post replace SHA-256 mismatch restores original`() {
+        val target = File(temp.root, "state.enc")
+        target.writeBytes("old".toByteArray())
+
+        val failure = runCatching {
+            PrologueHerAtomicFile.writeBlocking(target, "new".toByteArray()) { _, destination ->
+                destination.writeBytes("bad".toByteArray())
+            }
+        }
+
+        assertTrue(failure.isFailure)
+        assertArrayEquals("old".toByteArray(), target.readBytes())
+    }
 }

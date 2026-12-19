@@ -48,14 +48,6 @@ internal object PrologueHerStore {
             backupDir = File(root(context), BACKUP_DIR)
         )
 
-    private fun backupFile(context: Context, source: File, prefix: String) {
-        if (!source.isFile) return
-        runCatching {
-            val dir = File(root(context), BACKUP_DIR).apply { mkdirs() }
-            source.copyTo(File(dir, "$prefix-${System.currentTimeMillis()}.enc"), overwrite = false)
-        }
-    }
-
     private fun readSecrets(context: Context): HerSecrets {
         val file = secretsFile(context)
         if (!file.isFile) return HerSecrets()
@@ -148,21 +140,11 @@ internal object PrologueHerStore {
         }
     }
 
-    /** 导入前留一份本机数据，避免导入错文件后无法回退。 */
-    internal suspend fun backupBeforeImport(context: Context): Result<Unit> =
+    /** 在 Coordinator 事务内、替换前创建并校验状态备份。 */
+    internal suspend fun backupState(context: Context, prefix: String): Result<File?> =
         withContext(Dispatchers.IO) {
-            mutex.withLock {
-                val stateBackup = stateRepository(context).backupBlocking("state")
-                if (stateBackup.isFailure) {
-                    return@withLock Result.failure(
-                        stateBackup.exceptionOrNull() ?: IllegalStateException("state backup failed")
-                    )
-                }
-                runCatching {
-                    backupFile(context, secretsFile(context), "secrets")
-                }
-                Result.success(Unit)
-            }
+            mutex.withLock { stateRepository(context).backupBlocking(prefix) }
+        }
         }
 
     internal suspend fun exportZip(context: Context, state: HerState, output: OutputStream): Boolean =
