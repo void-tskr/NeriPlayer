@@ -23,6 +23,8 @@ jobs:
           java-version: 21
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
+      - name: Run Phase 1 unit tests
+        run: ./gradlew :app:testDebugUnitTest --tests 'com.dsh.unzip.ui.her.*' --no-daemon --stacktrace
       - name: Assemble release APK
         run: ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --no-daemon --stacktrace
       - name: Upload APK
