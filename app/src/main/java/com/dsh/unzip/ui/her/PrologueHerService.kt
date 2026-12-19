@@ -36,6 +36,7 @@ class PrologueHerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val chatMutex = Mutex()
     private val coordinator by lazy { PrologueHerRuntime.coordinator(this) }
+    private val scopeResolver by lazy { PrologueHerScopeResolver(coordinator) }
     private var qqClient: PrologueQQClient? = null
     private var loopJob: Job? = null
     private var started = false
@@ -125,19 +126,9 @@ class PrologueHerService : Service() {
     }
 
     private suspend fun handleFriendAdded(openId: String) {
-        chatMutex.withLock {
-            coordinator.update("qq.friendAdded") { state ->
-                if (state.settings.qq.ownerOpenId.isBlank()) {
-                    state.copy(
-                        settings = state.settings.copy(
-                            qq = state.settings.qq.copy(ownerOpenId = openId)
-                        )
-                    )
-                } else {
-                    state
-                }
-            }
-        }
+        // Stage 2: 不再通过普通 update 自动认领 ownerOpenId。
+        // 旧 ownerOpenId 只迁移为 LEGACY_PENDING_VERIFICATION；正式配对由 Stage 4 管理流程完成。
+        openId.length
     }
 
     private data class ReplyOutcome(
@@ -384,18 +375,11 @@ class PrologueHerService : Service() {
             val qq = state.settings.qq
             if (!qq.enabled) return
             var current = state
-            if (current.settings.qq.ownerOpenId.isBlank()) {
-                val ownerCommit = coordinator.update("qq.owner") {
-                    it.copy(
-                        settings = it.settings.copy(
-                            qq = it.settings.qq.copy(ownerOpenId = message.openId)
-                        )
-                    )
-                }
-                if (ownerCommit !is HerStateCommitResult.Committed) return
-                current = ownerCommit.state
-            }
-            if (current.settings.qq.ownerOpenId != message.openId) return
+            val access = (scopeResolver.resolve(
+                current.characterInstanceId,
+                HER_CHANNEL_QQ_PRIVATE,
+                message.openId
+            ) as? HerScopeResolution.Granted)?.access ?: return@withLock
             val content = message.content.trim()
             if (content.isBlank()) return
             val base = current
@@ -424,7 +408,10 @@ class PrologueHerService : Service() {
                 images = message.images
             )
             try {
-                val userCommit = coordinator.update("qq.user") { it.withMessage(userMessage) }
+                val userCommit = coordinator.updateWithAccess(
+                    access = access,
+                    reason = "qq.user"
+                ) { currentState, _ -> currentState.withMessage(userMessage) }
                 if (userCommit !is HerStateCommitResult.Committed) {
                     trace?.let {
                         it.status = "failed"
@@ -467,7 +454,10 @@ class PrologueHerService : Service() {
                 val successAt = System.currentTimeMillis()
                 val assistant = HerChatMessage(role = "assistant", content = reply, source = "qq")
                 val replyOutcome = outcome
-                val finalCommit = coordinator.update("qq.reply") { latest ->
+                val finalCommit = coordinator.updateWithAccess(
+                    access = access,
+                    reason = "qq.reply"
+                ) { latest, currentAccess ->
                     var next = latest
                     if (replyOutcome != null) {
                         val latestProjected = PrologueHerStateEngine.project(
@@ -479,15 +469,25 @@ class PrologueHerService : Service() {
                         next = next.copy(
                             dynamicState = committedState,
                             memories = next.memories.map {
-                                if (it.id in replyOutcome.usedMemoryIds) {
+                                if (it.id in replyOutcome.usedMemoryIds &&
+                                    it.scopeId == currentAccess.scopeId
+                                ) {
                                     it.copy(lastUsedAt = successAt, updatedAt = successAt)
                                 } else it
                             },
                             events = next.events.map {
-                                if (it.id in replyOutcome.usedEventIds) it.copy(updatedAt = successAt) else it
+                                if (it.id in replyOutcome.usedEventIds &&
+                                    it.scopeId == currentAccess.scopeId
+                                ) {
+                                    it.copy(updatedAt = successAt)
+                                } else it
                             },
                             dialogueSamples = next.dialogueSamples.map {
-                                if (it.id in replyOutcome.usedSampleIds) it.copy(lastUsedAt = successAt) else it
+                                if (it.id in replyOutcome.usedSampleIds &&
+                                    it.scopeId == currentAccess.scopeId
+                                ) {
+                                    it.copy(lastUsedAt = successAt)
+                                } else it
                             }
                         )
                     }
@@ -557,19 +557,9 @@ class PrologueHerService : Service() {
                 .split(',', '，', ' ', '\n')
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
-            if (whitelist.isEmpty()) {
-                // 只在被 @ 时自动绑定；全量消息不主动绑定陌生群。
-                if (!message.atMe) return
-                val commit = coordinator.update("qq.groupWhitelist") {
-                    it.copy(
-                        settings = it.settings.copy(
-                            qq = it.settings.qq.copy(groupWhitelist = message.groupOpenId)
-                        )
-                    )
-                }
-                if (commit !is HerStateCommitResult.Committed) return
-                state = commit.state
-            } else if (message.groupOpenId !in whitelist) {
+            if (whitelist.isEmpty() || message.groupOpenId !in whitelist) {
+                // Stage 2: 群消息不能再通过普通 update 自动写设置/白名单。
+                // 群白名单由受控的设置管理接口写入。
                 return
             }
             if (!message.atMe) {
@@ -859,7 +849,12 @@ class PrologueHerService : Service() {
         val now = java.time.ZonedDateTime.now()
         if (now.hour < 22) return
         val today = now.toLocalDate().toString()
-        if (state.diaries.any { it.date == today }) return
+        val access = (scopeResolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as? HerScopeResolution.Granted)?.access ?: return
+        if (state.diaries.any { it.date == today && it.scopeId == access.scopeId }) return
         if (prefs.getString(KEY_DIARY_ATTEMPT, null) == today) return
         if (!PrologueHerAi.isConfigured(state) || !state.settings.qq.enabled && !state.settings.cloud.enabled) return
         prefs.edit().putString(KEY_DIARY_ATTEMPT, today).apply()
@@ -875,9 +870,14 @@ class PrologueHerService : Service() {
         try {
             val content = PrologueHerAi.complete(state, secrets.apiKey, system, prompt, maxTokens = 900)
             if (content.isNotBlank()) {
-                coordinator.update("autoDiary") { current ->
+                coordinator.updateWithAccess(
+                    access = access,
+                    reason = "autoDiary"
+                ) { current, currentAccess ->
                     current.copy(
-                        diaries = (current.diaries.filterNot { it.date == today } + HerDiary(
+                        diaries = (current.diaries.filterNot {
+                            it.date == today && it.scopeId == currentAccess.scopeId
+                        } + HerDiary(
                             date = today,
                             content = content
                         )).sortedByDescending { it.date }
@@ -915,9 +915,26 @@ class PrologueHerService : Service() {
         if (text.isBlank()) return
         val qq = state.settings.qq
         val canQq = qq.enabled && qq.ownerOpenId.isNotBlank() && qq.activeEnabled && qqClient != null
-        val sentQq = if (canQq) {
-            runCatching { qqClient?.sendPrivate(qq.ownerOpenId, text) == true }.getOrDefault(false)
-        } else false
+        val qqAccess = if (canQq) {
+            (scopeResolver.resolve(
+                state.characterInstanceId,
+                HER_CHANNEL_QQ_PRIVATE,
+                qq.ownerOpenId
+            ) as? HerScopeResolution.Granted)?.access
+        } else null
+        val localAccess = (scopeResolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as? HerScopeResolution.Granted)?.access
+        var sentQq = false
+        if (qqAccess != null) {
+            sentQq = runCatching {
+                qqClient?.sendPrivate(qq.ownerOpenId, text) == true
+            }.getOrDefault(false)
+        }
+        val access = if (sentQq) qqAccess else localAccess
+        if (access == null) return
         if (!sentQq) {
             postMessageNotification(name, text)
         }
@@ -928,12 +945,19 @@ class PrologueHerService : Service() {
             source = if (sentQq) "qq" else "local",
             proactive = true
         )
-        coordinator.update("proactive") { current ->
+        coordinator.updateWithAccess(
+            access = access,
+            reason = "proactive"
+        ) { current, currentAccess ->
             val next = current.withMessage(proactiveMessage)
             if (draft.memoryId != null) {
                 next.copy(
                     memories = next.memories.map {
-                        if (it.id == draft.memoryId) it.copy(lastUsedAt = sentAt) else it
+                        if (it.id == draft.memoryId &&
+                            it.scopeId == currentAccess.scopeId
+                        ) {
+                            it.copy(lastUsedAt = sentAt)
+                        } else it
                     }
                 )
             } else {

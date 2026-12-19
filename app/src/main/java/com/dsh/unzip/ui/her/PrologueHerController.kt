@@ -25,6 +25,7 @@ internal class PrologueHerController(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val coordinator = PrologueHerRuntime.coordinator(appContext)
+    private val scopeResolver = PrologueHerScopeResolver(coordinator)
     private val backgroundMutex = Mutex()
     private var streamJob: Job? = null
     private var turnsSinceExtraction = 0
@@ -103,16 +104,36 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
+    private suspend fun localAccess(): HerAccessContext? {
+        val snapshot = coordinator.snapshot() as? HerStateReadResult.Success ?: return null
+        return (scopeResolver.resolve(
+            snapshot.state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as? HerScopeResolution.Granted)?.access
+    }
+
     private suspend fun commitState(
         reason: String,
         expectedRevision: Long? = null,
         transform: (HerState) -> HerState
     ): HerStateCommitResult {
-        val result = coordinator.update(
-            reason = reason,
+        val access = localAccess()
+        if (access == null) {
+            val denied = HerStateCommitResult.PermissionDenied("本地业主权限不可用")
+            handleCommitResult(denied)
+            return denied
+        }
+        val result = coordinator.updateWithAccess(
+            access = access,
             expectedRevision = expectedRevision,
-            transform = transform
-        )
+            reason = reason
+        ) { current, _ -> transform(current) }
+        handleCommitResult(result)
+        return result
+    }
+
+    private fun handleCommitResult(result: HerStateCommitResult) {
         when (result) {
             is HerStateCommitResult.Committed -> {
                 state = result.state
@@ -140,8 +161,14 @@ internal class PrologueHerController(context: Context) {
                 error = "权限已失效：" + result.reason
             }
         }
-        return result
     }
+
+    private fun HerState.localPrivateScopeId(): String? =
+        identity.scopes.firstOrNull {
+            it.type == HER_SCOPE_TYPE_PRIVATE &&
+                it.ownerUserId == identity.ownerUserId &&
+                it.characterInstanceId == characterInstanceId
+        }?.id
 
     private fun updateDisplayOnly(transform: (HerState) -> HerState) {
         state = transform(state)
@@ -202,7 +229,10 @@ internal class PrologueHerController(context: Context) {
         if (newApiKey.isNotBlank()) apiKey = newApiKey.trim()
         val previousModel = state.settings.cloud.embeddingModel
         scope.launch {
-            val result = commitState("saveCloud") { it.copy(settings = it.settings.copy(cloud = cloud)) }
+            val result = coordinator.updateSettings("saveCloud") {
+                it.copy(cloud = cloud)
+            }
+            handleCommitResult(result)
             if (result is HerStateCommitResult.Committed) {
                 persistSecrets()
                 if (previousModel != cloud.embeddingModel) {
@@ -221,15 +251,14 @@ internal class PrologueHerController(context: Context) {
     fun saveQQConfig(config: HerQQConfig, newSecret: String) {
         if (newSecret.isNotBlank()) qqAppSecret = newSecret.trim()
         scope.launch {
-            val result = commitState("saveQQConfig") {
-                val background = it.settings.backgroundEnabled || config.enabled
+            val result = coordinator.updateSettings("saveQQConfig") {
+                val background = it.backgroundEnabled || config.enabled
                 it.copy(
-                    settings = it.settings.copy(
-                        qq = config,
-                        backgroundEnabled = background
-                    )
+                    qq = config,
+                    backgroundEnabled = background
                 )
             }
+            handleCommitResult(result)
             if (result is HerStateCommitResult.Committed) {
                 persistSecrets()
                 syncService()
@@ -239,23 +268,25 @@ internal class PrologueHerController(context: Context) {
 
     fun saveSettings(settings: HerSettings) {
         scope.launch {
-            val result = commitState("saveSettings") { it.copy(settings = settings) }
+            val result = coordinator.updateSettings("saveSettings") { settings }
+            handleCommitResult(result)
             if (result is HerStateCommitResult.Committed) syncService()
         }
     }
 
     /** 只保存调试开关/测试模式，不重启常驻服务。 */
     fun saveDebug(config: HerDebugConfig) {
-        update {
-            it.copy(
-                settings = it.settings.copy(
+        scope.launch {
+            val result = coordinator.updateSettings("saveDebug") {
+                it.copy(
                     debug = config.copy(
                         mode = config.mode.trim().uppercase()
                             .takeIf { mode -> mode in HER_DEBUG_MODES }
                             ?: HER_DEBUG_MODE_NORMAL
                     )
                 )
-            )
+            }
+            handleCommitResult(result)
         }
     }
 
@@ -277,7 +308,10 @@ internal class PrologueHerController(context: Context) {
     }
 
     fun savePersona(persona: HerPersona) {
-        update { it.copy(persona = persona) }
+        scope.launch {
+            val result = coordinator.updatePersona("savePersona") { persona }
+            handleCommitResult(result)
+        }
     }
 
     // ---------- 风格样本 / 审核 ----------
@@ -723,21 +757,26 @@ internal class PrologueHerController(context: Context) {
                             successAt
                         )
                         val committedState = PrologueHerStateEngine.commit(latestProjected, successAt)
+                        val localScope = current.localPrivateScopeId()
                         current.copy(
                             messages = current.messages.map {
                                 if (it.id == assistantMessage.id) it.copy(content = content) else it
                             },
                             dynamicState = committedState,
                             memories = current.memories.map {
-                                if (it.id in recalledMemoryIds) {
+                                if (it.id in recalledMemoryIds && it.scopeId == localScope) {
                                     it.copy(lastUsedAt = successAt, updatedAt = successAt)
                                 } else it
                             },
                             events = current.events.map {
-                                if (it.id in recalledEventIds) it.copy(updatedAt = successAt) else it
+                                if (it.id in recalledEventIds && it.scopeId == localScope) {
+                                    it.copy(updatedAt = successAt)
+                                } else it
                             },
                             dialogueSamples = current.dialogueSamples.map {
-                                if (it.id in usedSampleIds) it.copy(lastUsedAt = successAt) else it
+                                if (it.id in usedSampleIds && it.scopeId == localScope) {
+                                    it.copy(lastUsedAt = successAt)
+                                } else it
                             }
                         )
                     }
@@ -978,7 +1017,12 @@ internal class PrologueHerController(context: Context) {
         streamJob?.cancel()
         streamJob = null
         streaming = false
-        update { it.copy(messages = emptyList()) }
+        update { current ->
+            val localScope = current.localPrivateScopeId()
+            current.copy(messages = current.messages.filterNot {
+                it.scopeId == localScope
+            })
+        }
     }
 
     fun generateDiary() {
@@ -1004,7 +1048,10 @@ internal class PrologueHerController(context: Context) {
                 val content = PrologueHerAi.complete(current, apiKey, system, prompt)
                 if (content.isNotBlank()) {
                     commitState("generateDiary") { s ->
-                        val existing = s.diaries.firstOrNull { it.date == day }
+                        val localScope = s.localPrivateScopeId()
+                        val existing = s.diaries.firstOrNull {
+                            it.date == day && it.scopeId == localScope
+                        }
                         val diary = HerDiary(
                             id = existing?.id ?: newHerId("diary"),
                             date = day,
@@ -1012,7 +1059,13 @@ internal class PrologueHerController(context: Context) {
                             createdAt = existing?.createdAt ?: System.currentTimeMillis(),
                             updatedAt = System.currentTimeMillis()
                         )
-                        s.copy(diaries = (s.diaries.filterNot { it.date == day } + diary).sortedByDescending { it.date })
+                        s.copy(
+                            diaries = (
+                                s.diaries.filterNot {
+                                    it.date == day && it.scopeId == localScope
+                                } + diary
+                                ).sortedByDescending { it.date }
+                        )
                     }
                 } else error = "日记没有生成出内容"
             } catch (e: CancellationException) {

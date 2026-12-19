@@ -128,28 +128,14 @@ class PrologueHerScopeResolverTest {
         val coordinator = PrologueHerStateCoordinator(storage)
         val resolver = PrologueHerScopeResolver(coordinator)
         val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val localBinding = state.identity.bindings.first { it.channelId == localChannel.id }
         val oldAccess = (resolver.resolve(
             state.characterInstanceId,
             HER_CHANNEL_LOCAL,
             HER_LOCAL_EXTERNAL_ID
         ) as HerScopeResolution.Granted).access
 
-        val revoke = coordinator.update("revoke") { latest ->
-            latest.copy(
-                identity = latest.identity.copy(
-                    bindings = latest.identity.bindings.map { binding ->
-                        if (binding.channelId == localChannel.id) {
-                            binding.copy(
-                                bindingStatus = HER_BINDING_REVOKED,
-                                permissionVersion = binding.permissionVersion + 1,
-                                revokedAt = System.currentTimeMillis(),
-                                revokeReason = "test"
-                            )
-                        } else binding
-                    }
-                )
-            )
-        }
+        val revoke = coordinator.revokeBinding(localBinding.id, "test")
         assertTrue(revoke is HerStateCommitResult.Committed)
 
         assertTrue(resolver.validateAccess(oldAccess) is HerAccessValidation.Invalid)
@@ -195,6 +181,126 @@ class PrologueHerScopeResolverTest {
             coordinator.updateWithAccess(forgedTarget, reason = "test") { s, _ -> s }
                 is HerStateCommitResult.PermissionDenied
         )
+    }
+
+    @Test
+    fun `normal group scope write succeeds and persists group scope`() = runTest {
+        val state = addGroup(bootstrap(), "group-openid")
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val groupScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_GROUP }
+        val access = (resolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_QQ_GROUP,
+            "group-openid"
+        ) as HerScopeResolution.Granted).access
+        val memory = HerMemory(content = "群记忆")
+
+        val result = coordinator.updateWithAccess(access, reason = "test") { current, _ ->
+            current.copy(memories = current.memories + memory)
+        }
+
+        assertTrue(result is HerStateCommitResult.Committed)
+        val persisted = storage.persistedState.memories.first { it.id == memory.id }
+        assertEquals(groupScope.id, persisted.scopeId)
+    }
+
+    @Test
+    fun `private scope cannot add or delete group memory`() = runTest {
+        val base = addGroup(bootstrap(), "group-openid")
+        val groupScope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_GROUP }
+        val groupMemory = HerMemory(content = "group memory", scopeId = groupScope.id)
+        val state = base.copy(memories = base.memories + groupMemory)
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val access = (resolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+
+        val add = coordinator.updateWithAccess(access, reason = "test") { current, _ ->
+            current.copy(memories = current.memories + HerMemory(content = "forged", scopeId = groupScope.id))
+        }
+        val delete = coordinator.updateWithAccess(access, reason = "test") { current, _ ->
+            current.copy(memories = current.memories.filterNot { it.id == groupMemory.id })
+        }
+
+        assertTrue(add is HerStateCommitResult.PermissionDenied)
+        assertTrue(delete is HerStateCommitResult.PermissionDenied)
+        assertTrue(storage.persistedState.memories.any { it.id == groupMemory.id })
+    }
+
+    @Test
+    fun `group scope cannot add or delete private memory`() = runTest {
+        val base = addGroup(bootstrap(), "group-openid")
+        val privateScope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val privateMemory = HerMemory(content = "private memory", scopeId = privateScope.id)
+        val state = base.copy(memories = base.memories + privateMemory)
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val access = (resolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_QQ_GROUP,
+            "group-openid"
+        ) as HerScopeResolution.Granted).access
+
+        val add = coordinator.updateWithAccess(access, reason = "test") { current, _ ->
+            current.copy(memories = current.memories + HerMemory(content = "forged", scopeId = privateScope.id))
+        }
+        val delete = coordinator.updateWithAccess(access, reason = "test") { current, _ ->
+            current.copy(memories = current.memories.filterNot { it.id == privateMemory.id })
+        }
+
+        assertTrue(add is HerStateCommitResult.PermissionDenied)
+        assertTrue(delete is HerStateCommitResult.PermissionDenied)
+        assertTrue(storage.persistedState.memories.any { it.id == privateMemory.id })
+    }
+
+    @Test
+    fun `cannot transfer record scope between private and group`() = runTest {
+        val base = addGroup(bootstrap(), "group-openid")
+        val privateScope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val groupScope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_GROUP }
+        val privateMemory = HerMemory(content = "private memory", scopeId = privateScope.id)
+        val groupMemory = HerMemory(content = "group memory", scopeId = groupScope.id)
+        val state = base.copy(memories = base.memories + privateMemory + groupMemory)
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val privateAccess = (resolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+        val groupAccess = (resolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_QQ_GROUP,
+            "group-openid"
+        ) as HerScopeResolution.Granted).access
+
+        val privateToGroup = coordinator.updateWithAccess(privateAccess, reason = "test") { current, _ ->
+            current.copy(memories = current.memories.map {
+                if (it.id == privateMemory.id) it.copy(scopeId = groupScope.id) else it
+            })
+        }
+        val groupToPrivate = coordinator.updateWithAccess(groupAccess, reason = "test") { current, _ ->
+            current.copy(memories = current.memories.map {
+                if (it.id == groupMemory.id) it.copy(scopeId = privateScope.id) else it
+            })
+        }
+
+        assertTrue(privateToGroup is HerStateCommitResult.PermissionDenied)
+        assertTrue(groupToPrivate is HerStateCommitResult.PermissionDenied)
+        assertEquals(privateScope.id, storage.persistedState.memories.first {
+            it.id == privateMemory.id
+        }.scopeId)
+        assertEquals(groupScope.id, storage.persistedState.memories.first {
+            it.id == groupMemory.id
+        }.scopeId)
     }
 
     @Test
@@ -332,6 +438,7 @@ class PrologueHerScopeResolverTest {
         val coordinator = PrologueHerStateCoordinator(storage)
         val resolver = PrologueHerScopeResolver(coordinator)
         val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val localBinding = state.identity.bindings.first { it.channelId == localChannel.id }
         val access = (resolver.resolve(
             state.characterInstanceId,
             HER_CHANNEL_LOCAL,
@@ -340,22 +447,7 @@ class PrologueHerScopeResolverTest {
         val raceMemory = HerMemory(content = "must not commit", scopeId = access.scopeId ?: "")
 
         val revoke = async {
-            coordinator.update("revoke") { latest ->
-                latest.copy(
-                    identity = latest.identity.copy(
-                        bindings = latest.identity.bindings.map { binding ->
-                            if (binding.channelId == localChannel.id) {
-                                binding.copy(
-                                    bindingStatus = HER_BINDING_REVOKED,
-                                    permissionVersion = binding.permissionVersion + 1,
-                                    revokedAt = System.currentTimeMillis(),
-                                    revokeReason = "race test"
-                                )
-                            } else binding
-                        }
-                    )
-                )
-            }
+            coordinator.revokeBinding(localBinding.id, "race test")
         }
         storage.firstSaveStarted.await()
         val write = async {

@@ -53,8 +53,8 @@ internal class PrologueHerStateCoordinator(
         }
     }
 
-    suspend fun update(
-        reason: String = "update",
+    private suspend fun updateInternal(
+        reason: String = "management",
         expectedRevision: Long? = null,
         transform: (HerState) -> HerState
     ): HerStateCommitResult = mutex.withLock {
@@ -81,6 +81,57 @@ internal class PrologueHerStateCoordinator(
         state = next
         loadResult = HerStateReadResult.Success(next)
         HerStateCommitResult.Committed(next, next.stateRevision)
+    }
+
+    suspend fun updateSettings(
+        reason: String,
+        expectedRevision: Long? = null,
+        transform: (HerSettings) -> HerSettings
+    ): HerStateCommitResult = updateInternal(reason, expectedRevision) { state ->
+        state.copy(settings = transform(state.settings))
+    }
+
+    suspend fun updatePersona(
+        reason: String,
+        expectedRevision: Long? = null,
+        transform: (HerPersona) -> HerPersona
+    ): HerStateCommitResult = updateInternal(reason, expectedRevision) { state ->
+        state.copy(persona = transform(state.persona))
+    }
+
+    suspend fun revokeBinding(
+        bindingId: String,
+        reason: String,
+        expectedRevision: Long? = null
+    ): HerStateCommitResult = updateInternal("binding.revoke", expectedRevision) { state ->
+        val binding = state.identity.bindings.firstOrNull { it.id == bindingId }
+            ?: return@updateInternal state
+        if (binding.bindingStatus == HER_BINDING_REVOKED) return@updateInternal state
+        val now = System.currentTimeMillis()
+        state.copy(
+            identity = state.identity.copy(
+                bindings = state.identity.bindings.map {
+                    if (it.id == bindingId) {
+                        it.copy(
+                            bindingStatus = HER_BINDING_REVOKED,
+                            permissionVersion = it.permissionVersion + 1L,
+                            revokedAt = now,
+                            revokeReason = reason,
+                            updatedAt = now
+                        )
+                    } else it
+                },
+                bindingAudit = state.identity.bindingAudit + HerBindingAudit(
+                    bindingId = bindingId,
+                    event = "REVOKED",
+                    actor = "local_owner",
+                    oldStatus = binding.bindingStatus,
+                    newStatus = HER_BINDING_REVOKED,
+                    reason = reason,
+                    createdAt = now
+                )
+            )
+        )
     }
 
     suspend fun updateWithAccess(
@@ -131,15 +182,16 @@ internal class PrologueHerStateCoordinator(
         } catch (error: Throwable) {
             return@withLock HerStateCommitResult.TransformFailed(error)
         }
+        val normalized = fillNewRecordScopes(transformed, current, authorized)
         validateOrdinaryScopeWrite(
             current = current,
-            transformed = transformed,
+            transformed = normalized,
             authorizedScopeId = targetScopeId,
             channelType = channel.channelType
         )?.let { reason ->
             return@withLock HerStateCommitResult.PermissionDenied(reason)
         }
-        val next = transformed.copy(stateRevision = current.stateRevision + 1)
+        val next = normalized.copy(stateRevision = current.stateRevision + 1)
         val saved = withContext(NonCancellable) { storage.save(next) }
         if (saved.isFailure) {
             return@withLock HerStateCommitResult.PersistFailed(
@@ -210,6 +262,51 @@ internal class PrologueHerStateCoordinator(
         loaded = true
         return result
     }
+}
+
+private fun fillNewRecordScopes(
+    transformed: HerState,
+    current: HerState,
+    access: HerAccessContext
+): HerState {
+    val scopeId = access.scopeId ?: return transformed
+    val oldMessageIds = current.messages.mapTo(HashSet()) { it.id }
+    val oldMemoryIds = current.memories.mapTo(HashSet()) { it.id }
+    val oldEventIds = current.events.mapTo(HashSet()) { it.id }
+    val oldDiaryIds = current.diaries.mapTo(HashSet()) { it.id }
+    val oldReflectionIds = current.reflections.mapTo(HashSet()) { it.id }
+    val oldSelfIds = current.selfVersions.mapTo(HashSet()) { it.id }
+    val oldSampleIds = current.dialogueSamples.mapTo(HashSet()) { it.id }
+    val oldEvalIds = current.evaluationSamples.mapTo(HashSet()) { it.id }
+
+    return transformed.copy(
+        messages = transformed.messages.map {
+            if (it.id !in oldMessageIds && it.scopeId.isBlank()) {
+                it.copy(scopeId = scopeId, channelId = it.channelId.ifBlank { access.channelId })
+            } else it
+        },
+        memories = transformed.memories.map {
+            if (it.id !in oldMemoryIds && it.scopeId.isBlank()) it.copy(scopeId = scopeId) else it
+        },
+        events = transformed.events.map {
+            if (it.id !in oldEventIds && it.scopeId.isBlank()) it.copy(scopeId = scopeId) else it
+        },
+        diaries = transformed.diaries.map {
+            if (it.id !in oldDiaryIds && it.scopeId.isBlank()) it.copy(scopeId = scopeId) else it
+        },
+        reflections = transformed.reflections.map {
+            if (it.id !in oldReflectionIds && it.scopeId.isBlank()) it.copy(scopeId = scopeId) else it
+        },
+        selfVersions = transformed.selfVersions.map {
+            if (it.id !in oldSelfIds && it.scopeId.isBlank()) it.copy(scopeId = scopeId) else it
+        },
+        dialogueSamples = transformed.dialogueSamples.map {
+            if (it.id !in oldSampleIds && it.scopeId.isBlank()) it.copy(scopeId = scopeId) else it
+        },
+        evaluationSamples = transformed.evaluationSamples.map {
+            if (it.id !in oldEvalIds && it.scopeId.isBlank()) it.copy(scopeId = scopeId) else it
+        }
+    )
 }
 
 private fun validateOrdinaryScopeWrite(

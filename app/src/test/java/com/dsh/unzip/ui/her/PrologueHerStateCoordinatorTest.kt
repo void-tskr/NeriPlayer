@@ -10,24 +10,28 @@ import java.io.IOException
 
 class PrologueHerStateCoordinatorTest {
     @Test
-    fun `successful update advances revision and persists`() = runTest {
-        val storage = FakeStorage(HerState(stateRevision = 3))
+    fun `successful scoped update advances revision and persists`() = runTest {
+        val storage = FakeStorage(bootstrap(3))
         val coordinator = PrologueHerStateCoordinator(storage)
 
-        val result = coordinator.update { it.copy(persona = HerPersona(name = "新")) }
+        val result = coordinator.updateWithAccess(localAccess(coordinator), reason = "test", transform = addMemory("新"))
 
         assertTrue(result is HerStateCommitResult.Committed)
         assertEquals(4L, (result as HerStateCommitResult.Committed).revision)
         assertEquals(4L, storage.savedState?.stateRevision)
-        assertEquals("新", storage.savedState?.persona?.name)
+        assertEquals("新", storage.savedState?.memories?.last()?.content)
     }
 
     @Test
     fun `stale expected revision conflicts without writing`() = runTest {
-        val storage = FakeStorage(HerState(stateRevision = 5))
+        val storage = FakeStorage(bootstrap(5))
         val coordinator = PrologueHerStateCoordinator(storage)
 
-        val result = coordinator.update(expectedRevision = 4L) { it.copy(persona = HerPersona(name = "不应写入")) }
+        val result = coordinator.updateWithAccess(
+            localAccess(coordinator),
+            expectedRevision = 4L,
+            transform = addMemory("不应写入")
+        )
 
         assertTrue(result is HerStateCommitResult.Conflict)
         assertEquals(5L, (result as HerStateCommitResult.Conflict).currentRevision)
@@ -37,25 +41,28 @@ class PrologueHerStateCoordinatorTest {
 
     @Test
     fun `old snapshot cannot overwrite newer state`() = runTest {
-        val storage = FakeStorage(HerState(stateRevision = 0))
+        val storage = FakeStorage(bootstrap(0))
         val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
         val snapshot = coordinator.snapshot() as HerStateReadResult.Success
 
-        coordinator.update { it.copy(persona = HerPersona(name = "先提交")) }
-        val stale = coordinator.update(expectedRevision = snapshot.state.stateRevision) {
-            it.copy(persona = HerPersona(name = "旧快照"))
-        }
+        coordinator.updateWithAccess(access, reason = "test", transform = addMemory("先提交"))
+        val stale = coordinator.updateWithAccess(
+            access,
+            expectedRevision = snapshot.state.stateRevision,
+            transform = addMemory("旧快照")
+        )
 
         assertTrue(stale is HerStateCommitResult.Conflict)
-        assertEquals("先提交", storage.savedState?.persona?.name)
+        assertEquals("先提交", storage.savedState?.memories?.last()?.content)
     }
 
     @Test
     fun `failed persistence does not advance revision`() = runTest {
-        val storage = FakeStorage(HerState(stateRevision = 2), failSave = true)
+        val storage = FakeStorage(bootstrap(2), failSave = true)
         val coordinator = PrologueHerStateCoordinator(storage)
 
-        val result = coordinator.update { it.copy(persona = HerPersona(name = "不会成功")) }
+        val result = coordinator.updateWithAccess(localAccess(coordinator), reason = "test", transform = addMemory("不会成功"))
 
         assertTrue(result is HerStateCommitResult.PersistFailed)
         assertEquals(2L, coordinator.currentRevision())
@@ -65,10 +72,12 @@ class PrologueHerStateCoordinatorTest {
 
     @Test
     fun `failed transform does not advance revision`() = runTest {
-        val storage = FakeStorage(HerState(stateRevision = 2))
+        val storage = FakeStorage(bootstrap(2))
         val coordinator = PrologueHerStateCoordinator(storage)
 
-        val result = coordinator.update { throw IllegalStateException("bad transform") }
+        val result = coordinator.updateWithAccess(localAccess(coordinator), reason = "test") {
+                _: HerState, _: HerAccessContext -> throw IllegalStateException("bad transform")
+        }
 
         assertTrue(result is HerStateCommitResult.TransformFailed)
         assertEquals(2L, coordinator.currentRevision())
@@ -83,7 +92,10 @@ class PrologueHerStateCoordinatorTest {
         val coordinator = PrologueHerStateCoordinator(storage)
 
         val read = coordinator.snapshot()
-        val write = coordinator.update { it.copy(persona = HerPersona(name = "不应写入")) }
+        val write = coordinator.updateWithAccess(
+            HerAccessContext(characterInstanceId = "chr"),
+            transform = addMemory("不应写入")
+        )
 
         assertTrue(read is HerStateReadResult.Corrupted)
         assertTrue(write is HerStateCommitResult.Unavailable)
@@ -91,13 +103,14 @@ class PrologueHerStateCoordinatorTest {
     }
 
     @Test
-    fun `concurrent updates serialize and preserve all messages`() = runTest {
-        val storage = FakeStorage(HerState())
+    fun `concurrent scoped updates serialize and preserve all messages`() = runTest {
+        val storage = FakeStorage(bootstrap(0))
         val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
 
         (0 until 30).map { index ->
             async {
-                coordinator.update { state ->
+                coordinator.updateWithAccess(access, reason = "test") { state, _ ->
                     state.copy(
                         messages = state.messages + HerChatMessage(
                             id = "m$index",
@@ -128,26 +141,25 @@ class PrologueHerStateCoordinatorTest {
     }
 
     @Test
-    fun `missing store is writable with empty state`() = runTest {
+    fun `missing store is writable with bootstrapped local identity`() = runTest {
         val storage = FakeStorage(loadResult = HerStateReadResult.NotFound)
         val coordinator = PrologueHerStateCoordinator(storage)
 
-        val result = coordinator.update { it.copy(persona = HerPersona(name = "第一版")) }
+        val result = coordinator.updateWithAccess(localAccess(coordinator), reason = "test", transform = addMemory("第一版"))
 
         assertTrue(result is HerStateCommitResult.Committed)
         assertEquals(1L, (result as HerStateCommitResult.Committed).revision)
-        assertEquals("第一版", storage.savedState?.persona?.name)
+        assertEquals("第一版", storage.savedState?.memories?.last()?.content)
     }
 
     @Test
     fun `import rejects revision changed during import and does not backup or overwrite`() = runTest {
-        val storage = FakeStorage(HerState(stateRevision = 10))
+        val storage = FakeStorage(bootstrap(10))
         val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
         val startRevision = (coordinator.snapshot() as HerStateReadResult.Success).state.stateRevision
 
-        val concurrent = coordinator.update("concurrent") {
-            it.copy(persona = HerPersona(name = "导入期间的新状态"))
-        }
+        val concurrent = coordinator.updateWithAccess(access, reason = "test", transform = addMemory("导入期间的新状态"))
         assertTrue(concurrent is HerStateCommitResult.Committed)
         val result = coordinator.replace(
             reason = "import",
@@ -158,7 +170,7 @@ class PrologueHerStateCoordinatorTest {
 
         assertTrue(result is HerStateCommitResult.Conflict)
         assertEquals(0, storage.backupCalls)
-        assertEquals("导入期间的新状态", storage.savedState?.persona?.name)
+        assertEquals("导入期间的新状态", storage.savedState?.memories?.last()?.content)
         assertEquals(11L, coordinator.currentRevision())
     }
 
@@ -199,6 +211,22 @@ class PrologueHerStateCoordinatorTest {
         assertEquals(1, storage.backupCalls)
         assertEquals(null, storage.savedState)
         assertEquals(10L, coordinator.currentRevision())
+    }
+
+    private fun bootstrap(revision: Long): HerState =
+        PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState(stateRevision = revision))
+
+    private suspend fun localAccess(coordinator: PrologueHerStateCoordinator): HerAccessContext {
+        val state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        return (PrologueHerScopeResolver(coordinator).resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+    }
+
+    private fun addMemory(content: String): (HerState, HerAccessContext) -> HerState = { state, _ ->
+        state.copy(memories = state.memories + HerMemory(content = content))
     }
 
     private class FakeStorage(
