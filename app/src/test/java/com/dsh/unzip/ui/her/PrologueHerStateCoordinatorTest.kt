@@ -138,7 +138,10 @@ class PrologueHerStateCoordinatorTest {
         val result = coordinator.replace(
             access = localAccess(coordinator),
             reason = "import",
-            newState = HerState(persona = HerPersona(name = "导入"))
+            newState = HerState(
+                characterInstanceId = (coordinator.snapshot() as HerStateReadResult.Success).state.characterInstanceId,
+                persona = HerPersona(name = "导入")
+            )
         )
 
         assertTrue(result is HerStateCommitResult.Committed)
@@ -171,7 +174,10 @@ class PrologueHerStateCoordinatorTest {
         val result = coordinator.replace(
             access = access,
             reason = "import",
-            newState = HerState(persona = HerPersona(name = "导入数据")),
+            newState = HerState(
+                characterInstanceId = (coordinator.snapshot() as HerStateReadResult.Success).state.characterInstanceId,
+                persona = HerPersona(name = "导入数据")
+            ),
             expectedRevision = startRevision,
             backupPrefix = "import"
         )
@@ -192,7 +198,10 @@ class PrologueHerStateCoordinatorTest {
         val result = coordinator.replace(
             access = access,
             reason = "import",
-            newState = HerState(persona = HerPersona(name = "导入数据")),
+            newState = HerState(
+                characterInstanceId = (coordinator.snapshot() as HerStateReadResult.Success).state.characterInstanceId,
+                persona = HerPersona(name = "导入数据")
+            ),
             expectedRevision = startRevision,
             backupPrefix = "import"
         )
@@ -214,7 +223,10 @@ class PrologueHerStateCoordinatorTest {
         val result = coordinator.replace(
             access = access,
             reason = "import",
-            newState = HerState(persona = HerPersona(name = "导入数据")),
+            newState = HerState(
+                characterInstanceId = (coordinator.snapshot() as HerStateReadResult.Success).state.characterInstanceId,
+                persona = HerPersona(name = "导入数据")
+            ),
             expectedRevision = startRevision,
             backupPrefix = "import"
         )

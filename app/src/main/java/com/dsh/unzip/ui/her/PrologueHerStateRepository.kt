@@ -57,7 +57,12 @@ internal class PrologueHerStateRepository(
     private val maxBackupBytes: Long = 64L * 1024L * 1024L,
     private val writer: (File, ByteArray) -> Unit = { file, bytes ->
         PrologueHerAtomicFile.writeBlocking(file, bytes)
-    }
+    },
+    private val migrationAuditStore: PrologueHerMigrationAuditStore =
+        PrologueHerMigrationAuditStore(
+            journalFile = File(stateFile.absoluteFile.parentFile, "migration.enc"),
+            cipher = cipher
+        )
 ) {
     suspend fun load(): HerStateReadResult =
         withContext(Dispatchers.IO) { loadBlocking() }
@@ -130,6 +135,21 @@ internal class PrologueHerStateRepository(
         val backupFile = prepared.getOrNull()
         val migrationId = newHerId("mig")
         val startedAt = System.currentTimeMillis()
+        val startedAudit = runCatching {
+            migrationAuditStore.begin(
+                migrationId = migrationId,
+                fromSchema = decoded.schemaVersion,
+                toSchema = HER_SCHEMA_VERSION,
+                backupRef = backupFile?.name,
+                startedAt = startedAt
+            ).getOrThrow()
+        }.getOrElse {
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = it
+            )
+        }
         val migrated = runCatching {
             PrologueHerMigration.migrate(
                 state = state,
@@ -138,6 +158,7 @@ internal class PrologueHerStateRepository(
                 startedAt = startedAt
             )
         }.getOrElse {
+            migrationAuditStore.fail(startedAudit, it.message ?: "migration build failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
                 to = HER_SCHEMA_VERSION,
@@ -146,6 +167,7 @@ internal class PrologueHerStateRepository(
         }
         val saved = runCatching { saveBlocking(migrated) }
         if (saved.isFailure) {
+            migrationAuditStore.fail(startedAudit, saved.exceptionOrNull()?.message ?: "migration write failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
                 to = HER_SCHEMA_VERSION,
@@ -170,10 +192,36 @@ internal class PrologueHerStateRepository(
             readback.lastMigrationId != migrationId
         ) {
             val restored = if (backupFile != null) runCatching { restoreBlocking(backupFile) }.isSuccess else false
+            migrationAuditStore.fail(startedAudit, "migration readback mismatch restored=$restored")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
                 to = HER_SCHEMA_VERSION,
                 cause = IllegalStateException("migration readback mismatch restored=$restored")
+            )
+        }
+        val audit = migrated.migrationAudits.lastOrNull { it.id == migrationId }
+        if (audit == null) {
+            migrationAuditStore.fail(startedAudit, "migration audit missing")
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = IllegalStateException("migration audit missing")
+            )
+        }
+        val auditCommitted = runCatching { migrationAuditStore.markStateCommitted(audit) }
+        if (auditCommitted.isFailure) {
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = auditCommitted.exceptionOrNull() ?: IllegalStateException("migration journal failed")
+            )
+        }
+        val auditCompleted = runCatching { migrationAuditStore.complete(audit) }
+        if (auditCompleted.isFailure) {
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = auditCompleted.exceptionOrNull() ?: IllegalStateException("migration completion failed")
             )
         }
         return HerStateReadResult.Success(readback, migrated = true)
