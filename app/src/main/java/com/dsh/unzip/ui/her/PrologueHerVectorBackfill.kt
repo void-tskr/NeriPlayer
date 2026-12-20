@@ -72,3 +72,34 @@ internal object PrologueHerVectorBackfill {
         current.copy(entries = baseEntries)
     }
 }
+
+/**
+ * Rebuilds into an independent candidate cache. The current in-memory cache is
+ * never touched until the complete candidate has been validated and persisted.
+ */
+internal object PrologueHerVectorSwitcher {
+    suspend fun rebuild(
+        state: HerState,
+        model: String,
+        embedBatch: suspend (List<String>) -> List<List<Float>>?,
+        persist: suspend (HerVectorCache) -> Boolean,
+        commit: (HerVectorCache) -> Unit
+    ): Result<HerVectorCache> = runCatching {
+        val candidate = PrologueHerVectorBackfill.build(
+            state = state,
+            current = HerVectorCache(embeddingModel = model),
+            model = model,
+            embedBatch = embedBatch
+        ).getOrThrow()
+        val validated = PrologueHerVector.validate(candidate, model)
+        check(validated.entries.isNotEmpty()) { "no vectors generated" }
+        check(validated.entries.size == candidate.entries.size) { "candidate contains invalid entries" }
+        check(validated.dimension > 0) { "invalid candidate dimension" }
+        check(validated.entries.all { it.vector.size == validated.dimension }) {
+            "candidate vector dimension mismatch"
+        }
+        check(persist(validated)) { "vector cache save failed" }
+        commit(validated)
+        validated
+    }
+}

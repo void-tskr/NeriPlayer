@@ -1036,20 +1036,14 @@ internal class PrologueHerController(context: Context) {
         scope.launch {
             try {
                 backgroundMutex.withLock {
-                    val previous = PrologueHerStores.vectorCache
-                    PrologueHerStores.vectorCache = HerVectorCache(
-                        embeddingModel = snapshot.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
-                    )
-                    try {
-                        backfillVectors(snapshot, allowEmptySave = false)
-                        if (PrologueHerStores.vectorCache.entries.isEmpty()) {
-                            PrologueHerStores.vectorCache = previous
-                            error("向量没有生成出来，请检查 Embedding 配置")
-                        }
-                    } catch (e: Throwable) {
-                        PrologueHerStores.vectorCache = previous
-                        throw e
-                    }
+                    val model = snapshot.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
+                    PrologueHerVectorSwitcher.rebuild(
+                        state = snapshot,
+                        model = model,
+                        embedBatch = { texts -> PrologueHerVector.embedBatch(snapshot, apiKey, texts) },
+                        persist = { candidate -> PrologueHerStore.saveVectors(appContext, candidate) },
+                        commit = { candidate -> PrologueHerStores.vectorCache = candidate }
+                    ).getOrThrow()
                 }
             } catch (e: CancellationException) {
                 throw e

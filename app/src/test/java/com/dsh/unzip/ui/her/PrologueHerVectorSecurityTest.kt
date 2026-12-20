@@ -42,6 +42,7 @@ class PrologueHerVectorSecurityTest {
         val stateWithNew = state.copy(
             memories = state.memories + HerMemory(id = "m2", content = "two")
         )
+        val before = old.entries.toList()
 
         val result = PrologueHerVectorBackfill.build(
             state = stateWithNew,
@@ -50,7 +51,7 @@ class PrologueHerVectorSecurityTest {
         ) { null }
 
         assertTrue(result.isFailure)
-        assertEquals(old.entries, old.entries)
+        assertEquals(before, old.entries)
         assertEquals(1, old.entries.size)
     }
 
@@ -87,6 +88,7 @@ class PrologueHerVectorSecurityTest {
                 )
             )
         )
+        val before = old.entries.toList()
         var calls = 0
         val result = PrologueHerVectorBackfill.build(
             state = state,
@@ -98,8 +100,131 @@ class PrologueHerVectorSecurityTest {
         }
 
         assertTrue(result.isFailure)
-        assertEquals(old.entries, old.entries)
+        assertEquals(before, old.entries)
         assertEquals(1, old.entries.size)
+    }
+
+    @Test
+    fun `rebuild keeps old memory and disk cache until commit`() = runTest {
+        val state = memoriesState()
+        val old = HerVectorCache(
+            embeddingModel = "model",
+            entries = listOf(
+                HerVectorEntry(
+                    id = "old",
+                    targetType = "memory",
+                    contentHash = "old",
+                    vector = listOf(1f, 0f)
+                )
+            )
+        )
+        var memory = old
+        var disk = old
+        var batches = 0
+        val result = PrologueHerVectorSwitcher.rebuild(
+            state = state,
+            model = "model",
+            embedBatch = { texts ->
+                batches++
+                assertTrue(memory === old)
+                assertTrue(disk === old)
+                List(texts.size) { listOf(1f, 0f) }
+            },
+            persist = { candidate ->
+                assertEquals(old, memory)
+                disk = candidate
+                true
+            },
+            commit = { memory = it }
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(3, batches)
+        assertTrue(memory !== old)
+        assertEquals(65, memory.entries.size)
+        assertEquals(memory, disk)
+    }
+
+    @Test
+    fun `rebuild second batch failure keeps memory and disk cache`() = runTest {
+        val state = memoriesState()
+        val old = HerVectorCache(
+            embeddingModel = "model",
+            entries = listOf(
+                HerVectorEntry(
+                    id = "old",
+                    targetType = "memory",
+                    contentHash = "old",
+                    vector = listOf(1f, 0f)
+                )
+            )
+        )
+        var memory = old
+        var disk = old
+        var calls = 0
+        var persistCalls = 0
+        val result = PrologueHerVectorSwitcher.rebuild(
+            state = state,
+            model = "model",
+            embedBatch = { texts ->
+                assertTrue(memory === old)
+                assertTrue(disk === old)
+                calls++
+                if (calls == 2) null else List(texts.size) { listOf(1f, 0f) }
+            },
+            persist = {
+                persistCalls++
+                disk = it
+                true
+            },
+            commit = { memory = it }
+        )
+
+        assertTrue(result.isFailure)
+        assertEquals(0, persistCalls)
+        assertTrue(memory === old)
+        assertTrue(disk === old)
+    }
+
+    @Test
+    fun `rebuild persistence failure keeps memory and disk cache`() = runTest {
+        val state = memoriesState()
+        val old = HerVectorCache(
+            embeddingModel = "model",
+            entries = listOf(
+                HerVectorEntry(
+                    id = "old",
+                    targetType = "memory",
+                    contentHash = "old",
+                    vector = listOf(1f, 0f)
+                )
+            )
+        )
+        var memory = old
+        var disk = old
+        var batches = 0
+        var commitCalls = 0
+        val result = PrologueHerVectorSwitcher.rebuild(
+            state = state,
+            model = "model",
+            embedBatch = { texts ->
+                batches++
+                assertTrue(memory === old)
+                assertTrue(disk === old)
+                List(texts.size) { listOf(1f, 0f) }
+            },
+            persist = { false },
+            commit = {
+                commitCalls++
+                memory = it
+            }
+        )
+
+        assertTrue(result.isFailure)
+        assertEquals(3, batches)
+        assertEquals(0, commitCalls)
+        assertTrue(memory === old)
+        assertTrue(disk === old)
     }
 
     @Test
@@ -173,4 +298,10 @@ class PrologueHerVectorSecurityTest {
         ) { emptyList() }.getOrThrow()
         assertTrue(rebuilt.entries.none { it.targetType == "sample" })
     }
+
+
+    private fun memoriesState(): HerState =
+        PrologueHerIdentityBootstrap.ensureLocalIdentity(
+            HerState(memories = (1..65).map { HerMemory(id = "m$it", content = "content $it") })
+        )
 }
