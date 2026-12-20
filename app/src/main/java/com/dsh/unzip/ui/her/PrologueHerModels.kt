@@ -2,7 +2,7 @@ package com.dsh.unzip.ui.her
 
 import java.util.UUID
 
-internal const val HER_SCHEMA_VERSION = 3
+internal const val HER_SCHEMA_VERSION = 4
 internal const val HER_CHAT_MAX_HISTORY = 60
 internal const val HER_CHAT_CONTEXT_TURNS = 40
 
@@ -256,6 +256,12 @@ internal data class HerState(
     val schemaVersion: Int = HER_SCHEMA_VERSION,
     /** 每次成功持久化的状态修订号；只由 StateCoordinator 推进。 */
     val stateRevision: Long = 0L,
+    /** 历史数据完整迁移的完成版本；与 schemaVersion 分离。 */
+    val legacyMigrationVersion: Int = HER_LEGACY_MIGRATION_VERSION,
+    /** 当前已提交迁移的 ID；用于跨文件审计对账。 */
+    val lastMigrationId: String? = null,
+    val migrationAudits: List<HerMigrationAudit> = emptyList(),
+    val quarantine: List<HerQuarantineRecord> = emptyList(),
     val characterInstanceId: String = "",
     val identity: HerIdentityState = HerIdentityState(),
     val persona: HerPersona = HerPersona(),

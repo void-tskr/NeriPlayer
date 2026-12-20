@@ -259,7 +259,7 @@ internal class PrologueHerStateCoordinator(
         loadResult = result
         state = when (result) {
             is HerStateReadResult.Success -> result.state
-            HerStateReadResult.NotFound -> PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+            HerStateReadResult.NotFound -> PrologueHerStateFactory.newLocalState()
             is HerStateReadResult.DecryptionFailed,
             is HerStateReadResult.JsonParseFailed,
             is HerStateReadResult.Corrupted,

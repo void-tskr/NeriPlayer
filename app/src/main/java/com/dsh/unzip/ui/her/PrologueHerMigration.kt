@@ -21,10 +21,15 @@ internal object PrologueHerMigration {
         if (!parsed.isJsonObject) {
             throw IllegalArgumentException("state JSON root is not an object")
         }
+        val actual = parsed.asJsonObject
+        val hasLegacyMarker = actual.has("legacyMigrationVersion")
         val defaults = gson.toJsonTree(HerState()).asJsonObject
-        val merged = mergeDefaults(parsed.asJsonObject, defaults)
-        return gson.fromJson(merged, HerState::class.java)
+        val merged = mergeDefaults(actual, defaults)
+        val state = gson.fromJson(merged, HerState::class.java)
             ?: throw IllegalArgumentException("state JSON could not be mapped to HerState")
+        // A raw pre-Stage-3 state did not carry the migration marker. Treat missing
+        // marker as 0 so schema 3 states from Stage 2 trigger the complete migration.
+        return if (hasLegacyMarker) state else state.copy(legacyMigrationVersion = 0)
     }
 
     /** 递归补齐缺失字段；数组保持原样。 */
@@ -46,7 +51,14 @@ internal object PrologueHerMigration {
         return result
     }
 
-    internal fun migrate(state: HerState): HerState {
+    internal fun migrate(
+        state: HerState,
+        migrationId: String = newHerId("mig"),
+        backupRef: String? = null,
+        startedAt: Long = System.currentTimeMillis()
+    ): HerState {
+        val needsLegacyMigration = state.examples.isNotEmpty() ||
+            PrologueHerLegacyMigration.needed(state)
         val memories = state.memories.map(::normalizeMemory)
         val existing = state.dialogueSamples.map(::normalizeSample)
         val seenIds = existing.map { it.id }.toMutableSet()
@@ -100,7 +112,6 @@ internal object PrologueHerMigration {
             )
         )
         val migrated = state.copy(
-            schemaVersion = HER_SCHEMA_VERSION,
             examples = emptyList(),
             memories = memories,
             dynamicState = normalizedDynamic,
@@ -108,7 +119,17 @@ internal object PrologueHerMigration {
             evaluationSamples = evaluation,
             settings = normalizeSettings(state.settings)
         )
-        return PrologueHerIdentityBootstrap.ensureLocalIdentity(migrated)
+        val normalized = PrologueHerIdentityBootstrap.ensureLocalIdentity(migrated)
+        return if (needsLegacyMigration) {
+            PrologueHerLegacyMigration.migrate(
+                state = normalized,
+                migrationId = migrationId,
+                backupRef = backupRef,
+                startedAt = startedAt
+            )
+        } else {
+            normalized
+        }
     }
 
     private fun normalizeMemory(memory: HerMemory): HerMemory = memory.copy(

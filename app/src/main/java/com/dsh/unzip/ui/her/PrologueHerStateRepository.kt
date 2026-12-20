@@ -104,25 +104,44 @@ internal class PrologueHerStateRepository(
             return HerStateReadResult.JsonParseFailed(error)
         }
         val needsMigration = decoded.schemaVersion < HER_SCHEMA_VERSION ||
-            state.examples.isNotEmpty()
-        val migrated = runCatching { PrologueHerMigration.migrate(state) }.getOrElse {
-            return HerStateReadResult.MigrationFailed(
-                from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
-                cause = it
-            )
-        }
+            state.examples.isNotEmpty() ||
+            state.legacyMigrationVersion < HER_LEGACY_MIGRATION_VERSION
 
         if (!needsMigration) {
-            return HerStateReadResult.Success(migrated)
+            val normalized = runCatching { PrologueHerMigration.migrate(state) }.getOrElse {
+                return HerStateReadResult.MigrationFailed(
+                    from = decoded.schemaVersion,
+                    to = HER_SCHEMA_VERSION,
+                    cause = it
+                )
+            }
+            return HerStateReadResult.Success(normalized)
         }
 
+        // Stage 3A: backup must succeed before any full migration is built or written.
         val prepared = backupBlocking("state-migrate")
         if (prepared.isFailure) {
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
                 to = HER_SCHEMA_VERSION,
                 cause = prepared.exceptionOrNull() ?: IllegalStateException("backup failed")
+            )
+        }
+        val backupFile = prepared.getOrNull()
+        val migrationId = newHerId("mig")
+        val startedAt = System.currentTimeMillis()
+        val migrated = runCatching {
+            PrologueHerMigration.migrate(
+                state = state,
+                migrationId = migrationId,
+                backupRef = backupFile?.name,
+                startedAt = startedAt
+            )
+        }.getOrElse {
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = it
             )
         }
         val saved = runCatching { saveBlocking(migrated) }
@@ -133,7 +152,41 @@ internal class PrologueHerStateRepository(
                 cause = saved.exceptionOrNull() ?: IllegalStateException("migration write failed")
             )
         }
-        return HerStateReadResult.Success(migrated, migrated = true)
+        // Readback is part of the migration outcome; never report success only because write returned.
+        val readback = runCatching {
+            loadBlockingForVerification()
+        }.getOrElse { error ->
+            val restored = if (backupFile != null) {
+                runCatching { restoreBlocking(backupFile) }.isSuccess
+            } else false
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = IllegalStateException("migration readback failed restored=$restored", error)
+            )
+        }
+        if (readback.schemaVersion != HER_SCHEMA_VERSION ||
+            readback.legacyMigrationVersion < HER_LEGACY_MIGRATION_VERSION ||
+            readback.lastMigrationId != migrationId
+        ) {
+            val restored = if (backupFile != null) runCatching { restoreBlocking(backupFile) }.isSuccess else false
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = IllegalStateException("migration readback mismatch restored=$restored")
+            )
+        }
+        return HerStateReadResult.Success(readback, migrated = true)
+    }
+
+    private fun loadBlockingForVerification(): HerState {
+        val bytes = stateFile.readBytes()
+        val plain = String(cipher.decrypt(bytes), Charsets.UTF_8)
+        val decoded = decodeState(plain)
+        if (decoded.schemaVersion > HER_SCHEMA_VERSION) {
+            throw IllegalStateException("migration readback schema is newer")
+        }
+        return PrologueHerMigration.parseStateRaw(decoded.plainJson)
     }
 
     internal fun saveBlocking(state: HerState) {

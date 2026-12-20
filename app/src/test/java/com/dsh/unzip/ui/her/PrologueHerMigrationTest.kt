@@ -44,7 +44,7 @@ class PrologueHerMigrationTest {
 
         val migrated = PrologueHerMigration.migrate(old)
 
-        assertEquals(3, migrated.schemaVersion)
+        assertEquals(4, migrated.schemaVersion)
         assertTrue(migrated.characterInstanceId.isNotBlank())
         assertTrue(migrated.identity.ownerUserId != null)
         assertTrue(migrated.identity.scopes.any { it.type == HER_SCOPE_TYPE_PRIVATE })

@@ -32,6 +32,8 @@ internal const val HER_SAMPLE_CLASS_CHARACTER = "character"
 internal const val HER_SAMPLE_CLASS_PRIVATE = "private"
 internal const val HER_SAMPLE_CLASS_CANDIDATE = "candidate"
 internal const val HER_SAMPLE_CLASS_QUARANTINE = "quarantine"
+internal const val HER_SAMPLE_CLASS_GROUP = "group"
+internal const val HER_SAMPLE_CLASS_UNKNOWN = "unknown"
 
 internal const val HER_LOCAL_EXTERNAL_ID = "local_device"
 
@@ -302,7 +304,6 @@ internal object PrologueHerIdentityBootstrap {
             globalEpoch = if (initial) identity.globalEpoch + 1L else identity.globalEpoch
         )
         return state.copy(
-            schemaVersion = HER_SCHEMA_VERSION,
             characterInstanceId = characterId,
             identity = updatedIdentity
         )
