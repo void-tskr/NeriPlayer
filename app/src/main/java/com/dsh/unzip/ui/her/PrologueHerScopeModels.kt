@@ -191,10 +191,11 @@ internal object PrologueHerIdentityBootstrap {
         }
 
         val scopes = identity.scopes.toMutableList()
-        if (scopes.none {
-                it.type == HER_SCOPE_TYPE_CHARACTER && it.characterInstanceId == characterId
-            }
-        ) {
+        val characterScopes = scopes.filter {
+            it.type == HER_SCOPE_TYPE_CHARACTER && it.characterInstanceId == characterId
+        }
+        check(characterScopes.size <= 1) { "duplicate CHARACTER Scope for character $characterId" }
+        if (characterScopes.isEmpty()) {
             scopes += HerScope(
                 type = HER_SCOPE_TYPE_CHARACTER,
                 characterInstanceId = characterId,

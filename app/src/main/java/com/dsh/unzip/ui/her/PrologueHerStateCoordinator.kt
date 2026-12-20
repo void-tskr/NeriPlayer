@@ -57,6 +57,7 @@ internal class PrologueHerStateCoordinator(
         access: HerAccessContext,
         reason: String = "management",
         expectedRevision: Long? = null,
+        requiredAdminCapabilities: Set<String> = emptySet(),
         transform: (HerState) -> HerState
     ): HerStateCommitResult = mutex.withLock {
         val read = loadLocked()
@@ -64,7 +65,7 @@ internal class PrologueHerStateCoordinator(
         if (current == null) {
             return@withLock HerStateCommitResult.Unavailable(read)
         }
-        managementAccessFailure(current, access)?.let { return@withLock it }
+        managementAccessFailure(current, access, requiredAdminCapabilities)?.let { return@withLock it }
         if (expectedRevision != null && expectedRevision != current.stateRevision) {
             return@withLock HerStateCommitResult.Conflict(current.stateRevision)
         }
@@ -138,6 +139,20 @@ internal class PrologueHerStateCoordinator(
             )
         )
     }
+
+    suspend fun updateQuarantine(
+        access: HerAccessContext,
+        reason: String,
+        expectedRevision: Long? = null,
+        requiredCapability: String,
+        transform: (HerState) -> HerState
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = reason,
+        expectedRevision = expectedRevision,
+        requiredAdminCapabilities = setOf(requiredCapability),
+        transform = transform
+    )
 
     suspend fun updateWithAccess(
         access: HerAccessContext,
@@ -221,6 +236,9 @@ internal class PrologueHerStateCoordinator(
             return@withLock HerStateCommitResult.Unavailable(read)
         }
         managementAccessFailure(current, access)?.let { return@withLock it }
+        if (newState.characterInstanceId != current.characterInstanceId) {
+            return@withLock HerStateCommitResult.PermissionDenied("replace character instance mismatch")
+        }
         if (expectedRevision != null && expectedRevision != current.stateRevision) {
             return@withLock HerStateCommitResult.Conflict(current.stateRevision)
         }
@@ -273,12 +291,15 @@ internal class PrologueHerStateCoordinator(
 
 private fun managementAccessFailure(
     current: HerState,
-    access: HerAccessContext
+    access: HerAccessContext,
+    requiredAdminCapabilities: Set<String> = emptySet()
 ): HerStateCommitResult? {
     return when (val validation = validateAccessInState(current, access)) {
         HerAccessValidation.Valid -> {
             if (!access.canManageOwner()) {
                 HerStateCommitResult.PermissionDenied("owner/admin management capability required")
+            } else if (requiredAdminCapabilities.any { it !in access.adminCapabilities }) {
+                HerStateCommitResult.PermissionDenied("required owner/admin capability missing")
             } else null
         }
         is HerAccessValidation.Invalid -> {
@@ -351,6 +372,10 @@ private fun validateOrdinaryScopeWrite(
     if (transformed.identity != current.identity) return "identity/binding/epoch fields are management-only"
     if (transformed.characterInstanceId != current.characterInstanceId) return "character instance is management-only"
     if (transformed.schemaVersion != current.schemaVersion) return "schema version is management-only"
+    if (transformed.legacyMigrationVersion != current.legacyMigrationVersion) return "legacy migration version is management-only"
+    if (transformed.lastMigrationId != current.lastMigrationId) return "last migration id is management-only"
+    if (transformed.migrationAudits != current.migrationAudits) return "migration audits are management-only"
+    if (transformed.quarantine != current.quarantine) return "quarantine is management-only"
     if (transformed.stateRevision != current.stateRevision) return "stateRevision is management-only"
     if (transformed.persona != current.persona) return "persona is management-only"
     if (transformed.settings != current.settings) return "settings are management-only"
