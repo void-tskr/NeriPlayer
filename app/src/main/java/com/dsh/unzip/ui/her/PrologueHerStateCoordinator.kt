@@ -1079,8 +1079,12 @@ internal class PrologueHerStateCoordinator(
         requiredScopeType = HER_SCOPE_TYPE_PRIVATE
     ) { state, _ ->
         val scopeId = access.scopeId ?: error("missing private scope")
-        val existingMemoryTexts = state.memories.mapTo(HashSet()) { it.content.trim() }
-        val existingEventTexts = state.events.mapTo(HashSet()) { it.summary.trim() }
+        val existingMemoryTexts = state.memories
+            .filter { it.scopeId == scopeId }
+            .mapTo(HashSet()) { it.content.trim() }
+        val existingEventTexts = state.events
+            .filter { it.scopeId == scopeId }
+            .mapTo(HashSet()) { it.summary.trim() }
         var nextMemories = state.memories
         var nextEvents = state.events
         var nextRevisions = state.memoryRevisions

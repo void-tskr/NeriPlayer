@@ -1395,7 +1395,7 @@ private fun HerDataPage(
         HerGlassCard {
             Text("她的资料", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
-            Text("对话 ${state.messages.size} 条 · 记忆 ${state.memories.size} 条 · 事件 ${state.events.size} 条 · 日记 ${state.diaries.size} 篇", fontSize = 13.sp, lineHeight = 21.sp)
+            Text("对话 ${state.messages.size} 条 · 记忆 ${state.memories.count { it.revokedAt == null && it.supersededBy.isNullOrBlank() }} 条 · 事件 ${state.events.size} 条 · 日记 ${state.diaries.size} 篇", fontSize = 13.sp, lineHeight = 21.sp)
             Spacer(Modifier.height(4.dp))
             Text(
                 "样本 ${state.dialogueSamples.size} 条（已通过 ${state.dialogueSamples.count { it.reviewStatus == "approved" }}） · 负例 ${state.evaluationSamples.size} 条 · 反思 ${state.reflections.size} 条 · 自述 ${state.selfVersions.size} 版 · 人格 1 份",

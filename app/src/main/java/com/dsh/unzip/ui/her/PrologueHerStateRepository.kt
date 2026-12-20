@@ -140,7 +140,9 @@ internal class PrologueHerStateRepository(
             state.legacyMigrationVersion < HER_LEGACY_MIGRATION_VERSION
 
         if (!needsMigration) {
-            val normalized = runCatching { PrologueHerMigration.migrate(state) }.getOrElse {
+            val normalized = runCatching {
+                PrologueHerMigration.migrate(state).markUnavailableCognitionSources()
+            }.getOrElse {
                 return HerStateReadResult.MigrationFailed(
                     from = decoded.schemaVersion,
                     to = HER_STAGE3A_SCHEMA_VERSION,

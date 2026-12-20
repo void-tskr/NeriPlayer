@@ -621,10 +621,12 @@ class PrologueHerService : Service() {
                     }
                 }
                 // Memory formation is asynchronous and never holds the message worker.
-                scope.launch {
-                    runCatching {
-                        memoryManager.extract(access, secrets.apiKey)
-                        memoryManager.maybeGenerateReflection(access, secrets.apiKey)
+                if (PrologueHerAi.isConfigured(base)) {
+                    scope.launch {
+                        runCatching {
+                            memoryManager.extract(access, secrets.apiKey)
+                            memoryManager.maybeGenerateReflection(access, secrets.apiKey)
+                        }
                     }
                 }
             } else {
