@@ -1738,7 +1738,7 @@ private fun HerDataPage(
     }
 }
 
-private fun quarantineTargetScopes(state: HerState, record: HerQuarantineRecord): List<HerScope> =
+internal fun quarantineTargetScopes(state: HerState, record: HerQuarantineRecord): List<HerScope> =
     state.identity.scopes.filter { scope ->
         if (scope.characterInstanceId != state.characterInstanceId) return@filter false
         if (record.kind == HER_QUARANTINE_KIND_LEGACY_QQ &&

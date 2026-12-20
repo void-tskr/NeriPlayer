@@ -121,6 +121,29 @@ class PrologueHerStage3CClassificationTest {
         assertEquals(1, snapshot(coordinator).sampleEvidence.size)
     }
 
+    @Test
+    fun `quarantine UI never offers private scope for legacy qq records`() {
+        val state = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val group = HerScope(
+            type = HER_SCOPE_TYPE_GROUP,
+            characterInstanceId = state.characterInstanceId,
+            externalGroupId = "group-openid"
+        )
+        val withGroup = state.copy(identity = state.identity.copy(scopes = state.identity.scopes + group))
+        val record = HerQuarantineRecord(
+            kind = HER_QUARANTINE_KIND_LEGACY_QQ,
+            originalType = "message",
+            originalId = "m",
+            originalJson = "{}",
+            reason = "legacy qq"
+        )
+
+        val scopes = quarantineTargetScopes(withGroup, record)
+
+        assertTrue(scopes.none { it.type == HER_SCOPE_TYPE_PRIVATE })
+        assertEquals(listOf(HER_SCOPE_TYPE_GROUP), scopes.map { it.type })
+    }
+
     private suspend fun localAccess(coordinator: PrologueHerStateCoordinator): HerAccessContext {
         val state = snapshot(coordinator)
         return (PrologueHerScopeResolver(coordinator).resolve(
