@@ -106,6 +106,8 @@ internal class PrologueQQClient(
     @Volatile private var reconnectJob: Job? = null
     @Volatile private var frameJob: Job? = null
     @Volatile private var reconnectAttempts = 0
+    private val reconnectLock = Any()
+    private var reconnectScheduledForGeneration = -1
     private val incomingFrames = Channel<IncomingFrame>(256)
 
     private data class IncomingFrame(
@@ -116,10 +118,14 @@ internal class PrologueQQClient(
     )
 
     override fun start() {
-        if (running) return
-        running = true
-        reconnectAttempts = 0
-        reconnectJob?.cancel()
+        synchronized(reconnectLock) {
+            if (running) return
+            running = true
+            reconnectAttempts = 0
+            reconnectScheduledForGeneration = -1
+            reconnectJob?.cancel()
+            reconnectJob = null
+        }
         frameJob?.cancel()
         frameJob = scope.launch(frameDispatcher) {
             for (frame in incomingFrames) {
@@ -134,14 +140,24 @@ internal class PrologueQQClient(
                 }
             }
         }
-        reconnectJob = scope.launch { connect() }
+        val connectJob = scope.launch { connect() }
+        synchronized(reconnectLock) {
+            if (!running) {
+                connectJob.cancel()
+            } else if (reconnectScheduledForGeneration == -1) {
+                reconnectJob = connectJob
+            }
+        }
     }
 
     override fun stop() {
-        running = false
-        generation++
-        reconnectJob?.cancel()
-        reconnectJob = null
+        synchronized(reconnectLock) {
+            running = false
+            generation++
+            reconnectScheduledForGeneration = -1
+            reconnectJob?.cancel()
+            reconnectJob = null
+        }
         heartbeatJob?.cancel()
         heartbeatJob = null
         frameJob?.cancel()
@@ -156,8 +172,11 @@ internal class PrologueQQClient(
     }
 
     private suspend fun connect() {
-        if (!running) return
-        val myGeneration = ++generation
+        val myGeneration = synchronized(reconnectLock) {
+            if (!running) return
+            reconnectScheduledForGeneration = -1
+            ++generation
+        }
         try {
             val access = acquireToken()
             if (!running || myGeneration != generation) return
@@ -186,14 +205,19 @@ internal class PrologueQQClient(
     }
 
     private fun scheduleReconnect(myGeneration: Int) {
-        if (!running || myGeneration != generation) return
-        reconnectJob?.cancel()
-        val attempt = reconnectAttempts.coerceIn(0, 6)
-        reconnectAttempts++
-        val backoff = (5_000L * (1L shl attempt)).coerceAtMost(60_000L)
-        reconnectJob = scope.launch {
-            delay(backoff)
-            connect()
+        synchronized(reconnectLock) {
+            if (!running || myGeneration != generation) return
+            if (reconnectScheduledForGeneration == myGeneration) return
+            if (!scope.isActive) return
+            reconnectScheduledForGeneration = myGeneration
+            val attempt = reconnectAttempts.coerceIn(0, 6)
+            reconnectAttempts++
+            val backoff = (5_000L * (1L shl attempt)).coerceAtMost(60_000L)
+            reconnectJob?.cancel()
+            reconnectJob = scope.launch {
+                delay(backoff)
+                connect()
+            }
         }
     }
 
@@ -318,7 +342,7 @@ internal class PrologueQQClient(
                     } else if (seq != null) {
                         lastSeq = seq
                     }
-                    reconnectAttempts = 0
+                    synchronized(reconnectLock) { reconnectAttempts = 0 }
                     heartbeatAckPendingSince = 0L
                     lastHeartbeatSentAt = 0L
                     lastHeartbeatAckAt = nowMs()

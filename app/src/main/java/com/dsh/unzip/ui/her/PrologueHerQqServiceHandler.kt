@@ -124,37 +124,58 @@ internal fun groupRateKeysToRemove(
 }
 
 /**
- * Single-task scheduler for durability scans. Every reschedule replaces (or
- * keeps) the one pending job, so Retry-After and SENDING deadlines never create
- * an unbounded number of scan tasks.
+ * Single-task scheduler for durability scans. schedule()/cancel() are
+ * linearizable under one lock and a monotonic token prevents a cancelled or
+ * replaced job from clearing or running work for the next task. Every
+ * reschedule replaces (or keeps) the one pending job, so Retry-After and
+ * SENDING deadlines never create an unbounded number of scan tasks.
  */
 internal class PrologueHerReliabilityScheduler(
     private val scope: CoroutineScope,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val action: suspend () -> Unit
 ) {
-    @Volatile private var job: Job? = null
-    @Volatile private var dueAt: Long = Long.MAX_VALUE
+    private val lock = Any()
+    private var job: Job? = null
+    private var dueAt: Long = Long.MAX_VALUE
+    private var token: Long = 0L
 
     fun schedule(delayMs: Long) {
-        if (!scope.isActive) return
-        val wait = delayMs.coerceAtLeast(500L)
-        val target = nowMs() + wait
-        val existing = job
-        if (existing?.isActive == true && dueAt <= target) return
-        existing?.cancel()
-        dueAt = target
-        job = scope.launch {
-            delay(wait)
-            dueAt = Long.MAX_VALUE
-            job = null
-            action()
+        synchronized(lock) {
+            if (!scope.isActive) return
+            val wait = delayMs.coerceAtLeast(500L)
+            val target = nowMs() + wait
+            val existing = job
+            if (existing?.isActive == true && dueAt <= target) return
+            existing?.cancel()
+            val myToken = ++token
+            dueAt = target
+            job = scope.launch {
+                delay(wait)
+                val proceed = synchronized(lock) {
+                    if (myToken == token) {
+                        job = null
+                        dueAt = Long.MAX_VALUE
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (proceed && isActive) action()
+            }
         }
     }
 
     fun cancel() {
-        job?.cancel()
-        job = null
-        dueAt = Long.MAX_VALUE
+        synchronized(lock) {
+            token++
+            job?.cancel()
+            job = null
+            dueAt = Long.MAX_VALUE
+        }
+    }
+
+    internal fun hasPendingForTest(): Boolean = synchronized(lock) {
+        job?.isActive == true
     }
 }

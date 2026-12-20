@@ -947,10 +947,10 @@ class PrologueHerService : Service() {
             queuedOutbox = queuedOutbox,
             now = System.currentTimeMillis()
         )
+        // A concurrent schedule may have been made while this scan was running.
+        // Do not cancel it here; an idle scan fires once and clears itself.
         if (delay != null) {
             scheduleReliabilityScan(delay)
-        } else {
-            reliabilityScheduler.cancel()
         }
     }
 
