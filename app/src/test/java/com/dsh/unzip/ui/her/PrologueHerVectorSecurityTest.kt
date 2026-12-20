@@ -55,6 +55,54 @@ class PrologueHerVectorSecurityTest {
     }
 
     @Test
+    fun `all missing vectors are processed in multiple batches`() = runTest {
+        val memories = (1..65).map { HerMemory(id = "m$it", content = "content $it") }
+        val state = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState(memories = memories))
+        val batches = ArrayList<Int>()
+        val result = PrologueHerVectorBackfill.build(
+            state = state,
+            current = HerVectorCache(embeddingModel = "model"),
+            model = "model"
+        ) { texts ->
+            batches += texts.size
+            List(texts.size) { listOf(1f, 0f) }
+        }.getOrThrow()
+
+        assertEquals(listOf(32, 32, 1), batches)
+        assertEquals(65, result.entries.count { it.targetType == "memory" })
+    }
+
+    @Test
+    fun `second batch failure aborts whole rebuild and keeps old cache`() = runTest {
+        val memories = (1..65).map { HerMemory(id = "m$it", content = "content $it") }
+        val state = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState(memories = memories))
+        val old = HerVectorCache(
+            embeddingModel = "model",
+            entries = listOf(
+                HerVectorEntry(
+                    id = "old",
+                    targetType = "memory",
+                    contentHash = "old",
+                    vector = listOf(1f, 0f)
+                )
+            )
+        )
+        var calls = 0
+        val result = PrologueHerVectorBackfill.build(
+            state = state,
+            current = old,
+            model = "model"
+        ) { texts ->
+            calls++
+            if (calls == 2) null else List(texts.size) { listOf(1f, 0f) }
+        }
+
+        assertTrue(result.isFailure)
+        assertEquals(old.entries, old.entries)
+        assertEquals(1, old.entries.size)
+    }
+
+    @Test
     fun `sample policy changes invalidate cache and purge old sample entries`() = runTest {
         val base = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
         val private = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }

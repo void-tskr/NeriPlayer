@@ -469,7 +469,9 @@ internal class PrologueHerStateRepository(
                     toSchema = HER_STAGE3B_SCHEMA_VERSION,
                     backupRef = backupFile?.name,
                     startedAt = startedAt,
-                    kind = HER_MIGRATION_KIND_SAMPLE_SECURITY
+                    kind = HER_MIGRATION_KIND_SAMPLE_SECURITY,
+                    fromLegacyVersion = state.legacyMigrationVersion,
+                    toLegacyVersion = state.legacyMigrationVersion
                 ).getOrThrow()
             }.getOrElse {
                 return HerStateReadResult.MigrationFailed(

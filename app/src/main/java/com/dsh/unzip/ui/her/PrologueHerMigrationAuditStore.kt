@@ -36,7 +36,9 @@ internal class PrologueHerMigrationAuditStore(
         toSchema: Int,
         backupRef: String?,
         startedAt: Long,
-        kind: String = HER_MIGRATION_KIND_LEGACY
+        kind: String = HER_MIGRATION_KIND_LEGACY,
+        fromLegacyVersion: Int = 0,
+        toLegacyVersion: Int = HER_LEGACY_MIGRATION_VERSION
     ): Result<HerMigrationAudit> = runCatching {
         val journal = read().getOrThrow()
         val entry = HerMigrationAudit(
@@ -44,8 +46,8 @@ internal class PrologueHerMigrationAuditStore(
             kind = kind,
             fromSchema = fromSchema,
             toSchema = toSchema,
-            fromLegacyVersion = 0,
-            toLegacyVersion = HER_LEGACY_MIGRATION_VERSION,
+            fromLegacyVersion = fromLegacyVersion,
+            toLegacyVersion = toLegacyVersion,
             status = HER_MIGRATION_STATUS_STARTED,
             backupRef = backupRef,
             startedAt = startedAt

@@ -198,6 +198,8 @@ class PrologueHerStateRepositoryTest {
         assertEquals(HER_MIGRATION_KIND_SAMPLE_SECURITY, journal.current?.kind)
         assertEquals(HER_STAGE3A_SCHEMA_VERSION, journal.current?.fromSchema)
         assertEquals(HER_STAGE3B_SCHEMA_VERSION, journal.current?.toSchema)
+        assertEquals(1, journal.current?.fromLegacyVersion)
+        assertEquals(1, journal.current?.toLegacyVersion)
     }
 
     @Test
@@ -211,6 +213,75 @@ class PrologueHerStateRepositoryTest {
         assertTrue(backupDir.listFiles().orEmpty().any { it.name.startsWith("state-migrate-") })
         assertTrue(File(temp.root, "migration.enc").isFile)
         assertTrue(File(temp.root, "migration-history").listFiles().orEmpty().isNotEmpty())
+    }
+
+    @Test
+    fun `stage3b started migration resumes with legacy 1 to 1`() = runTest {
+        writeState(
+            HerState(
+                schemaVersion = HER_STAGE3A_SCHEMA_VERSION,
+                legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION
+            )
+        )
+        val auditStore = PrologueHerMigrationAuditStore(
+            File(temp.root, "migration.enc"), cipher = cipher
+        )
+        auditStore.begin(
+            migrationId = "stage3b-started",
+            fromSchema = HER_STAGE3A_SCHEMA_VERSION,
+            toSchema = HER_STAGE3B_SCHEMA_VERSION,
+            backupRef = null,
+            startedAt = 1L,
+            kind = HER_MIGRATION_KIND_SAMPLE_SECURITY,
+            fromLegacyVersion = 1,
+            toLegacyVersion = 1
+        ).getOrThrow()
+        val repository = PrologueHerStateRepository(
+            stateFile = stateFile,
+            backupDir = backupDir,
+            cipher = cipher,
+            migrationAuditStore = auditStore
+        )
+
+        val result = repository.load() as HerStateReadResult.Success
+
+        assertTrue(result.migrated)
+        val current = auditStore.read().getOrThrow().current!!
+        assertEquals("stage3b-started", current.id)
+        assertEquals(HER_MIGRATION_STATUS_COMPLETED, current.status)
+        assertEquals(1, current.fromLegacyVersion)
+        assertEquals(1, current.toLegacyVersion)
+    }
+
+    @Test
+    fun `stage3b failure after begin records legacy 1 to 1`() = runTest {
+        writeState(
+            HerState(
+                schemaVersion = HER_STAGE3A_SCHEMA_VERSION,
+                legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION
+            )
+        )
+        val auditStore = PrologueHerMigrationAuditStore(
+            File(temp.root, "migration.enc"), cipher = cipher
+        )
+        val repository = PrologueHerStateRepository(
+            stateFile = stateFile,
+            backupDir = backupDir,
+            cipher = cipher,
+            writer = { _, _ -> error("injected write failure") },
+            migrationAuditStore = auditStore
+        )
+        val before = stateFile.readBytes()
+
+        val result = repository.load()
+
+        assertTrue(result is HerStateReadResult.MigrationFailed)
+        assertArrayEquals(before, stateFile.readBytes())
+        val current = auditStore.read().getOrThrow().current!!
+        assertEquals(HER_MIGRATION_STATUS_FAILED, current.status)
+        assertEquals(HER_MIGRATION_KIND_SAMPLE_SECURITY, current.kind)
+        assertEquals(1, current.fromLegacyVersion)
+        assertEquals(1, current.toLegacyVersion)
     }
 
     @Test

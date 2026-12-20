@@ -146,18 +146,19 @@ internal object PrologueHerStore {
             mutex.withLock { stateRepository(context).backupBlocking(prefix) }
         }
 
-    internal suspend fun exportZip(context: Context, state: HerState, output: OutputStream): Boolean =
+    internal suspend fun exportZip(context: Context?, state: HerState, output: OutputStream): Boolean =
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 runCatching {
                     ZipOutputStream(output.buffered()).use { zip ->
-                        val manifest = org.json.JSONObject()
-                            .put("format", HER_EXPORT_FORMAT)
-                            .put("version", EXPORT_VERSION)
-                            .put("schemaVersion", state.schemaVersion)
-                            .put("exportedAt", System.currentTimeMillis())
+                        val manifest = com.google.gson.JsonObject().apply {
+                            addProperty("format", HER_EXPORT_FORMAT)
+                            addProperty("version", EXPORT_VERSION)
+                            addProperty("schemaVersion", state.schemaVersion)
+                            addProperty("exportedAt", System.currentTimeMillis())
+                        }
                         zip.putNextEntry(ZipEntry("manifest.json"))
-                        zip.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
+                        zip.write(prettyGson.toJson(manifest).toByteArray(Charsets.UTF_8))
                         zip.closeEntry()
                         zip.putNextEntry(ZipEntry("her.json"))
                         zip.write(prettyGson.toJson(PrologueHerExportMapper.toExport(state)).toByteArray(Charsets.UTF_8))
@@ -167,7 +168,7 @@ internal object PrologueHerStore {
             }
         }
 
-    internal suspend fun importZip(context: Context, input: InputStream): HerState? =
+    internal suspend fun importZip(context: Context?, input: InputStream): HerState? =
         withContext(Dispatchers.IO) {
             runCatching {
                 var state: HerState? = null
@@ -182,9 +183,12 @@ internal object PrologueHerStore {
                             val text = String(bytes, Charsets.UTF_8)
                             val root = com.google.gson.JsonParser.parseString(text).takeIf { it.isJsonObject }?.asJsonObject
                             if (root?.get("format")?.takeIf { it.isJsonPrimitive }?.asString == HER_EXPORT_FORMAT) {
-                                error("Stage 3A export DTO import requires Stage 3B import trust handling")
+                                val file = gson.fromJson(text, HerExportFile::class.java)
+                                    ?: error("export DTO did not map")
+                                state = PrologueHerExportMapper.fromExport(file)
+                            } else {
+                                state = normalizeImportedState(PrologueHerMigration.parseState(text))
                             }
-                            state = normalizeImportedState(PrologueHerMigration.parseState(text))
                         }
                         zip.closeEntry()
                         entry = zip.nextEntry

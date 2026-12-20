@@ -136,6 +136,46 @@ class PrologueHerStage3BSampleSecurityTest {
     }
 
     @Test
+    fun `changing sample class or privacy invalidates evidence digest`() = runTest {
+        val storage = FakeStorage(bootstrap())
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val state = snapshot(coordinator)
+        val private = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val sample = HerDialogueSample(
+            id = "s-digest",
+            userText = "u",
+            herText = "h",
+            sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+            privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS,
+            scopeId = private.id
+        )
+        coordinator.createManualCharacterSample(access, "create", sample)
+        coordinator.reviewCharacterSample(
+            access, access.characterInstanceId, "s-digest", HER_SAMPLE_REVIEW_APPROVED, "reviewed"
+        )
+        val valid = snapshot(coordinator)
+        val evidence = valid.sampleEvidence.single()
+        val validSample = valid.dialogueSamples.single()
+
+        val changedClass = valid.copy(
+            dialogueSamples = listOf(validSample.copy(sampleClass = HER_SAMPLE_CLASS_CHARACTER))
+        )
+        val changedPrivacy = valid.copy(
+            dialogueSamples = listOf(validSample.copy(privacyStatus = HER_PRIVACY_CONTAINS_PRIVATE_FACTS))
+        )
+
+        assertFalse(PrologueHerSamplePolicy().isEligibleForInjection(changedClass, access, changedClass.dialogueSamples.single()))
+        assertFalse(PrologueHerSamplePolicy().isEligibleForInjection(changedPrivacy, access, changedPrivacy.dialogueSamples.single()))
+        assertEquals(
+            sampleContentSha256(validSample),
+            evidence.contentSha256
+        )
+        assertTrue(sampleContentSha256(changedClass.dialogueSamples.single()) != evidence.contentSha256)
+        assertTrue(sampleContentSha256(changedPrivacy.dialogueSamples.single()) != evidence.contentSha256)
+    }
+
+    @Test
     fun `group and cross character manual evidence are rejected`() = runTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val access = localAccess(coordinator)

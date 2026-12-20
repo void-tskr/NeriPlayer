@@ -172,6 +172,122 @@ internal object PrologueHerExportMapper {
         )
     }
 
+    fun fromExport(file: HerExportFile): HerState {
+        check(file.exportVersion <= HER_EXPORT_VERSION) { "unsupported export version" }
+        val seed = PrologueHerIdentityBootstrap.ensureLocalIdentity(
+            HerState(
+                schemaVersion = HER_SCHEMA_VERSION,
+                legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION,
+                persona = file.data.persona,
+                dynamicState = file.data.dynamicState,
+                settings = HerSettings(
+                    cloud = file.data.settings.cloud,
+                    activeEnabled = file.data.settings.activeEnabled,
+                    activeDailyLimit = file.data.settings.activeDailyLimit,
+                    activeIntervalMinutes = file.data.settings.activeIntervalMinutes,
+                    activeQuietStart = file.data.settings.activeQuietStart,
+                    activeQuietEnd = file.data.settings.activeQuietEnd,
+                    backgroundEnabled = file.data.settings.backgroundEnabled
+                )
+            )
+        )
+        val localChannel = seed.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val privateScope = seed.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        fun sample(value: HerExportSample): HerDialogueSample = HerDialogueSample(
+            userText = value.userText,
+            herText = value.herText,
+            tags = value.tags,
+            starred = value.starred,
+            createdAt = value.createdAt,
+            scenario = value.scenario,
+            mood = value.mood,
+            relationStage = value.relationStage,
+            intensity = value.intensity,
+            targetLength = value.targetLength,
+            behavior = value.behavior,
+            rarity = value.rarity,
+            sampleClass = HER_SAMPLE_CLASS_UNKNOWN,
+            privacyStatus = HER_PRIVACY_UNKNOWN,
+            reviewStatus = HER_SAMPLE_REVIEW_CANDIDATE,
+            provenanceStatus = HER_PROVENANCE_UNKNOWN,
+            provenanceEvidenceId = null,
+            characterInstanceId = seed.characterInstanceId,
+            scopeId = ""
+        )
+        val imported = seed.copy(
+            messages = file.data.messages.map { message ->
+                HerChatMessage(
+                    role = message.role,
+                    content = message.content,
+                    createdAt = message.createdAt,
+                    proactive = message.proactive,
+                    source = "import",
+                    scopeId = privateScope.id,
+                    channelId = localChannel.id,
+                    conversationId = localChannel.id,
+                    provenanceStatus = HER_PROVENANCE_UNKNOWN
+                )
+            },
+            memories = file.data.memories.map { value ->
+                HerMemory(
+                    kind = value.kind,
+                    content = value.content,
+                    importance = value.importance,
+                    occurredAt = value.occurredAt,
+                    confidence = value.confidence,
+                    userConfirmed = value.userConfirmed,
+                    createdAt = value.createdAt,
+                    updatedAt = value.updatedAt,
+                    scopeId = privateScope.id,
+                    provenanceStatus = HER_PROVENANCE_UNKNOWN
+                )
+            },
+            events = file.data.events.map { value ->
+                HerEvent(
+                    occurredAt = value.occurredAt,
+                    summary = value.summary,
+                    importance = value.importance,
+                    createdAt = value.createdAt,
+                    updatedAt = value.updatedAt,
+                    scopeId = privateScope.id,
+                    provenanceStatus = HER_PROVENANCE_UNKNOWN
+                )
+            },
+            diaries = file.data.diaries.map { value ->
+                HerDiary(
+                    date = value.date,
+                    content = value.content,
+                    createdAt = value.createdAt,
+                    updatedAt = value.updatedAt,
+                    scopeId = privateScope.id,
+                    provenanceStatus = HER_PROVENANCE_UNKNOWN
+                )
+            },
+            reflections = file.data.reflections.map { value ->
+                HerReflection(
+                    periodStart = value.periodStart,
+                    periodEnd = value.periodEnd,
+                    content = value.content,
+                    createdAt = value.createdAt,
+                    scopeId = privateScope.id,
+                    provenanceStatus = HER_PROVENANCE_UNKNOWN
+                )
+            },
+            selfVersions = file.data.selfVersions.map { value ->
+                HerSelfVersion(
+                    content = value.content,
+                    note = value.note,
+                    createdAt = value.createdAt,
+                    scopeId = privateScope.id,
+                    provenanceStatus = HER_PROVENANCE_UNKNOWN
+                )
+            },
+            dialogueSamples = file.data.dialogueSamples.map(::sample),
+            evaluationSamples = file.data.evaluationSamples.map(::sample)
+        )
+        return normalizeImportedState(imported)
+    }
+
     private fun sample(sample: HerDialogueSample): HerExportSample = HerExportSample(
         userText = sample.userText,
         herText = sample.herText,

@@ -43,27 +43,31 @@ internal object PrologueHerVectorBackfill {
         if (missing.isEmpty()) {
             return@runCatching current.copy(entries = baseEntries)
         }
-        val batch = missing.take(32)
-        val vectors = embedBatch(batch.map { it.text }) ?: error("embedding failed")
-        if (vectors.size != batch.size) error("embedding result count mismatch")
-        val dimension = vectors.firstOrNull()?.size ?: 0
-        if (dimension <= 0 || vectors.any { it.size != dimension }) error("embedding dimension mismatch")
-        batch.forEachIndexed { index, item ->
-            baseEntries.removeAll { it.targetType == item.type && it.id == item.id }
-            val sample = if (item.type == "sample") {
-                state.dialogueSamples.firstOrNull { it.id == item.id }
-            } else null
-            baseEntries += HerVectorEntry(
-                id = item.id,
-                targetType = item.type,
-                contentHash = item.hash,
-                generatedAt = System.currentTimeMillis(),
-                cacheVersion = HER_VECTOR_CACHE_VERSION,
-                vector = vectors[index],
-                scopeId = sample?.scopeId.orEmpty(),
-                characterInstanceId = if (item.type == "sample") state.characterInstanceId else "",
-                policyHash = if (item.type == "sample") item.hash else ""
-            )
+        var expectedDimension = 0
+        missing.chunked(32).forEach { batch ->
+            val vectors = embedBatch(batch.map { it.text }) ?: error("embedding failed")
+            if (vectors.size != batch.size) error("embedding result count mismatch")
+            val dimension = vectors.firstOrNull()?.size ?: 0
+            if (dimension <= 0 || vectors.any { it.size != dimension }) error("embedding dimension mismatch")
+            if (expectedDimension == 0) expectedDimension = dimension
+            if (dimension != expectedDimension) error("embedding dimension changed between batches")
+            batch.forEachIndexed { index, item ->
+                baseEntries.removeAll { it.targetType == item.type && it.id == item.id }
+                val sample = if (item.type == "sample") {
+                    state.dialogueSamples.firstOrNull { it.id == item.id }
+                } else null
+                baseEntries += HerVectorEntry(
+                    id = item.id,
+                    targetType = item.type,
+                    contentHash = item.hash,
+                    generatedAt = System.currentTimeMillis(),
+                    cacheVersion = HER_VECTOR_CACHE_VERSION,
+                    vector = vectors[index],
+                    scopeId = sample?.scopeId.orEmpty(),
+                    characterInstanceId = if (item.type == "sample") state.characterInstanceId else "",
+                    policyHash = if (item.type == "sample") item.hash else ""
+                )
+            }
         }
         current.copy(entries = baseEntries)
     }

@@ -118,4 +118,14 @@ internal fun HerSampleProvenanceEvidence.verifySignature(
 }
 
 internal fun sampleContentSha256(sample: HerDialogueSample): String =
-    sha256Hex((sample.userText + "\n" + sample.herText + "\n" + sample.source).toByteArray(Charsets.UTF_8))
+    sha256Hex(
+        listOf(
+            sample.userText,
+            sample.herText,
+            sample.source,
+            sample.characterInstanceId.orEmpty(),
+            sample.scopeId,
+            sample.sampleClass,
+            sample.privacyStatus
+        ).joinToString("\n").toByteArray(Charsets.UTF_8)
+    )

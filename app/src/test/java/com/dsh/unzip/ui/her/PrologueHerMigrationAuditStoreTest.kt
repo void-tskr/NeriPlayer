@@ -37,6 +37,27 @@ class PrologueHerMigrationAuditStoreTest {
     }
 
     @Test
+    fun `begin records explicit legacy versions and fail retains them`() {
+        val entry = store.begin(
+            migrationId = "mig-legacy",
+            fromSchema = 4,
+            toSchema = 5,
+            backupRef = null,
+            startedAt = 1L,
+            kind = HER_MIGRATION_KIND_SAMPLE_SECURITY,
+            fromLegacyVersion = 1,
+            toLegacyVersion = 1
+        ).getOrThrow()
+        assertEquals(1, entry.fromLegacyVersion)
+        assertEquals(1, entry.toLegacyVersion)
+        store.fail(entry, "injected").getOrThrow()
+        val current = store.read().getOrThrow().current!!
+        assertEquals(HER_MIGRATION_STATUS_FAILED, current.status)
+        assertEquals(1, current.fromLegacyVersion)
+        assertEquals(1, current.toLegacyVersion)
+    }
+
+    @Test
     fun `sealed history is read back before success`() {
         val id = "mig-readback"
         val started = store.begin(id, 3, 4, null, 10L).getOrThrow()
