@@ -214,6 +214,44 @@ class PrologueHerStateRepositoryTest {
     }
 
     @Test
+    fun `stage3b backup failure leaves schema4 state untouched`() = runTest {
+        writeState(
+            HerState(
+                schemaVersion = HER_STAGE3A_SCHEMA_VERSION,
+                legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION
+            )
+        )
+        backupDir.writeText("not a directory")
+        val before = stateFile.readBytes()
+
+        val result = repo.load()
+
+        assertTrue(result is HerStateReadResult.MigrationFailed)
+        assertArrayEquals(before, stateFile.readBytes())
+    }
+
+    @Test
+    fun `stage3a and stage3b audits are retained independently`() = runTest {
+        writeState(HerState(schemaVersion = 1))
+
+        val result = repo.load() as HerStateReadResult.Success
+
+        assertEquals(HER_STAGE3B_SCHEMA_VERSION, result.state.schemaVersion)
+        val journal = PrologueHerMigrationAuditStore(
+            File(temp.root, "migration.enc"), cipher = cipher
+        ).read().getOrThrow()
+        assertTrue(journal.history.any {
+            it.kind == HER_MIGRATION_KIND_LEGACY && it.toSchema == HER_STAGE3A_SCHEMA_VERSION
+        })
+        assertTrue(journal.history.any {
+            it.kind == HER_MIGRATION_KIND_SAMPLE_SECURITY && it.fromSchema == HER_STAGE3A_SCHEMA_VERSION &&
+                it.toSchema == HER_STAGE3B_SCHEMA_VERSION
+        })
+        assertEquals(HER_MIGRATION_KIND_SAMPLE_SECURITY, journal.current?.kind)
+    }
+
+    @Test
+    fun `backup can restore overwritten state`() = runTest {    @Test
     fun `backup can restore overwritten state`() = runTest {
         repo.save(HerState(persona = HerPersona(name = "旧版本"))).getOrThrow()
         val backup = repo.backup("test").getOrThrow()!!
