@@ -19,6 +19,7 @@ internal const val HER_SAMPLE_REVIEW_REJECTED = "rejected"
 internal const val HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION = "OWNER_MANUAL_CREATION"
 
 internal const val HER_SAMPLE_SOURCE_LOCAL_MANUAL = "manual"
+internal const val HER_SAMPLE_SOURCE_GENERIC = "generic"
 internal const val HER_SAMPLE_SOURCE_IMPORT = "import"
 internal const val HER_SAMPLE_SOURCE_JSONL = "jsonl"
 internal const val HER_SAMPLE_SOURCE_LEGACY_UNKNOWN = "legacy_unknown"

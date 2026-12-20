@@ -183,6 +183,13 @@ internal class PrologueHerStateCoordinator(
                         "new samples with security classification must use createManualCharacterSample"
                     }
                     next.copy(
+                        // Generic writes are never the local-manual creation path.
+                        // A caller-supplied manual value is downgraded here.
+                        source = if (next.source == HER_SAMPLE_SOURCE_LOCAL_MANUAL) {
+                            HER_SAMPLE_SOURCE_GENERIC
+                        } else {
+                            next.source
+                        },
                         characterInstanceId = characterInstanceId,
                         privacyStatus = HER_PRIVACY_UNKNOWN,
                         reviewStatus = HER_SAMPLE_REVIEW_CANDIDATE,
@@ -198,6 +205,7 @@ internal class PrologueHerStateCoordinator(
                         "sample character instance mismatch"
                     }
                     check(next.characterInstanceId == old.characterInstanceId) { "sample character is management-only" }
+                    check(next.source == old.source) { "sample source is management-only" }
                     check(next.sampleClass == old.sampleClass) { "sample class is management-only" }
                     check(next.privacyStatus == old.privacyStatus) { "sample privacy is management-only" }
                     check(next.scopeId == old.scopeId) { "sample scope is management-only" }
@@ -209,8 +217,7 @@ internal class PrologueHerStateCoordinator(
                     check(next.provenanceStatus == old.provenanceStatus &&
                         next.provenanceEvidenceId == old.provenanceEvidenceId
                     ) { "sample provenance is system-owned" }
-                    val contentChanged = next.userText != old.userText || next.herText != old.herText ||
-                        next.source != old.source
+                    val contentChanged = next.userText != old.userText || next.herText != old.herText
                     if (contentChanged) {
                         evidence = evidence.map { item ->
                             if (item.evidenceId == old.provenanceEvidenceId &&

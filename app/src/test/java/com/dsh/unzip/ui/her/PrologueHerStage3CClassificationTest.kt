@@ -111,7 +111,7 @@ class PrologueHerStage3CClassificationTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val access = localAccess(coordinator)
         val sample = HerDialogueSample(id = "s-group", userText = "u", herText = "h")
-        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "add") { it + sample } is HerStateCommitResult.Committed)
+        assertTrue(coordinator.createManualCharacterSample(access, "add", sample) is HerStateCommitResult.Committed)
 
         val result = coordinator.classifyCharacterSample(
             access = access,
@@ -130,7 +130,7 @@ class PrologueHerStage3CClassificationTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val access = localAccess(coordinator)
         val sample = HerDialogueSample(id = "s-private-unknown", userText = "u", herText = "h")
-        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "add") { it + sample } is HerStateCommitResult.Committed)
+        assertTrue(coordinator.createManualCharacterSample(access, "add", sample) is HerStateCommitResult.Committed)
 
         val result = coordinator.classifyCharacterSample(
             access = access,
@@ -149,7 +149,7 @@ class PrologueHerStage3CClassificationTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val access = localAccess(coordinator)
         val sample = HerDialogueSample(id = "s-once", userText = "u", herText = "h")
-        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "add") { it + sample } is HerStateCommitResult.Committed)
+        assertTrue(coordinator.createManualCharacterSample(access, "add", sample) is HerStateCommitResult.Committed)
         assertTrue(coordinator.classifyCharacterSample(
             access, access.characterInstanceId, sample.id,
             HER_SAMPLE_CLASS_CHARACTER, HER_PRIVACY_NO_PRIVATE_FACTS
@@ -165,6 +165,90 @@ class PrologueHerStage3CClassificationTest {
 
         assertTrue(result is HerStateCommitResult.TransformFailed)
         assertEquals(1, snapshot(coordinator).sampleEvidence.size)
+    }
+
+    @Test
+    fun `default generic write cannot create a manual sample`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        val sample = HerDialogueSample(id = "generic-default", userText = "u", herText = "h")
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "add") {
+            it + sample
+        } is HerStateCommitResult.Committed)
+
+        val saved = snapshot(coordinator).dialogueSamples.single()
+        assertEquals(HER_SAMPLE_SOURCE_GENERIC, saved.source)
+        assertTrue(coordinator.classifyCharacterSample(
+            access, access.characterInstanceId, saved.id,
+            HER_SAMPLE_CLASS_CHARACTER, HER_PRIVACY_NO_PRIVATE_FACTS
+        ) is HerStateCommitResult.TransformFailed)
+    }
+
+    @Test
+    fun `explicit manual source through generic write cannot bypass classification guard`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        val sample = HerDialogueSample(
+            id = "generic-explicit-manual",
+            userText = "u",
+            herText = "h",
+            source = HER_SAMPLE_SOURCE_LOCAL_MANUAL
+        )
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "add") {
+            it + sample
+        } is HerStateCommitResult.Committed)
+
+        val saved = snapshot(coordinator).dialogueSamples.single()
+        assertEquals(HER_SAMPLE_SOURCE_GENERIC, saved.source)
+        assertTrue(coordinator.classifyCharacterSample(
+            access, access.characterInstanceId, saved.id,
+            HER_SAMPLE_CLASS_CHARACTER, HER_PRIVACY_NO_PRIVATE_FACTS
+        ) is HerStateCommitResult.TransformFailed)
+    }
+
+    @Test
+    fun `generic write cannot change an imported sample source to manual`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        val imported = PrologueHerSampleImport.parseJsonl(
+            "{\"userText\":\"u\",\"herText\":\"h\"}"
+        ).single()
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "import") {
+            it + imported
+        } is HerStateCommitResult.Committed)
+
+        val result = coordinator.updateCharacterSamples(access, access.characterInstanceId, "source rewrite") {
+            it.map { sample ->
+                if (sample.id == imported.id) sample.copy(source = HER_SAMPLE_SOURCE_LOCAL_MANUAL) else sample
+            }
+        }
+
+        assertTrue(result is HerStateCommitResult.TransformFailed)
+        assertEquals(HER_SAMPLE_SOURCE_JSONL, snapshot(coordinator).dialogueSamples.single().source)
+    }
+
+    @Test
+    fun `generic metadata update preserves lastUsedAt and local manual origin`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        val sample = HerDialogueSample(
+            id = "local-preserve",
+            userText = "u",
+            herText = "h",
+            source = HER_SAMPLE_SOURCE_LOCAL_MANUAL,
+            lastUsedAt = 555L
+        )
+        assertTrue(coordinator.createManualCharacterSample(access, "add", sample) is HerStateCommitResult.Committed)
+
+        val result = coordinator.updateCharacterSamples(access, access.characterInstanceId, "metadata") {
+            it.map { item -> item.copy(tags = listOf("kept")) }
+        }
+
+        assertTrue(result is HerStateCommitResult.Committed)
+        val saved = snapshot(coordinator).dialogueSamples.single()
+        assertEquals(HER_SAMPLE_SOURCE_LOCAL_MANUAL, saved.source)
+        assertEquals(555L, saved.lastUsedAt)
+        assertEquals(listOf("kept"), saved.tags)
     }
 
     @Test
