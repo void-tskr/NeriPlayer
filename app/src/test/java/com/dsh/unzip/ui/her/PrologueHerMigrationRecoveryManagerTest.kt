@@ -14,7 +14,7 @@ class PrologueHerMigrationRecoveryManagerTest {
 
     private val cipher = ReverseCipher()
     private val journal get() = File(temp.root, "migration.enc")
-    private val journalStore by lazy { PrologueHerMigrationAuditStore(journal, File(temp.root, "migration-history"), cipher) }
+    private val journalStore by lazy { PrologueHerMigrationAuditStore(journal, File(temp.root, "migration-history"), cipher = cipher) }
     private val exclusionStore by lazy {
         PrologueHerExclusionAuditStore(File(temp.root, "migration-exclusions"), journalStore, cipher)
     }

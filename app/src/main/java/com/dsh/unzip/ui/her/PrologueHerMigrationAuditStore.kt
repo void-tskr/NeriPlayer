@@ -18,6 +18,8 @@ internal data class HerMigrationJournalFile(
 internal class PrologueHerMigrationAuditStore(
     private val journalFile: File,
     private val historyDir: File = File(journalFile.absoluteFile.parentFile, "migration-history"),
+    private val historyBackupDir: File = File(journalFile.absoluteFile.parentFile, "migration-history-backup"),
+    private val recoveryDir: File = File(journalFile.absoluteFile.parentFile, "migration-recovery"),
     private val cipher: PrologueHerCipher,
     private val gson: Gson = GsonBuilder().disableHtmlEscaping().create()
 ) {
@@ -91,6 +93,11 @@ internal class PrologueHerMigrationAuditStore(
             writeEnvelope(historyFile, completed)
             val readback = readEnvelope(historyFile).getOrThrow()
             check(readback.id == completed.id) { "history readback mismatch" }
+            val backup = historyBackupFile(audit.id)
+            if (!backup.isFile) {
+                PrologueHerAtomicFile.writeBlocking(backup, historyFile.readBytes())
+                check(readEnvelope(backup).getOrThrow().id == completed.id) { "history backup readback mismatch" }
+            }
         }
         val history = journal.history.filterNot { it.id == completed.id } + completed
         write(journal.copy(current = completed, history = history))
@@ -144,6 +151,33 @@ internal class PrologueHerMigrationAuditStore(
             }
         }
         current
+    }
+
+    fun historyBackupFile(migrationId: String): File = File(historyBackupDir, "$migrationId.enc")
+
+    fun recoverHistory(migrationId: String): Result<HerMigrationAudit> = runCatching {
+        val primary = historyFile(migrationId)
+        if (primary.isFile) {
+            runCatching { readEnvelope(primary).getOrThrow() }.getOrNull()?.let { return@runCatching it }
+        }
+        val backup = historyBackupFile(migrationId)
+        check(backup.isFile) { "trusted history backup missing" }
+        val backupBytes = backup.readBytes()
+        val audit = readEnvelope(backup).getOrThrow()
+        PrologueHerAtomicFile.writeBlocking(primary, backupBytes)
+        val verified = readEnvelope(primary).getOrThrow()
+        check(verified.id == audit.id) { "history recovery readback mismatch" }
+        val recovery = HerAuditRecoveryRecord(
+            targetId = migrationId,
+            originalFileSha256 = sha256Hex(backupBytes),
+            recoveredFrom = backup.name,
+            recoveredAt = System.currentTimeMillis(),
+            verificationResult = "verified backup full bytes"
+        )
+        val recoveryFile = File(recoveryDir, "$migrationId.recovery.enc")
+        val recoveryPlain = gson.toJson(recovery).toByteArray(Charsets.UTF_8)
+        PrologueHerAtomicFile.writeBlocking(recoveryFile, cipher.encrypt(recoveryPlain))
+        verified
     }
 
     fun historyFile(migrationId: String): File = File(historyDir, "$migrationId.enc")

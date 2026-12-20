@@ -15,7 +15,7 @@ class PrologueHerExclusionAuditStoreTest {
     private val journal get() = File(temp.root, "migration.enc")
     private val historyDir get() = File(temp.root, "migration-history")
     private val exclusionDir get() = File(temp.root, "migration-exclusions")
-    private val journalStore by lazy { PrologueHerMigrationAuditStore(journal, historyDir, cipher) }
+    private val journalStore by lazy { PrologueHerMigrationAuditStore(journal, historyDir, cipher = cipher) }
     private val store by lazy { PrologueHerExclusionAuditStore(exclusionDir, journalStore, cipher) }
 
     @Test

@@ -43,6 +43,25 @@ class PrologueHerMigrationAuditStoreTest {
     }
 
     @Test
+    fun `corrupt history is recovered from verified full-byte backup with record`() {
+        val id = "mig-history-recover"
+        val started = store.begin(id, 3, 4, null, 10L).getOrThrow()
+        store.markStateCommitted(started).getOrThrow()
+        store.complete(started).getOrThrow()
+        val history = store.historyFile(id)
+        val original = history.readBytes()
+        history.writeBytes(byteArrayOf(1, 2, 3))
+        assertTrue(store.readHistory(id).isFailure)
+
+        val recovered = store.recoverHistory(id).getOrThrow()
+
+        assertEquals(original.toList(), history.readBytes().toList())
+        assertEquals(id, recovered.id)
+        assertTrue(File(temp.root, "migration-recovery").listFiles().orEmpty().isNotEmpty())
+        assertEquals(id, store.readHistory(id).getOrThrow().id)
+    }
+
+    @Test
     fun `reconcile recovers started current from committed State and history`() {
         val id = "mig-reconcile"
         val started = store.begin(id, 3, 4, null, 10L).getOrThrow()

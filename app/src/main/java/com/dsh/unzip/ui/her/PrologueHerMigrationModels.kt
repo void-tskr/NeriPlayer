@@ -153,3 +153,11 @@ internal data class HerRecoveryTargetExport(
     val migrationId: String? = null,
     val exclusionId: String? = null
 )
+
+internal data class HerAuditRecoveryRecord(
+    val targetId: String,
+    val originalFileSha256: String,
+    val recoveredFrom: String,
+    val recoveredAt: Long,
+    val verificationResult: String
+)
