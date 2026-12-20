@@ -2,6 +2,7 @@ package com.dsh.unzip.ui.her
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -13,6 +14,7 @@ import kotlinx.coroutines.sync.withLock
  * one worker per live conversation drains a capacity-limited channel.
  * Full channels reject the item and leave the durable receipt for recovery.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 internal class PrologueHerConversationQueue<T>(
     private val scope: CoroutineScope,
     private val maxConversations: Int = 64,
