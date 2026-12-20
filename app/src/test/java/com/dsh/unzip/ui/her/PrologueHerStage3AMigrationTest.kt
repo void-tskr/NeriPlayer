@@ -123,7 +123,12 @@ class PrologueHerStage3AMigrationTest {
         assertEquals(exclusion.targetSetSha256, migrated.migrationAudits.single().excludedTargetSetSha256)
         assertEquals(
             HER_EXCLUSION_TARGET_FULLY_APPLIED,
-            verifyExclusionTargetSet(migrated, exclusion, state)
+            verifyExclusionTargetSet(
+                migrated,
+                exclusion,
+                state,
+                "export-sha".toByteArray(Charsets.UTF_8)
+            )
         )
     }
 

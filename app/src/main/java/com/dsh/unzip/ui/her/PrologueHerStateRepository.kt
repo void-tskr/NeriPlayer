@@ -289,7 +289,8 @@ internal class PrologueHerStateRepository(
             )
         }
         val targetFailures = excluded.map { exclusion ->
-            exclusion to verifyExclusionTargetSet(readback, exclusion, state)
+            val exportBytes = exclusionAuditStore.readExport(exclusion.exclusionId).getOrNull()
+            exclusion to verifyExclusionTargetSet(readback, exclusion, state, exportBytes)
         }.filterNot { it.second == HER_EXCLUSION_TARGET_FULLY_APPLIED }
         if (targetFailures.isNotEmpty()) {
             markExclusionsUnknown("exclusion target verification failed")

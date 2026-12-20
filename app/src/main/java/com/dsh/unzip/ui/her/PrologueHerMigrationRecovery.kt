@@ -7,8 +7,12 @@ package com.dsh.unzip.ui.her
 internal fun verifyExclusionTargetSet(
     state: HerState,
     audit: HerMigrationExclusionAudit,
-    previousState: HerState? = null
+    previousState: HerState? = null,
+    exportBytes: ByteArray? = null
 ): String {
+    if (exportBytes == null || sha256Hex(exportBytes) != audit.exportFileSha256) {
+        return HER_EXCLUSION_TARGET_UNVERIFIABLE
+    }
     if (state.lastMigrationId != audit.migrationId) return HER_EXCLUSION_TARGET_UNVERIFIABLE
     val summary = state.migrationAudits.lastOrNull { it.id == audit.migrationId }
         ?: return HER_EXCLUSION_TARGET_UNVERIFIABLE

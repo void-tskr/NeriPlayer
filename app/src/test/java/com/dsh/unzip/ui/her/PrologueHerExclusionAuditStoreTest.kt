@@ -82,9 +82,33 @@ class PrologueHerExclusionAuditStoreTest {
         val partial = old.copy(messages = listOf(HerChatMessage(id = "m1")))
         val noSummary = old.copy(migrationAudits = emptyList())
         val full = old.copy(messages = emptyList())
-        assertEquals(HER_EXCLUSION_TARGET_UNVERIFIABLE, verifyExclusionTargetSet(noSummary, audit, old))
-        assertEquals(HER_EXCLUSION_TARGET_PARTIALLY_APPLIED, verifyExclusionTargetSet(partial, audit, old))
-        assertEquals(HER_EXCLUSION_TARGET_FULLY_APPLIED, verifyExclusionTargetSet(full, audit, old))
+        val exportBytes = "export-sha".toByteArray(Charsets.UTF_8)
+        assertEquals(
+            HER_EXCLUSION_TARGET_UNVERIFIABLE,
+            verifyExclusionTargetSet(noSummary, audit, old, exportBytes)
+        )
+        assertEquals(
+            HER_EXCLUSION_TARGET_PARTIALLY_APPLIED,
+            verifyExclusionTargetSet(partial, audit, old, exportBytes)
+        )
+        assertEquals(
+            HER_EXCLUSION_TARGET_FULLY_APPLIED,
+            verifyExclusionTargetSet(full, audit, old, exportBytes)
+        )
+        assertEquals(
+            HER_EXCLUSION_TARGET_UNVERIFIABLE,
+            verifyExclusionTargetSet(full, audit, old, "wrong".toByteArray())
+        )
+    }
+
+    @Test
+    fun `exclusion index can be rebuilt from sealed logs without current inference`() {
+        store.prepare(audit("ex-index-1")).getOrThrow()
+        store.prepare(audit("ex-index-2")).getOrThrow()
+        journal.delete()
+        val rebuilt = store.rebuildExclusionIndex().getOrThrow()
+        assertEquals(listOf("ex-1", "ex-2").size, rebuilt.size)
+        assertEquals(2, journalStore.read().getOrThrow().exclusions.size)
     }
 
     private fun audit(id: String): HerMigrationExclusionAudit = HerMigrationExclusionAudit(

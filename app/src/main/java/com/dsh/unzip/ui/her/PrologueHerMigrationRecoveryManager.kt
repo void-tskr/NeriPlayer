@@ -30,17 +30,38 @@ internal class PrologueHerMigrationRecoveryManager(
             migrationId = migrationId
         ) ?: error("recovery target unavailable")
         val targetKey = "$originalType:$originalId"
+        val exportBytes = exported.toByteArray(Charsets.UTF_8)
         val audit = HerMigrationExclusionAudit(
             exclusionId = newHerId("excl"),
             migrationId = migrationId,
             originalType = originalType,
             originalId = originalId,
-            exportFileSha256 = sha256Hex(exported.toByteArray(Charsets.UTF_8)),
+            exportFileSha256 = sha256Hex(exportBytes),
             exportVerification = "owner export sha256 verified",
             ownerConfirmedAt = System.currentTimeMillis(),
             reason = reason,
             targetRecordKeys = listOf(targetKey)
         )
-        exclusionStore.prepare(audit).getOrThrow().audit
+        exclusionStore.prepare(audit, exportBytes).getOrThrow().audit
+    }
+
+    suspend fun prepareNextBlockedTargetExclusion(
+        access: HerAccessContext,
+        migrationId: String,
+        reason: String
+    ): Result<HerMigrationExclusionAudit> = runCatching {
+        val current = auditStore.read().getOrThrow().current
+            ?: error("no failed migration to recover")
+        check(current.status == HER_MIGRATION_STATUS_FAILED) { "migration is not failed" }
+        val match = Regex("QUARANTINE_RECORD_TOO_LARGE:([^:]+):([^:]+):(\\d+)")
+            .find(current.error.orEmpty())
+            ?: error("no identifiable capacity blocker in migration error")
+        prepareExclusion(
+            access = access,
+            migrationId = migrationId,
+            originalType = match.groupValues[1],
+            originalId = match.groupValues[2],
+            reason = reason
+        ).getOrThrow()
     }
 }

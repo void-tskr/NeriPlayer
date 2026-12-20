@@ -153,6 +153,22 @@ internal class PrologueHerMigrationAuditStore(
         current
     }
 
+    fun replaceExclusionIndex(audits: List<HerMigrationExclusionAudit>): Result<Unit> = runCatching {
+        val journal = runCatching { read().getOrThrow() }.getOrNull() ?: HerMigrationJournalFile()
+        write(journal.copy(exclusions = audits))
+    }
+
+    fun rebuildHistoryIndex(): Result<List<HerMigrationAudit>> = runCatching {
+        val journal = runCatching { read().getOrThrow() }.getOrNull() ?: HerMigrationJournalFile()
+        val files = historyDir.listFiles().orEmpty().filter {
+            it.isFile && it.name.endsWith(".enc") && !it.name.endsWith(".bak")
+        }
+        val sealed = files.map { file -> readEnvelope(file).getOrThrow() }
+            .sortedBy { it.startedAt }
+        write(journal.copy(history = sealed))
+        sealed
+    }
+
     fun historyBackupFile(migrationId: String): File = File(historyBackupDir, "$migrationId.enc")
 
     fun recoverHistory(migrationId: String): Result<HerMigrationAudit> = runCatching {
@@ -207,7 +223,8 @@ internal class PrologueHerExclusionAuditStore(
     private val exclusionDir: File,
     private val journalStore: PrologueHerMigrationAuditStore,
     private val cipher: PrologueHerCipher,
-    private val gson: Gson = GsonBuilder().disableHtmlEscaping().create()
+    private val gson: Gson = GsonBuilder().disableHtmlEscaping().create(),
+    private val exportDir: File = File(exclusionDir.absoluteFile.parentFile, "migration-exports")
 ) {
     fun read(exclusionId: String): Result<HerMigrationExclusionLog> = runCatching {
         val file = file(exclusionId)
@@ -217,10 +234,23 @@ internal class PrologueHerExclusionAuditStore(
             ?: error("exclusion audit did not map")
     }
 
-    fun prepare(audit: HerMigrationExclusionAudit): Result<HerMigrationExclusionLog> = runCatching {
+    fun prepare(
+        audit: HerMigrationExclusionAudit,
+        exportBytes: ByteArray? = null
+    ): Result<HerMigrationExclusionLog> = runCatching {
         require(audit.targetRecordKeys.isNotEmpty()) { "exclusion target set is empty" }
         require(audit.targetSetSha256 == exclusionTargetSetSha256(audit.targetRecordKeys)) {
             "exclusion target set digest mismatch"
+        }
+        if (exportBytes != null) {
+            require(sha256Hex(exportBytes) == audit.exportFileSha256) {
+                "exclusion export digest mismatch"
+            }
+            val exportFile = exportFile(audit.exclusionId)
+            PrologueHerAtomicFile.writeBlocking(exportFile, cipher.encrypt(exportBytes))
+            require(cipher.decrypt(exportFile.readBytes()).contentEquals(exportBytes)) {
+                "exclusion export readback mismatch"
+            }
         }
         if (file(audit.exclusionId).isFile) {
             val existing = read(audit.exclusionId).getOrThrow()
@@ -339,6 +369,27 @@ internal class PrologueHerExclusionAuditStore(
         )
         writeAndIndex(next)
         next
+    }
+
+    fun readExport(exclusionId: String): Result<ByteArray> = runCatching {
+        val file = exportFile(exclusionId)
+        if (!file.isFile) error("exclusion export not found")
+        cipher.decrypt(file.readBytes())
+    }
+
+    fun exportFile(exclusionId: String): File = File(exportDir, "$exclusionId.enc")
+
+    fun rebuildExclusionIndex(): Result<List<HerMigrationExclusionAudit>> = runCatching {
+        val files = exclusionDir.listFiles().orEmpty().filter {
+            it.isFile && it.name.endsWith(".enc") && !it.name.endsWith(".bak")
+        }
+        val audits = files.map { file ->
+            val plain = cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8)
+            gson.fromJson(plain, HerMigrationExclusionLog::class.java)?.audit
+                ?: error("exclusion log did not map: ${file.name}")
+        }.sortedBy { it.ownerConfirmedAt }
+        journalStore.replaceExclusionIndex(audits).getOrThrow()
+        audits
     }
 
     private fun writeAndIndex(log: HerMigrationExclusionLog) {

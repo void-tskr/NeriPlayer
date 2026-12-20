@@ -77,6 +77,20 @@ class PrologueHerMigrationAuditStoreTest {
     }
 
     @Test
+    fun `history index rebuilds from sealed files while current stays absent`() {
+        val first = store.begin("mig-rebuild-1", 3, 4, null, 1L).getOrThrow()
+        store.markStateCommitted(first).getOrThrow()
+        store.complete(first).getOrThrow()
+        journal.delete()
+
+        val rebuilt = store.rebuildHistoryIndex().getOrThrow()
+
+        assertEquals(listOf("mig-rebuild-1"), rebuilt.map { it.id })
+        assertEquals(null, store.read().getOrThrow().current)
+        assertTrue(store.read().getOrThrow().history.any { it.id == "mig-rebuild-1" })
+    }
+
+    @Test
     fun `current missing cannot be inferred from state marker`() {
         val state = HerState(lastMigrationId = "mig-missing")
         assertTrue(store.reconcile(state).isFailure)
