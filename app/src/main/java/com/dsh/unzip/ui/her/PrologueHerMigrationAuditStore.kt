@@ -62,6 +62,16 @@ internal class PrologueHerMigrationAuditStore(
         )
     }
 
+    fun markAuditPending(audit: HerMigrationAudit): Result<Unit> = runCatching {
+        val journal = read().getOrThrow()
+        if (journal.current?.id != audit.id) error("migration journal current mismatch")
+        write(
+            journal.copy(
+                current = audit.copy(status = HER_MIGRATION_STATUS_AUDIT_PENDING)
+            )
+        )
+    }
+
     fun fail(audit: HerMigrationAudit, error: String): Result<Unit> = runCatching {
         val journal = read().getOrThrow()
         if (journal.current?.id != audit.id) error("migration journal current mismatch")
@@ -130,7 +140,9 @@ internal class PrologueHerMigrationAuditStore(
             write(journal.copy(current = committed))
             return@runCatching committed
         }
-        if (current.status == HER_MIGRATION_STATUS_STATE_COMMITTED) {
+        if (current.status == HER_MIGRATION_STATUS_STATE_COMMITTED ||
+            current.status == HER_MIGRATION_STATUS_AUDIT_PENDING
+        ) {
             val history = readHistory(current.id).getOrThrow()
             if (history.status == HER_MIGRATION_STATUS_COMPLETED) {
                 val completed = current.copy(status = HER_MIGRATION_STATUS_COMPLETED)

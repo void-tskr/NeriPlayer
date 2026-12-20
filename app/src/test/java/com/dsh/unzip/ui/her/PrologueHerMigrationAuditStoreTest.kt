@@ -23,6 +23,8 @@ class PrologueHerMigrationAuditStoreTest {
         val audit = started.copy(counts = "quarantine=2", quarantineCount = 2)
         store.markStateCommitted(audit).getOrThrow()
         assertEquals(HER_MIGRATION_STATUS_STATE_COMMITTED, store.read().getOrThrow().current?.status)
+        store.markAuditPending(audit).getOrThrow()
+        assertEquals(HER_MIGRATION_STATUS_AUDIT_PENDING, store.read().getOrThrow().current?.status)
 
         val completed = store.complete(audit).getOrThrow()
 

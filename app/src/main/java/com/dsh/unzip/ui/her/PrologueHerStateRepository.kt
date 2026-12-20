@@ -331,6 +331,14 @@ internal class PrologueHerStateRepository(
                 cause = auditCommitted.exceptionOrNull() ?: IllegalStateException("migration journal failed")
             )
         }
+        val auditPending = runCatching { migrationAuditStore.markAuditPending(audit) }
+        if (auditPending.isFailure) {
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = auditPending.exceptionOrNull() ?: IllegalStateException("migration audit pending failed")
+            )
+        }
         val auditCompleted = runCatching { migrationAuditStore.complete(audit) }
         if (auditCompleted.isFailure) {
             return HerStateReadResult.MigrationFailed(
