@@ -140,6 +140,30 @@ internal class PrologueHerStateCoordinator(
         )
     }
 
+    suspend fun updateCharacterSamples(
+        access: HerAccessContext,
+        characterInstanceId: String,
+        reason: String,
+        expectedRevision: Long? = null,
+        transform: (List<HerDialogueSample>) -> List<HerDialogueSample>
+    ): HerStateCommitResult {
+        if (characterInstanceId != access.characterInstanceId) {
+            return HerStateCommitResult.PermissionDenied("character instance mismatch")
+        }
+        return updateInternal(access, reason, expectedRevision) { state ->
+            check(state.characterInstanceId == characterInstanceId) { "character instance mismatch" }
+            val nextSamples = transform(state.dialogueSamples)
+            check(nextSamples.all {
+                it.characterInstanceId == null || it.characterInstanceId == characterInstanceId
+            }) { "sample character instance mismatch" }
+            state.copy(
+                dialogueSamples = nextSamples.map {
+                    it.copy(characterInstanceId = characterInstanceId)
+                }
+            )
+        }
+    }
+
     suspend fun updateQuarantine(
         access: HerAccessContext,
         reason: String,

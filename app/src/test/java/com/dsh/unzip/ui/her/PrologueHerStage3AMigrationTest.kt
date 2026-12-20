@@ -80,6 +80,7 @@ class PrologueHerStage3AMigrationTest {
         assertEquals(HER_SAMPLE_CLASS_UNKNOWN, migratedSample.sampleClass)
         assertEquals("candidate", migratedSample.reviewStatus)
         assertEquals("", migratedSample.scopeId)
+        assertEquals(migrated.characterInstanceId, migratedSample.characterInstanceId)
         assertNotEquals(HER_PROVENANCE_VERIFIED, migratedSample.provenanceStatus)
     }
 

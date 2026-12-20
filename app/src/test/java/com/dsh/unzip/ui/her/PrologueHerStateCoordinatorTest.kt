@@ -167,6 +167,32 @@ class PrologueHerStateCoordinatorTest {
     }
 
     @Test
+    fun `owner character sample management binds samples to the current character`() = runTest {
+        val storage = FakeStorage(bootstrap(1))
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val character = access.characterInstanceId
+        val result = coordinator.updateCharacterSamples(
+            access = access,
+            characterInstanceId = character,
+            reason = "character sample",
+            transform = { samples ->
+                samples + HerDialogueSample(userText = "样本", herText = "回复")
+            }
+        )
+
+        assertTrue(result is HerStateCommitResult.Committed)
+        val saved = storage.savedState as HerState
+        assertEquals(character, saved.dialogueSamples.single().characterInstanceId)
+        assertTrue(coordinator.updateCharacterSamples(
+            access = access,
+            characterInstanceId = "other",
+            reason = "wrong",
+            transform = { it }
+        ) is HerStateCommitResult.PermissionDenied)
+    }
+
+    @Test
     fun `missing store is writable with bootstrapped local identity`() = runTest {
         val storage = FakeStorage(loadResult = HerStateReadResult.NotFound)
         val coordinator = PrologueHerStateCoordinator(storage)

@@ -348,7 +348,8 @@ internal class PrologueHerQuarantineManager(
                         scopeId = "",
                         sampleClass = HER_SAMPLE_CLASS_UNKNOWN,
                         reviewStatus = "candidate",
-                        provenanceStatus = HER_PROVENANCE_UNKNOWN
+                        provenanceStatus = HER_PROVENANCE_UNKNOWN,
+                        characterInstanceId = base.characterInstanceId
                     )
                 )
             }

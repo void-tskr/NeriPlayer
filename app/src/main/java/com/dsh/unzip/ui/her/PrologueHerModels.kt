@@ -119,7 +119,8 @@ internal data class HerDialogueSample(
     val lastUsedAt: Long? = null,
     val scopeId: String = "",
     val sampleClass: String = HER_SAMPLE_CLASS_CANDIDATE,
-    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN,
+    val characterInstanceId: String? = null
 )
 
 internal data class HerDiary(

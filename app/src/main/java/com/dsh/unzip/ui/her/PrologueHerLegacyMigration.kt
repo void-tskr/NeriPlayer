@@ -408,7 +408,8 @@ internal object PrologueHerLegacyMigration {
                     scopeId = "",
                     sampleClass = HER_SAMPLE_CLASS_UNKNOWN,
                     reviewStatus = "candidate",
-                    provenanceStatus = HER_PROVENANCE_UNKNOWN
+                    provenanceStatus = HER_PROVENANCE_UNKNOWN,
+                    characterInstanceId = characterId
                 )
             }
         }
