@@ -251,7 +251,6 @@ class PrologueHerStateRepositoryTest {
     }
 
     @Test
-    fun `backup can restore overwritten state`() = runTest {    @Test
     fun `backup can restore overwritten state`() = runTest {
         repo.save(HerState(persona = HerPersona(name = "旧版本"))).getOrThrow()
         val backup = repo.backup("test").getOrThrow()!!
