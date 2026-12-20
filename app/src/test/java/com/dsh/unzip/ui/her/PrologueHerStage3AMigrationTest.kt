@@ -104,7 +104,7 @@ class PrologueHerStage3AMigrationTest {
             migrationId = "mig-ex",
             originalType = "message",
             originalId = excludedMessage.id,
-            exportFileSha256 = "export-sha",
+            exportFileSha256 = sha256Hex("export-sha".toByteArray(Charsets.UTF_8)),
             exportVerification = "verified",
             ownerConfirmedAt = 1L,
             reason = "capacity",
