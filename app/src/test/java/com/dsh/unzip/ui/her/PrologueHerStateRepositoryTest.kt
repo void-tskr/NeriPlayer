@@ -164,7 +164,6 @@ class PrologueHerStateRepositoryTest {
     }
 
     @Test
-    fun `migration backs up before writing`() = runTest {    @Test
     fun `migration backs up before writing`() = runTest {
         writeState(HerState(schemaVersion = 1))
 
