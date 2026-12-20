@@ -417,6 +417,10 @@ private fun HerExamplesPage(controller: PrologueHerController) {
     var editing by remember { mutableStateOf<HerDialogueSample?>(null) }
     var importDialog by remember { mutableStateOf(false) }
     var importEvaluation by remember { mutableStateOf(false) }
+    var reviewTarget by remember { mutableStateOf<HerDialogueSample?>(null) }
+    var reviewStatus by remember { mutableStateOf(HER_SAMPLE_REVIEW_APPROVED) }
+    var classifyTarget by remember { mutableStateOf<HerDialogueSample?>(null) }
+    val samplePolicy = remember(controller.state) { PrologueHerSamplePolicy() }
     val sampleLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -462,7 +466,7 @@ private fun HerExamplesPage(controller: PrologueHerController) {
         }
         Spacer(Modifier.height(2.dp))
         Text(
-            "只有「已通过」的样本会进入聊天检索；候选和负例都不会被自动启用。",
+            "只有已通过、分类明确、本地证据有效且 Scope 授权的样本会进入检索；候选、未分类和负例不会启用。",
             fontSize = 11.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -512,7 +516,12 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                 filtered.forEach { sample ->
                     HerSampleCard(
                         sample = sample,
-                        onReview = { status -> controller.setSampleReview(sample.id, status) },
+                        provenanceStatus = samplePolicy.effectiveProvenanceStatus(controller.state, sample),
+                        onReview = { status ->
+                            reviewStatus = status
+                            reviewTarget = sample
+                        },
+                        onClassify = { classifyTarget = sample },
                         onEdit = { editing = sample },
                         onDelete = { controller.deleteSample(sample.id) }
                     )
@@ -531,13 +540,14 @@ private fun HerExamplesPage(controller: PrologueHerController) {
         var behavior by remember(sample.id) { mutableStateOf(sample.behavior) }
         var relationStage by remember(sample.id) { mutableStateOf(sample.relationStage) }
         var intensity by remember(sample.id) { mutableStateOf(sample.intensity.toString()) }
-        var status by remember(sample.id) { mutableStateOf(sample.reviewStatus) }
         var starred by remember(sample.id) { mutableStateOf(sample.starred) }
         var containsFact by remember(sample.id) { mutableStateOf(sample.containsFact) }
         val isNew = all.none { it.id == sample.id }
+        var sampleClass by remember(sample.id) { mutableStateOf(sample.sampleClass) }
+        var privacyStatus by remember(sample.id) { mutableStateOf(sample.privacyStatus) }
         CleanAlertDialog(
             onDismissRequest = { editing = null },
-            title = { Text(if (isNew) "添加风格样本" else "审核 / 编辑样本") },
+            title = { Text(if (isNew) "添加风格样本" else "编辑样本") },
             text = {
                 Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
                     OutlinedTextField(
@@ -558,17 +568,74 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                         maxLines = 6
                     )
                     Spacer(Modifier.height(8.dp))
-                    Text("审核状态", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        HerReviewLabels.forEach { (key, label) ->
-                            HerChip(label, status == key, { status = key })
+                    if (isNew) {
+                        Text(
+                            "分类由本地业主创建的证据绑定；保存后仍是候选，需要另行审核。",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text("样本分类", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                HER_SAMPLE_CLASS_UNKNOWN,
+                                HER_SAMPLE_CLASS_CHARACTER,
+                                HER_SAMPLE_CLASS_PRIVATE
+                            ).forEach { key ->
+                                HerChip(
+                                    HerSampleClassLabels[key] ?: key,
+                                    sampleClass == key,
+                                    {
+                                        sampleClass = key
+                                        privacyStatus = when (key) {
+                                            HER_SAMPLE_CLASS_CHARACTER -> HER_PRIVACY_NO_PRIVATE_FACTS
+                                            HER_SAMPLE_CLASS_UNKNOWN -> HER_PRIVACY_UNKNOWN
+                                            else -> if (privacyStatus == HER_PRIVACY_UNKNOWN) {
+                                                HER_PRIVACY_NO_PRIVATE_FACTS
+                                            } else privacyStatus
+                                        }
+                                    }
+                                )
+                            }
                         }
+                        Spacer(Modifier.height(6.dp))
+                        if (sampleClass != HER_SAMPLE_CLASS_UNKNOWN) {
+                            Text("隐私状态", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val options = if (sampleClass == HER_SAMPLE_CLASS_CHARACTER) {
+                                    listOf(HER_PRIVACY_NO_PRIVATE_FACTS)
+                                } else {
+                                    listOf(
+                                        HER_PRIVACY_NO_PRIVATE_FACTS,
+                                        HER_PRIVACY_CONTAINS_PRIVATE_FACTS
+                                    )
+                                }
+                                options.forEach { key ->
+                                    HerChip(
+                                        HerPrivacyLabels[key] ?: key,
+                                        privacyStatus == key,
+                                        { privacyStatus = key }
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    } else {
+                        Text(
+                            "修改文本会撤销现有分类与本地证据，之后需要重新分类和审核。",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
                     }
-                    Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = tags,
                         onValueChange = { tags = it },
@@ -641,7 +708,13 @@ private fun HerExamplesPage(controller: PrologueHerController) {
             },
             confirmButton = {
                 TextButton(
-                    enabled = userText.isNotBlank() && herText.isNotBlank(),
+                    enabled = userText.isNotBlank() && herText.isNotBlank() && (
+                        !isNew || sampleClass == HER_SAMPLE_CLASS_UNKNOWN ||
+                            (sampleClass == HER_SAMPLE_CLASS_CHARACTER &&
+                                privacyStatus == HER_PRIVACY_NO_PRIVATE_FACTS) ||
+                            (sampleClass == HER_SAMPLE_CLASS_PRIVATE &&
+                                privacyStatus != HER_PRIVACY_UNKNOWN)
+                        ),
                     onClick = {
                         val updated = sample.copy(
                             userText = userText.trim(),
@@ -654,7 +727,9 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                             intensity = intensity.toIntOrNull()?.coerceIn(1, 5) ?: sample.intensity,
                             starred = starred,
                             containsFact = containsFact,
-                            reviewStatus = status,
+                            sampleClass = if (isNew) sampleClass else sample.sampleClass,
+                            privacyStatus = if (isNew) privacyStatus else sample.privacyStatus,
+                            reviewStatus = if (isNew) HER_SAMPLE_REVIEW_CANDIDATE else sample.reviewStatus,
                             source = if (isNew) "manual" else sample.source
                         )
                         if (isNew) controller.addSample(updated) else controller.updateSample(updated)
@@ -663,6 +738,148 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                 ) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } },
+            icon = null,
+            properties = DialogProperties(),
+            modifier = Modifier
+        )
+    }
+
+    reviewTarget?.let { sample ->
+        val targetStatus = reviewStatus
+        var basis by remember(sample.id, targetStatus) { mutableStateOf("") }
+        CleanAlertDialog(
+            onDismissRequest = { reviewTarget = null },
+            title = { Text("审核样本") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        "审核结果：${HerReviewLabels[targetStatus] ?: targetStatus}",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "分类：${HerSampleClassLabels[sample.sampleClass] ?: sample.sampleClass} · " +
+                            "隐私：${HerPrivacyLabels[sample.privacyStatus] ?: sample.privacyStatus}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "本地来源：${HerProvenanceLabels[sample.provenanceStatus] ?: sample.provenanceStatus}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(sample.userText, fontSize = 13.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(sample.herText, fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "审核只记录本地依据，不会创建或修改来源证据。",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = basis,
+                        onValueChange = { basis = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("审核依据") },
+                        minLines = 2,
+                        maxLines = 4
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = basis.isNotBlank(),
+                    onClick = {
+                        controller.setSampleReview(sample.id, targetStatus, basis.trim())
+                        reviewTarget = null
+                    }
+                ) { Text("确认") }
+            },
+            dismissButton = { TextButton(onClick = { reviewTarget = null }) { Text("取消") } },
+            icon = null,
+            properties = DialogProperties(),
+            modifier = Modifier
+        )
+    }
+
+    classifyTarget?.let { sample ->
+        var targetClass by remember(sample.id) { mutableStateOf(HER_SAMPLE_CLASS_CHARACTER) }
+        var targetPrivacy by remember(sample.id) { mutableStateOf(HER_PRIVACY_NO_PRIVATE_FACTS) }
+        CleanAlertDialog(
+            onDismissRequest = { classifyTarget = null },
+            title = { Text("分类样本") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        "为未分类样本选择本地来源分类。分类会创建当前设备本地 Owner 手动证据，仍需审核。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(HER_SAMPLE_CLASS_CHARACTER, HER_SAMPLE_CLASS_PRIVATE).forEach { key ->
+                            HerChip(
+                                HerSampleClassLabels[key] ?: key,
+                                targetClass == key,
+                                {
+                                    targetClass = key
+                                    targetPrivacy = if (key == HER_SAMPLE_CLASS_CHARACTER) {
+                                        HER_PRIVACY_NO_PRIVATE_FACTS
+                                    } else targetPrivacy
+                                }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("隐私状态", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val options = if (targetClass == HER_SAMPLE_CLASS_CHARACTER) {
+                            listOf(HER_PRIVACY_NO_PRIVATE_FACTS)
+                        } else {
+                            listOf(
+                                HER_PRIVACY_NO_PRIVATE_FACTS,
+                                HER_PRIVACY_CONTAINS_PRIVATE_FACTS
+                            )
+                        }
+                        options.forEach { key ->
+                            HerChip(
+                                HerPrivacyLabels[key] ?: key,
+                                targetPrivacy == key,
+                                { targetPrivacy = key }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "证据只证明本次本地创建和记录完整性，不证明外部事实；审核通过前不会进入聊天。",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = (targetClass == HER_SAMPLE_CLASS_CHARACTER &&
+                        targetPrivacy == HER_PRIVACY_NO_PRIVATE_FACTS) ||
+                        (targetClass == HER_SAMPLE_CLASS_PRIVATE &&
+                            targetPrivacy != HER_PRIVACY_UNKNOWN),
+                    onClick = {
+                        controller.classifySample(sample.id, targetClass, targetPrivacy)
+                        classifyTarget = null
+                    }
+                ) { Text("分类") }
+            },
+            dismissButton = { TextButton(onClick = { classifyTarget = null }) { Text("取消") } },
             icon = null,
             properties = DialogProperties(),
             modifier = Modifier
@@ -739,7 +956,9 @@ private fun HerExamplesPage(controller: PrologueHerController) {
 @Composable
 private fun HerSampleCard(
     sample: HerDialogueSample,
+    provenanceStatus: String,
     onReview: (String) -> Unit,
+    onClassify: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -758,6 +977,28 @@ private fun HerSampleCard(
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             )
         }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                HerSampleClassLabels[sample.sampleClass] ?: sample.sampleClass,
+                HerPrivacyLabels[sample.privacyStatus] ?: sample.privacyStatus,
+                HerProvenanceLabels[provenanceStatus] ?: provenanceStatus
+            ).forEach { label ->
+                Text(
+                    label,
+                    fontSize = 10.5.sp,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.secondaryContainer.copy(alpha = 0.65f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
         Text(
             sample.userText,
             fontSize = 14.sp,
@@ -800,18 +1041,40 @@ private fun HerSampleCard(
                 }
             }
         }
+        if (!sample.reviewBasis.isNullOrBlank() || !sample.reviewedBy.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "审核：" + sample.reviewBasis.orEmpty() +
+                    if (sample.reviewedBy.isNullOrBlank()) "" else " · ${sample.reviewedBy}",
+                fontSize = 10.5.sp,
+                lineHeight = 16.sp,
+                color = colors.onSurfaceVariant
+            )
+        }
         Spacer(Modifier.height(2.dp))
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val canApprove = sample.sampleClass in setOf(
+                HER_SAMPLE_CLASS_CHARACTER,
+                HER_SAMPLE_CLASS_PRIVATE,
+                HER_SAMPLE_CLASS_GROUP
+            ) && provenanceStatus == HER_PROVENANCE_VERIFIED
+            if (sample.sampleClass == HER_SAMPLE_CLASS_UNKNOWN) {
+                TextButton(onClick = onClassify) { Text("分类") }
+            }
             when (sample.reviewStatus) {
                 "candidate" -> {
-                    TextButton(onClick = { onReview("approved") }) { Text("通过") }
+                    if (canApprove) {
+                        TextButton(onClick = { onReview("approved") }) { Text("通过") }
+                    }
                     TextButton(onClick = { onReview("rejected") }) { Text("拒绝") }
                 }
                 "rejected" -> {
-                    TextButton(onClick = { onReview("approved") }) { Text("通过") }
+                    if (canApprove) {
+                        TextButton(onClick = { onReview("approved") }) { Text("通过") }
+                    }
                     TextButton(onClick = { onReview("candidate") }) { Text("回到候选") }
                 }
                 "approved" -> {
@@ -1106,6 +1369,18 @@ private fun HerDataPage(
     onImport: () -> Unit
 ) {
     val state = controller.state
+    val report = controller.migrationReport
+    val activeQuarantine = state.quarantine
+        .filter {
+            it.status == HER_QUARANTINE_STATUS_QUARANTINED ||
+                it.status == HER_QUARANTINE_STATUS_REVIEWED
+        }
+        .sortedByDescending { it.createdAt }
+    var restoreTarget by remember { mutableStateOf<HerQuarantineRecord?>(null) }
+    var removeTarget by remember { mutableStateOf<HerQuarantineRecord?>(null) }
+    var removePurge by remember { mutableStateOf(false) }
+    var revealedQuarantineId by remember { mutableStateOf<String?>(null) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1130,7 +1405,7 @@ private fun HerDataPage(
             modifier = Modifier.fillMaxWidth().height(48.dp)
         ) { Text("导出全部资料（ZIP）") }
         Text(
-            "导出包包含人格、头像、样本、聊天、记忆、事件、反思、日记和自述；不包含 API Key、QQ Secret、本机密钥和可重建的向量缓存。",
+            "导出包包含人格、头像、样本、聊天、记忆、事件、反思、日记和自述；不包含 API Key、QQ Secret、本机密钥、迁移审计和可重建的向量缓存。",
             fontSize = 11.5.sp,
             lineHeight = 18.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1159,6 +1434,372 @@ private fun HerDataPage(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
+
+        HerGlassCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("迁移报告", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (report.current?.status == HER_MIGRATION_STATUS_FAILED) {
+                    TextButton(onClick = { controller.reload() }) { Text("重新读取") }
+                }
+            }
+            val current = report.current
+            if (current == null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "暂无迁移审计。新迁移完成后，这里会显示当前状态、备份和隔离区统计。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "${migrationKindLabel(current.kind)} · ${migrationStatusLabel(current.status)}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "Schema ${current.fromSchema} → ${current.toSchema} · legacy ${current.fromLegacyVersion} → ${current.toLegacyVersion}",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "开始 ${formatHerTime(current.startedAt)}" +
+                        current.completedAt?.let { " · 完成 ${formatHerTime(it)}" }.orEmpty(),
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!current.backupRef.isNullOrBlank()) {
+                    Text(
+                        "备份：${current.backupRef.substringAfterLast('/')}",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (current.counts.isNotBlank()) {
+                    Text(
+                        "计数：${current.counts}",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!current.error.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "失败原因：${current.error}",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "隔离区待处理 ${activeQuarantine.size} 条 · 总隔离记录 ${state.quarantine.size} 条 · 排除记录 ${report.exclusions.size} 条",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            val history = report.history
+                .filter { it.id != report.current?.id }
+                .takeLast(5)
+                .reversed()
+            if (history.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text("历史", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                history.forEach { audit ->
+                    Text(
+                        "· ${migrationKindLabel(audit.kind)} ${audit.fromSchema}→${audit.toSchema} · " +
+                            "${migrationStatusLabel(audit.status)} · ${formatHerTime(audit.startedAt)}",
+                        fontSize = 11.5.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        HerGlassCard {
+            Text("隔离区", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "隔离记录仅本地业主可查看，不进入聊天、向量或导出。内容默认遮罩；恢复失败或删除失败会保留原记录。",
+                fontSize = 11.5.sp,
+                lineHeight = 18.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (activeQuarantine.isEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text("没有待处理的隔离记录。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "待处理 ${activeQuarantine.size} 条 · 原始数据 ${activeQuarantine.sumOf { it.originalJsonBytes }} bytes",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                activeQuarantine.take(50).forEach { record ->
+                    Spacer(Modifier.height(10.dp))
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f))
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            "${quarantineTypeLabel(record.originalType)} · ${record.originalId}",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "状态 ${quarantineStatusLabel(record.status)} · ${formatHerTime(record.createdAt)}",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            "原因：${record.reason}",
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (record.kind == HER_QUARANTINE_KIND_LEGACY_QQ) {
+                            Text(
+                                "旧 QQ 来源未验证，不能直接恢复到私人空间。",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        if (revealedQuarantineId == record.id) {
+                            Text(
+                                record.preview.ifBlank { record.originalJson.take(1000) },
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp
+                            )
+                        } else {
+                            Text(
+                                "内容已遮罩",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = {
+                                revealedQuarantineId = if (revealedQuarantineId == record.id) null else record.id
+                            }) { Text(if (revealedQuarantineId == record.id) "遮罩" else "显示内容") }
+                            TextButton(onClick = { restoreTarget = record }) { Text("恢复") }
+                            TextButton(onClick = {
+                                removePurge = false
+                                removeTarget = record
+                            }) { Text("逻辑删除") }
+                            TextButton(onClick = {
+                                removePurge = true
+                                removeTarget = record
+                            }) { Text("物理清除") }
+                        }
+                    }
+                }
+                if (activeQuarantine.size > 50) {
+                    Text(
+                        "仅显示最近 50 条；其余记录仍保留在隔离区。",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(20.dp))
     }
+
+    restoreTarget?.let { record ->
+        val scopes = quarantineTargetScopes(state, record)
+        var targetScopeId by remember(record.id) {
+            mutableStateOf(scopes.firstOrNull()?.id.orEmpty())
+        }
+        var reason by remember(record.id) { mutableStateOf("") }
+        var privateConfirmed by remember(record.id) { mutableStateOf(false) }
+        val target = state.identity.scopes.firstOrNull { it.id == targetScopeId }
+        CleanAlertDialog(
+            onDismissRequest = { restoreTarget = null },
+            title = { Text("恢复隔离记录") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text("${quarantineTypeLabel(record.originalType)} · ${record.originalId}", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "记录不会自动合并；恢复会写入所选 Scope，并将此隔离记录保留为无内容墓碑。",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (scopes.isEmpty()) {
+                        Text("没有可用目标 Scope。", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    } else {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            scopes.forEach { scope ->
+                                HerChip(
+                                    herScopeLabel(scope),
+                                    targetScopeId == scope.id,
+                                    { targetScopeId = scope.id; privateConfirmed = false }
+                                )
+                            }
+                        }
+                    }
+                    if (target?.type == HER_SCOPE_TYPE_PRIVATE) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "确认此记录属于当前用户私人空间；这不会创建新的来源证据。",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("确认私人空间", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = privateConfirmed, onCheckedChange = { privateConfirmed = it })
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = reason,
+                        onValueChange = { reason = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("恢复原因") },
+                        minLines = 2,
+                        maxLines = 3
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = targetScopeId.isNotBlank() && reason.isNotBlank() &&
+                        (target?.type != HER_SCOPE_TYPE_PRIVATE || privateConfirmed),
+                    onClick = {
+                        controller.restoreQuarantine(record.id, targetScopeId, reason.trim())
+                        restoreTarget = null
+                    }
+                ) { Text("恢复") }
+            },
+            dismissButton = { TextButton(onClick = { restoreTarget = null }) { Text("取消") } },
+            icon = null,
+            properties = DialogProperties(),
+            modifier = Modifier
+        )
+    }
+
+    removeTarget?.let { record ->
+        var reason by remember(record.id, removePurge) { mutableStateOf("") }
+        CleanAlertDialog(
+            onDismissRequest = { removeTarget = null },
+            title = { Text(if (removePurge) "物理清除隔离记录" else "逻辑删除隔离记录") },
+            text = {
+                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                    Text("${quarantineTypeLabel(record.originalType)} · ${record.originalId}", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (removePurge) {
+                            "物理清除会释放记录内容，之后不可恢复；本地加密备份可能仍保留旧副本。"
+                        } else {
+                            "逻辑删除会隐藏内容并标记不可恢复，但仍保留加密数据用于审计；不会释放空间。"
+                        },
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = reason,
+                        onValueChange = { reason = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("操作原因") },
+                        minLines = 2,
+                        maxLines = 3
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = reason.isNotBlank(),
+                    onClick = {
+                        if (removePurge) {
+                            controller.purgeQuarantine(record.id, reason.trim())
+                        } else {
+                            controller.softDeleteQuarantine(record.id, reason.trim())
+                        }
+                        removeTarget = null
+                    }
+                ) { Text(if (removePurge) "确认清除" else "确认删除") }
+            },
+            dismissButton = { TextButton(onClick = { removeTarget = null }) { Text("取消") } },
+            icon = null,
+            properties = DialogProperties(),
+            modifier = Modifier
+        )
+    }
 }
+
+private fun quarantineTargetScopes(state: HerState, record: HerQuarantineRecord): List<HerScope> =
+    state.identity.scopes.filter { scope ->
+        if (scope.characterInstanceId != state.characterInstanceId) return@filter false
+        if (record.kind == HER_QUARANTINE_KIND_LEGACY_QQ &&
+            scope.type == HER_SCOPE_TYPE_PRIVATE
+        ) return@filter false
+        when (record.originalType) {
+            "message", "memory", "event" ->
+                scope.type == HER_SCOPE_TYPE_PRIVATE || scope.type == HER_SCOPE_TYPE_GROUP
+            "diary", "reflection", "selfVersion" -> scope.type == HER_SCOPE_TYPE_PRIVATE
+            "sample" -> scope.type in setOf(
+                HER_SCOPE_TYPE_PRIVATE,
+                HER_SCOPE_TYPE_CHARACTER,
+                HER_SCOPE_TYPE_GROUP
+            )
+            else -> false
+        }
+    }
+
+private fun herScopeLabel(scope: HerScope): String = when (scope.type) {
+    HER_SCOPE_TYPE_PRIVATE -> "私人空间"
+    HER_SCOPE_TYPE_CHARACTER -> "角色口吻"
+    HER_SCOPE_TYPE_GROUP -> "群聊 " + scope.externalGroupId.orEmpty().take(12)
+    else -> scope.type
+}
+
+private fun quarantineTypeLabel(type: String): String = when (type) {
+    "message" -> "消息"
+    "memory" -> "记忆"
+    "event" -> "事件"
+    "diary" -> "日记"
+    "reflection" -> "反思"
+    "selfVersion" -> "自述"
+    "sample" -> "样本"
+    else -> type
+}
+
+private fun quarantineStatusLabel(status: String): String = when (status) {
+    HER_QUARANTINE_STATUS_QUARANTINED -> "待审查"
+    HER_QUARANTINE_STATUS_REVIEWED -> "已审查"
+    HER_QUARANTINE_STATUS_RESTORED -> "已恢复"
+    HER_QUARANTINE_STATUS_DELETED -> "已逻辑删除"
+    HER_QUARANTINE_STATUS_PURGED -> "已清除"
+    else -> status
+}
+
+private fun migrationKindLabel(kind: String): String = when (kind) {
+    HER_MIGRATION_KIND_LEGACY -> "旧记录迁移"
+    HER_MIGRATION_KIND_SAMPLE_SECURITY -> "样本安全迁移"
+    else -> kind
+}
+
+private fun migrationStatusLabel(status: String): String = when (status) {
+    HER_MIGRATION_STATUS_STARTED -> "已开始"
+    HER_MIGRATION_STATUS_STATE_COMMITTED -> "状态已提交"
+    HER_MIGRATION_STATUS_AUDIT_PENDING -> "等待完成审计"
+    HER_MIGRATION_STATUS_COMPLETED -> "已完成"
+    HER_MIGRATION_STATUS_FAILED -> "失败"
+    HER_MIGRATION_STATUS_DEGRADED -> "降级"
+    else -> status
+}
+
+private fun formatHerTime(at: Long): String =
+    java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
+        .format(java.util.Date(at))

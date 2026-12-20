@@ -285,6 +285,73 @@ internal class PrologueHerStateCoordinator(
         }
     }
 
+    suspend fun classifyCharacterSample(
+        access: HerAccessContext,
+        characterInstanceId: String,
+        sampleId: String,
+        sampleClass: String,
+        privacyStatus: String,
+        expectedRevision: Long? = null
+    ): HerStateCommitResult {
+        if (characterInstanceId != access.characterInstanceId) {
+            return HerStateCommitResult.PermissionDenied("character instance mismatch")
+        }
+        if (sampleClass !in setOf(HER_SAMPLE_CLASS_CHARACTER, HER_SAMPLE_CLASS_PRIVATE)) {
+            return HerStateCommitResult.PermissionDenied("unsupported manual sample classification")
+        }
+        return updateInternal(
+            access = access,
+            reason = "sample.classify",
+            expectedRevision = expectedRevision,
+            requiredAdminCapabilities = setOf(HER_ADMIN_SAMPLE_CREATE)
+        ) { state ->
+            val current = state.dialogueSamples.firstOrNull { it.id == sampleId }
+                ?: error("sample not found")
+            check(current.sampleClass == HER_SAMPLE_CLASS_UNKNOWN) {
+                "only unknown samples can be classified"
+            }
+            check(current.provenanceEvidenceId == null) {
+                "unknown sample must not already have provenance"
+            }
+            val scope = when (sampleClass) {
+                HER_SAMPLE_CLASS_CHARACTER -> state.identity.scopes.firstOrNull {
+                    it.type == HER_SCOPE_TYPE_CHARACTER &&
+                        it.characterInstanceId == state.characterInstanceId
+                }
+                HER_SAMPLE_CLASS_PRIVATE -> state.identity.scopes.firstOrNull {
+                    it.type == HER_SCOPE_TYPE_PRIVATE &&
+                        it.characterInstanceId == state.characterInstanceId &&
+                        it.ownerUserId == state.identity.ownerUserId
+                }
+                else -> null
+            } ?: error("classification scope unavailable")
+            val base = current.copy(
+                characterInstanceId = state.characterInstanceId,
+                sampleClass = sampleClass,
+                privacyStatus = privacyStatus,
+                scopeId = scope.id,
+                reviewStatus = HER_SAMPLE_REVIEW_CANDIDATE,
+                reviewedAt = null,
+                reviewedBy = null,
+                reviewBasis = null,
+                provenanceStatus = HER_PROVENANCE_UNKNOWN,
+                provenanceEvidenceId = null
+            )
+            val evidence = samplePolicy.createOwnerManualEvidence(state, base, System.currentTimeMillis())
+            val classified = base.copy(provenanceEvidenceId = evidence.evidenceId)
+            val error = validateCharacterSamples(
+                listOf(classified),
+                state.copy(sampleEvidence = state.sampleEvidence + evidence),
+                characterInstanceId
+            )
+            check(error == null) { error ?: "invalid classification" }
+            state.copy(
+                dialogueSamples = state.dialogueSamples.map { if (it.id == sampleId) classified else it },
+                sampleEvidence = state.sampleEvidence + evidence
+            )
+        }
+    }
+
     suspend fun reviewCharacterSample(
         access: HerAccessContext,
         characterInstanceId: String,

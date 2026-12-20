@@ -140,6 +140,13 @@ internal object PrologueHerStore {
         }
     }
 
+    /** 读取 Stage 3A/3B 侧车迁移审计，仅供本地业主查看。 */
+    internal fun migrationAuditStore(context: Context): PrologueHerMigrationAuditStore =
+        PrologueHerMigrationAuditStore(
+            journalFile = File(root(context), "migration.enc"),
+            cipher = PrologueHerCrypto
+        )
+
     /** 在 Coordinator 事务内、替换前创建并校验状态备份。 */
     internal suspend fun backupState(context: Context, prefix: String): Result<File?> =
         withContext(Dispatchers.IO) {

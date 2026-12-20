@@ -1,0 +1,145 @@
+package com.dsh.unzip.ui.her
+
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class PrologueHerStage3CClassificationTest {
+    private val signer = object : HerSampleEvidenceSigner {
+        override fun sign(payload: ByteArray): ByteArray =
+            java.security.MessageDigest.getInstance("SHA-256").digest(payload)
+        override fun verify(payload: ByteArray, signature: ByteArray): Boolean =
+            sign(payload).contentEquals(signature)
+    }
+
+    @Before
+    fun setUp() {
+        PrologueHerSampleEvidenceRuntime.signer = signer
+    }
+
+    @Test
+    fun `unknown local sample can be classified then reviewed without replacing evidence`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        val sample = HerDialogueSample(id = "s-classify", userText = "u", herText = "h")
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "add") { it + sample } is HerStateCommitResult.Committed)
+
+        val classified = coordinator.classifyCharacterSample(
+            access = access,
+            characterInstanceId = access.characterInstanceId,
+            sampleId = sample.id,
+            sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+            privacyStatus = HER_PRIVACY_CONTAINS_PRIVATE_FACTS
+        )
+        assertTrue(classified is HerStateCommitResult.Committed)
+        val afterClassify = snapshot(coordinator)
+        val classifiedSample = afterClassify.dialogueSamples.single()
+        val evidence = afterClassify.sampleEvidence.single()
+        assertEquals(HER_SAMPLE_CLASS_PRIVATE, classifiedSample.sampleClass)
+        assertEquals(HER_SAMPLE_REVIEW_CANDIDATE, classifiedSample.reviewStatus)
+        assertNotNull(classifiedSample.provenanceEvidenceId)
+        assertEquals(HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION, evidence.sourceType)
+        assertEquals(HER_PROVENANCE_UNKNOWN, classifiedSample.provenanceStatus)
+
+        val reviewed = coordinator.reviewCharacterSample(
+            access = access,
+            characterInstanceId = access.characterInstanceId,
+            sampleId = sample.id,
+            decision = HER_SAMPLE_REVIEW_APPROVED,
+            basis = "owner local review"
+        )
+        assertTrue(reviewed is HerStateCommitResult.Committed)
+        val afterReview = snapshot(coordinator)
+        val reviewedSample = afterReview.dialogueSamples.single()
+        assertEquals(classifiedSample.provenanceEvidenceId, reviewedSample.provenanceEvidenceId)
+        assertEquals(afterClassify.sampleEvidence, afterReview.sampleEvidence)
+        assertEquals(1, afterReview.sampleEvidence.size)
+        assertTrue(PrologueHerSamplePolicy().isEligibleForInjection(afterReview, access, reviewedSample))
+    }
+
+    @Test
+    fun `group sample still cannot use owner manual classification`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        val sample = HerDialogueSample(id = "s-group", userText = "u", herText = "h")
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "add") { it + sample } is HerStateCommitResult.Committed)
+
+        val result = coordinator.classifyCharacterSample(
+            access = access,
+            characterInstanceId = access.characterInstanceId,
+            sampleId = sample.id,
+            sampleClass = HER_SAMPLE_CLASS_GROUP,
+            privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS
+        )
+
+        assertTrue(result is HerStateCommitResult.PermissionDenied)
+        assertTrue(snapshot(coordinator).sampleEvidence.isEmpty())
+    }
+
+    @Test
+    fun `private classification requires a known privacy status`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        val sample = HerDialogueSample(id = "s-private-unknown", userText = "u", herText = "h")
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "add") { it + sample } is HerStateCommitResult.Committed)
+
+        val result = coordinator.classifyCharacterSample(
+            access = access,
+            characterInstanceId = access.characterInstanceId,
+            sampleId = sample.id,
+            sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+            privacyStatus = HER_PRIVACY_UNKNOWN
+        )
+
+        assertTrue(result is HerStateCommitResult.TransformFailed)
+        assertTrue(snapshot(coordinator).sampleEvidence.isEmpty())
+    }
+
+    @Test
+    fun `already classified sample cannot be reclassified`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        val sample = HerDialogueSample(id = "s-once", userText = "u", herText = "h")
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "add") { it + sample } is HerStateCommitResult.Committed)
+        assertTrue(coordinator.classifyCharacterSample(
+            access, access.characterInstanceId, sample.id,
+            HER_SAMPLE_CLASS_CHARACTER, HER_PRIVACY_NO_PRIVATE_FACTS
+        ) is HerStateCommitResult.Committed)
+
+        val result = coordinator.classifyCharacterSample(
+            access = access,
+            characterInstanceId = access.characterInstanceId,
+            sampleId = sample.id,
+            sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+            privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS
+        )
+
+        assertTrue(result is HerStateCommitResult.TransformFailed)
+        assertEquals(1, snapshot(coordinator).sampleEvidence.size)
+    }
+
+    private suspend fun localAccess(coordinator: PrologueHerStateCoordinator): HerAccessContext {
+        val state = snapshot(coordinator)
+        return (PrologueHerScopeResolver(coordinator).resolve(
+            state.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+    }
+
+    private suspend fun snapshot(coordinator: PrologueHerStateCoordinator): HerState =
+        (coordinator.snapshot() as HerStateReadResult.Success).state
+
+    private fun bootstrap(): HerState = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+
+    private class FakeStorage(private val initial: HerState) : HerStateStorage {
+        var savedState: HerState? = null
+        override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(savedState ?: initial)
+        override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
+        override suspend fun save(state: HerState): Result<Unit> {
+            savedState = state
+            return Result.success(Unit)
+        }
+    }
+}

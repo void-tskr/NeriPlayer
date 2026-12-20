@@ -375,6 +375,27 @@ internal val HerReviewLabels = linkedMapOf(
     "rejected" to "已拒绝"
 )
 
+internal val HerSampleClassLabels = linkedMapOf(
+    HER_SAMPLE_CLASS_UNKNOWN to "未分类",
+    HER_SAMPLE_CLASS_CHARACTER to "角色口吻",
+    HER_SAMPLE_CLASS_PRIVATE to "私人经历",
+    HER_SAMPLE_CLASS_GROUP to "群聊来源"
+)
+
+internal val HerPrivacyLabels = linkedMapOf(
+    HER_PRIVACY_UNKNOWN to "隐私状态未知",
+    HER_PRIVACY_NO_PRIVATE_FACTS to "不含私人事实",
+    HER_PRIVACY_CONTAINS_PRIVATE_FACTS to "含私人事实"
+)
+
+internal val HerProvenanceLabels = linkedMapOf(
+    HER_PROVENANCE_UNKNOWN to "来源未知",
+    HER_PROVENANCE_VERIFIED to "本地证据有效",
+    HER_PROVENANCE_APPROXIMATE to "来源近似",
+    HER_PROVENANCE_LEGACY_QQ_UNVERIFIED to "旧 QQ 未验证",
+    HER_PROVENANCE_QUARANTINED to "已隔离"
+)
+
 internal fun newHerId(prefix: String): String =
     prefix + "_" + UUID.randomUUID().toString().replace("-", "").take(20)
 

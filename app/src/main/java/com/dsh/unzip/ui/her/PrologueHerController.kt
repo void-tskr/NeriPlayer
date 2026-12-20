@@ -26,6 +26,8 @@ internal class PrologueHerController(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val coordinator = PrologueHerRuntime.coordinator(appContext)
     private val scopeResolver = PrologueHerScopeResolver(coordinator)
+    private val quarantineManager = PrologueHerQuarantineManager(coordinator)
+    private val migrationAuditStore = PrologueHerStore.migrationAuditStore(appContext)
     private val backgroundMutex = Mutex()
     private var streamJob: Job? = null
     private var turnsSinceExtraction = 0
@@ -41,6 +43,8 @@ internal class PrologueHerController(context: Context) {
     var error by mutableStateOf<String?>(null)
         private set
     var pendingSelfContent by mutableStateOf<String?>(null)
+        private set
+    var migrationReport by mutableStateOf(HerMigrationJournalFile())
         private set
 
     private var apiKey: String = ""
@@ -79,6 +83,9 @@ internal class PrologueHerController(context: Context) {
             }
             if (!readable) {
                 error = "读取她的数据失败，已停止写入以保护原文件：" + readFailureMessage(result)
+            }
+            migrationReport = withContext(Dispatchers.IO) {
+                migrationAuditStore.read().getOrElse { HerMigrationJournalFile() }
             }
             val secrets = PrologueHerStore.loadSecrets(appContext)
             apiKey = secrets.apiKey
@@ -160,12 +167,37 @@ internal class PrologueHerController(context: Context) {
             handleCommitResult(denied)
             return denied
         }
-        val result = coordinator.createManualCharacterSample(access, "addSample", sample)
+        val snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+            ?: return HerStateCommitResult.Unavailable(HerStateReadResult.NotFound).also {
+                handleCommitResult(it)
+            }
+        val normalized = when (sample.sampleClass) {
+            HER_SAMPLE_CLASS_UNKNOWN -> sample.copy(
+                scopeId = "",
+                privacyStatus = HER_PRIVACY_UNKNOWN
+            )
+            HER_SAMPLE_CLASS_CHARACTER -> sample.copy(
+                scopeId = snapshot.identity.scopes.firstOrNull {
+                    it.type == HER_SCOPE_TYPE_CHARACTER &&
+                        it.characterInstanceId == snapshot.characterInstanceId
+                }?.id.orEmpty(),
+                privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS
+            )
+            HER_SAMPLE_CLASS_PRIVATE -> sample.copy(
+                scopeId = snapshot.identity.scopes.firstOrNull {
+                    it.type == HER_SCOPE_TYPE_PRIVATE &&
+                        it.characterInstanceId == snapshot.characterInstanceId &&
+                        it.ownerUserId == snapshot.identity.ownerUserId
+                }?.id.orEmpty()
+            )
+            else -> sample
+        }
+        val result = coordinator.createManualCharacterSample(access, "addSample", normalized)
         handleCommitResult(result)
         return result
     }
 
-    private suspend fun reviewCharacterSample(id: String, status: String): HerStateCommitResult {
+    private suspend fun reviewCharacterSample(id: String, status: String, basis: String = "owner review"): HerStateCommitResult {
         val access = localAccess()
         if (access == null) {
             val denied = HerStateCommitResult.PermissionDenied("本地业主权限不可用")
@@ -177,7 +209,7 @@ internal class PrologueHerController(context: Context) {
             characterInstanceId = access.characterInstanceId,
             sampleId = id,
             decision = status,
-            basis = "owner review"
+            basis = basis
         )
         handleCommitResult(result)
         return result
@@ -244,6 +276,60 @@ internal class PrologueHerController(context: Context) {
 
     fun clearError() {
         error = null
+    }
+
+    fun reload() {
+        error = null
+        load()
+    }
+
+    fun restoreQuarantine(quarantineId: String, targetScopeId: String, reason: String) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主权限不可用"))
+                return@launch
+            }
+            val result = quarantineManager.restore(
+                access = access,
+                quarantineId = quarantineId,
+                targetScopeId = targetScopeId,
+                reason = reason
+            )
+            handleCommitResult(result)
+            if (result is HerStateCommitResult.Committed) {
+                migrationReport = withContext(Dispatchers.IO) {
+                    migrationAuditStore.read().getOrElse { HerMigrationJournalFile() }
+                }
+                scheduleVectorBackfill()
+            }
+        }
+    }
+
+    fun softDeleteQuarantine(quarantineId: String, reason: String) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主权限不可用"))
+                return@launch
+            }
+            handleCommitResult(
+                quarantineManager.softDelete(access, quarantineId, reason)
+            )
+        }
+    }
+
+    fun purgeQuarantine(quarantineId: String, reason: String) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主权限不可用"))
+                return@launch
+            }
+            handleCommitResult(
+                quarantineManager.purge(access, quarantineId, reason)
+            )
+        }
     }
 
     /** 后台服务写入了 QQ 消息时，让已经打开的「她」页面跟上；不打断正在进行的回复。 */
@@ -440,10 +526,29 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
-    fun setSampleReview(id: String, status: String) {
+    fun setSampleReview(id: String, status: String, basis: String = "owner review") {
         if (status !in setOf("candidate", "approved", "rejected")) return
         scope.launch {
-            val result = reviewCharacterSample(id, status)
+            val result = reviewCharacterSample(id, status, basis)
+            if (result is HerStateCommitResult.Committed) scheduleVectorBackfill()
+        }
+    }
+
+    fun classifySample(id: String, sampleClass: String, privacyStatus: String) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主权限不可用"))
+                return@launch
+            }
+            val result = coordinator.classifyCharacterSample(
+                access = access,
+                characterInstanceId = access.characterInstanceId,
+                sampleId = id,
+                sampleClass = sampleClass,
+                privacyStatus = privacyStatus
+            )
+            handleCommitResult(result)
             if (result is HerStateCommitResult.Committed) scheduleVectorBackfill()
         }
     }
