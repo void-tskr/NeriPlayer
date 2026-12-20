@@ -114,6 +114,15 @@ internal class PrologueHerStateRepository(
         } catch (error: Throwable) {
             return HerStateReadResult.JsonParseFailed(error)
         }
+        // Stage 3B is a separate Schema 4 -> 5 migration with its own backup,
+        // migrationId and audit record. Stage 3A completion is not redone.
+        if (state.schemaVersion == HER_STAGE3A_SCHEMA_VERSION &&
+            state.legacyMigrationVersion >= HER_LEGACY_MIGRATION_VERSION &&
+            state.examples.isEmpty()
+        ) {
+            return migrateStage3B(state)
+        }
+
         val needsMigration = decoded.schemaVersion < HER_SCHEMA_VERSION ||
             state.examples.isNotEmpty() ||
             state.legacyMigrationVersion < HER_LEGACY_MIGRATION_VERSION
@@ -122,14 +131,14 @@ internal class PrologueHerStateRepository(
             val normalized = runCatching { PrologueHerMigration.migrate(state) }.getOrElse {
                 return HerStateReadResult.MigrationFailed(
                     from = decoded.schemaVersion,
-                    to = HER_SCHEMA_VERSION,
+                    to = HER_STAGE3A_SCHEMA_VERSION,
                     cause = it
                 )
             }
             runCatching { migrationAuditStore.reconcile(normalized).getOrThrow() }.getOrElse {
                 return HerStateReadResult.MigrationFailed(
                     from = decoded.schemaVersion,
-                    to = HER_SCHEMA_VERSION,
+                    to = HER_STAGE3A_SCHEMA_VERSION,
                     cause = it
                 )
             }
@@ -141,7 +150,7 @@ internal class PrologueHerStateRepository(
         if (prepared.isFailure) {
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = prepared.exceptionOrNull() ?: IllegalStateException("backup failed")
             )
         }
@@ -149,7 +158,7 @@ internal class PrologueHerStateRepository(
         val journal = migrationAuditStore.read().getOrElse {
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = it
             )
         }
@@ -160,7 +169,7 @@ internal class PrologueHerStateRepository(
                 if (state.lastMigrationId == started.id) {
                     return HerStateReadResult.MigrationFailed(
                         from = decoded.schemaVersion,
-                        to = HER_SCHEMA_VERSION,
+                        to = HER_STAGE3A_SCHEMA_VERSION,
                         cause = IllegalStateException(
                             "STARTED migration ${started.id} conflicts with committed State marker"
                         )
@@ -175,7 +184,7 @@ internal class PrologueHerStateRepository(
                 val current = currentMigration ?: error("current migration missing")
                 return HerStateReadResult.MigrationFailed(
                     from = decoded.schemaVersion,
-                    to = HER_SCHEMA_VERSION,
+                    to = HER_STAGE3A_SCHEMA_VERSION,
                     cause = IllegalStateException(
                         "current migration ${current.id} is ${current.status}; refusing overwrite"
                     )
@@ -189,7 +198,7 @@ internal class PrologueHerStateRepository(
             val currentExclusion = exclusionAuditStore.read(exclusion.exclusionId).getOrElse {
                 return HerStateReadResult.MigrationFailed(
                     from = decoded.schemaVersion,
-                    to = HER_SCHEMA_VERSION,
+                    to = HER_STAGE3A_SCHEMA_VERSION,
                     cause = it
                 )
             }
@@ -198,7 +207,7 @@ internal class PrologueHerStateRepository(
                     exclusionAuditStore.begin(exclusion.exclusionId).getOrElse {
                         return HerStateReadResult.MigrationFailed(
                             from = decoded.schemaVersion,
-                            to = HER_SCHEMA_VERSION,
+                            to = HER_STAGE3A_SCHEMA_VERSION,
                             cause = it
                         )
                     }
@@ -206,7 +215,7 @@ internal class PrologueHerStateRepository(
                 HER_MIGRATION_EXCLUSION_FAILED -> {
                     return HerStateReadResult.MigrationFailed(
                         from = decoded.schemaVersion,
-                        to = HER_SCHEMA_VERSION,
+                        to = HER_STAGE3A_SCHEMA_VERSION,
                         cause = IllegalStateException(
                             "exclusion ${exclusion.exclusionId} is FAILED and requires explicit owner retry"
                         )
@@ -216,7 +225,7 @@ internal class PrologueHerStateRepository(
                 else -> {
                     return HerStateReadResult.MigrationFailed(
                         from = decoded.schemaVersion,
-                        to = HER_SCHEMA_VERSION,
+                        to = HER_STAGE3A_SCHEMA_VERSION,
                         cause = IllegalStateException(
                             "exclusion ${exclusion.exclusionId} is not executable in status ${currentExclusion.audit.status}"
                         )
@@ -245,14 +254,14 @@ internal class PrologueHerStateRepository(
                 migrationAuditStore.begin(
                     migrationId = migrationId,
                     fromSchema = decoded.schemaVersion,
-                    toSchema = HER_SCHEMA_VERSION,
+                    toSchema = HER_STAGE3A_SCHEMA_VERSION,
                     backupRef = backupFile?.name,
                     startedAt = startedAt
                 ).getOrThrow()
             }.getOrElse {
                 return HerStateReadResult.MigrationFailed(
                     from = decoded.schemaVersion,
-                    to = HER_SCHEMA_VERSION,
+                    to = HER_STAGE3A_SCHEMA_VERSION,
                     cause = it
                 )
             }
@@ -270,7 +279,7 @@ internal class PrologueHerStateRepository(
             migrationAuditStore.fail(startedAudit, it.message ?: "migration build failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = it
             )
         }
@@ -280,7 +289,7 @@ internal class PrologueHerStateRepository(
             migrationAuditStore.fail(startedAudit, preparedState.exceptionOrNull()?.message ?: "prepared write failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = preparedState.exceptionOrNull() ?: IllegalStateException("prepared write failed")
             )
         }
@@ -290,7 +299,7 @@ internal class PrologueHerStateRepository(
             migrationAuditStore.fail(startedAudit, preflight.exceptionOrNull()?.message ?: "capacity preflight failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = preflight.exceptionOrNull() ?: IllegalStateException("capacity preflight failed")
             )
         }
@@ -300,7 +309,7 @@ internal class PrologueHerStateRepository(
             migrationAuditStore.fail(startedAudit, saved.exceptionOrNull()?.message ?: "migration write failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = saved.exceptionOrNull() ?: IllegalStateException("migration write failed")
             )
         }
@@ -314,11 +323,11 @@ internal class PrologueHerStateRepository(
             markExclusionsUnknown("migration readback failed restored=$restored")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = IllegalStateException("migration readback failed restored=$restored", error)
             )
         }
-        if (readback.schemaVersion != HER_SCHEMA_VERSION ||
+        if (readback.schemaVersion != HER_STAGE3A_SCHEMA_VERSION ||
             readback.legacyMigrationVersion < HER_LEGACY_MIGRATION_VERSION ||
             readback.lastMigrationId != migrationId
         ) {
@@ -327,7 +336,7 @@ internal class PrologueHerStateRepository(
             migrationAuditStore.fail(startedAudit, "migration readback mismatch restored=$restored")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = IllegalStateException("migration readback mismatch restored=$restored")
             )
         }
@@ -340,7 +349,7 @@ internal class PrologueHerStateRepository(
             migrationAuditStore.fail(startedAudit, "exclusion target verification failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = IllegalStateException("exclusion target verification failed: ${targetFailures.size}")
             )
         }
@@ -352,7 +361,7 @@ internal class PrologueHerStateRepository(
             ).getOrElse {
                 return HerStateReadResult.MigrationFailed(
                     from = decoded.schemaVersion,
-                    to = HER_SCHEMA_VERSION,
+                    to = HER_STAGE3A_SCHEMA_VERSION,
                     cause = it
                 )
             }
@@ -362,7 +371,7 @@ internal class PrologueHerStateRepository(
             migrationAuditStore.fail(startedAudit, "migration audit missing")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = IllegalStateException("migration audit missing")
             )
         }
@@ -370,7 +379,7 @@ internal class PrologueHerStateRepository(
         if (auditCommitted.isFailure) {
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = auditCommitted.exceptionOrNull() ?: IllegalStateException("migration journal failed")
             )
         }
@@ -378,7 +387,7 @@ internal class PrologueHerStateRepository(
         if (auditPending.isFailure) {
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = auditPending.exceptionOrNull() ?: IllegalStateException("migration audit pending failed")
             )
         }
@@ -386,8 +395,178 @@ internal class PrologueHerStateRepository(
         if (auditCompleted.isFailure) {
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
+                to = HER_STAGE3A_SCHEMA_VERSION,
                 cause = auditCompleted.exceptionOrNull() ?: IllegalStateException("migration completion failed")
+            )
+        }
+        if (readback.schemaVersion == HER_STAGE3A_SCHEMA_VERSION) {
+            return migrateStage3B(readback)
+        }
+        return HerStateReadResult.Success(readback, migrated = true)
+    }
+
+    private fun migrateStage3B(state: HerState): HerStateReadResult {
+        val prepared = backupBlocking("sample-security-migrate")
+        if (prepared.isFailure) {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = prepared.exceptionOrNull() ?: IllegalStateException("backup failed")
+            )
+        }
+        val backupFile = prepared.getOrNull()
+        val journal = migrationAuditStore.read().getOrElse {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = it
+            )
+        }
+        val current = journal.current
+        val resumable = current != null &&
+            current.kind == HER_MIGRATION_KIND_SAMPLE_SECURITY &&
+            current.status in setOf(HER_MIGRATION_STATUS_STARTED, HER_MIGRATION_STATUS_FAILED)
+        if (current != null && current.kind != HER_MIGRATION_KIND_SAMPLE_SECURITY &&
+            current.status in setOf(HER_MIGRATION_STATUS_STARTED, HER_MIGRATION_STATUS_FAILED)
+        ) {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = IllegalStateException("Stage 3A current migration is still unfinished")
+            )
+        }
+        if (current?.kind == HER_MIGRATION_KIND_SAMPLE_SECURITY &&
+            current.status in setOf(
+                HER_MIGRATION_STATUS_STATE_COMMITTED,
+                HER_MIGRATION_STATUS_AUDIT_PENDING,
+                HER_MIGRATION_STATUS_COMPLETED
+            )
+        ) {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = IllegalStateException("Stage 3B current migration is already advanced")
+            )
+        }
+        val migrationId = if (resumable) current!!.id else newHerId("mig")
+        if (resumable && current?.status == HER_MIGRATION_STATUS_STARTED &&
+            state.lastMigrationId == current.id
+        ) {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = IllegalStateException("STARTED sample-security migration conflicts with State marker")
+            )
+        }
+        val startedAt = System.currentTimeMillis()
+        val startedAudit = if (resumable && current?.status == HER_MIGRATION_STATUS_STARTED) {
+            current!!
+        } else {
+            runCatching {
+                migrationAuditStore.begin(
+                    migrationId = migrationId,
+                    fromSchema = state.schemaVersion,
+                    toSchema = HER_STAGE3B_SCHEMA_VERSION,
+                    backupRef = backupFile?.name,
+                    startedAt = startedAt,
+                    kind = HER_MIGRATION_KIND_SAMPLE_SECURITY
+                ).getOrThrow()
+            }.getOrElse {
+                return HerStateReadResult.MigrationFailed(
+                    from = state.schemaVersion,
+                    to = HER_STAGE3B_SCHEMA_VERSION,
+                    cause = it
+                )
+            }
+        }
+        val migrated = runCatching {
+            PrologueHerSampleSecurityMigration.migrate(
+                state = state,
+                migrationId = migrationId,
+                backupRef = backupFile?.name,
+                startedAt = startedAt
+            )
+        }.getOrElse {
+            migrationAuditStore.fail(startedAudit, it.message ?: "sample security migration failed")
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = it
+            )
+        }
+        val preparedState = runCatching { prepareStateWrite(migrated) }
+        if (preparedState.isFailure) {
+            migrationAuditStore.fail(startedAudit, preparedState.exceptionOrNull()?.message ?: "prepare failed")
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = preparedState.exceptionOrNull() ?: IllegalStateException("prepare failed")
+            )
+        }
+        val preflight = runCatching { preflightCapacity(preparedState.getOrThrow(), backupFile) }
+        if (preflight.isFailure) {
+            migrationAuditStore.fail(startedAudit, preflight.exceptionOrNull()?.message ?: "capacity preflight failed")
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = preflight.exceptionOrNull() ?: IllegalStateException("capacity preflight failed")
+            )
+        }
+        val saved = runCatching { savePreparedBlocking(preparedState.getOrThrow()) }
+        if (saved.isFailure) {
+            migrationAuditStore.fail(startedAudit, saved.exceptionOrNull()?.message ?: "write failed")
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = saved.exceptionOrNull() ?: IllegalStateException("write failed")
+            )
+        }
+        val readback = runCatching { loadBlockingForVerification() }.getOrElse { error ->
+            val restored = if (backupFile != null) {
+                runCatching { restoreBlocking(backupFile) }.isSuccess
+            } else false
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = IllegalStateException("Stage 3B readback failed restored=$restored", error)
+            )
+        }
+        if (readback.schemaVersion != HER_STAGE3B_SCHEMA_VERSION ||
+            readback.lastMigrationId != migrationId
+        ) {
+            val restored = if (backupFile != null) runCatching { restoreBlocking(backupFile) }.isSuccess else false
+            migrationAuditStore.fail(startedAudit, "Stage 3B readback mismatch restored=$restored")
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = IllegalStateException("Stage 3B readback mismatch restored=$restored")
+            )
+        }
+        val audit = migrated.migrationAudits.lastOrNull { it.id == migrationId }
+            ?: return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = IllegalStateException("Stage 3B audit missing")
+            )
+        migrationAuditStore.markStateCommitted(audit).getOrElse {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = it
+            )
+        }
+        migrationAuditStore.markAuditPending(audit).getOrElse {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = it
+            )
+        }
+        migrationAuditStore.complete(audit).getOrElse {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_STAGE3B_SCHEMA_VERSION,
+                cause = it
             )
         }
         return HerStateReadResult.Success(readback, migrated = true)

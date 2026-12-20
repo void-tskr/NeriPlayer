@@ -160,6 +160,7 @@ internal object PrologueHerRetrieval {
                     context.cache,
                     "sample",
                     sample.id,
+                    PrologueHerVector.sampleHash(sample),
                     PrologueHerVector.sampleHash(sample)
                 )?.let { PrologueHerVector.cosine(context.queryVector, it) }
             } else {
@@ -188,11 +189,9 @@ internal object PrologueHerRetrieval {
         decision: HerDecision,
         queryVector: List<Float>?
     ): List<HerDialogueSample> {
+        val policy = PrologueHerSamplePolicy()
         val approved = state.dialogueSamples.filter {
-            it.reviewStatus == "approved" &&
-                access.canReadScope(it.scopeId) &&
-                it.userText.isNotBlank() &&
-                it.herText.isNotBlank()
+            policy.isEligibleForInjection(state, access, it)
         }
         if (approved.isEmpty()) return emptyList()
         val sorted = scoreSamples(state, approved, query, decision, queryVector)
@@ -266,11 +265,9 @@ internal object PrologueHerRetrieval {
                     .map { it.trim() }
                     .filter { it.isNotBlank() }
                     .distinct()
+                val policy = PrologueHerSamplePolicy()
                 val eligible = state.dialogueSamples.filter {
-                    it.reviewStatus == "approved" &&
-                        access.canReadScope(it.scopeId) &&
-                        it.userText.isNotBlank() &&
-                        it.herText.isNotBlank()
+                    policy.isEligibleForInjection(state, access, it)
                 }.associateBy { it.id }
                 val found = requested.mapNotNull { eligible[it] }.distinctBy { it.id }
                 val missing = requested.filter { it !in eligible }

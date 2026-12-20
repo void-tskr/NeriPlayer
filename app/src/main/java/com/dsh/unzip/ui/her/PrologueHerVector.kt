@@ -12,8 +12,8 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
-internal const val HER_VECTOR_SCHEMA_VERSION = 1
-internal const val HER_VECTOR_CACHE_VERSION = 1
+internal const val HER_VECTOR_SCHEMA_VERSION = 2
+internal const val HER_VECTOR_CACHE_VERSION = 2
 
 internal data class HerVectorEntry(
     val id: String = "",
@@ -24,7 +24,8 @@ internal data class HerVectorEntry(
     val cacheVersion: Int = HER_VECTOR_CACHE_VERSION,
     val vector: List<Float> = emptyList(),
     val scopeId: String = "",
-    val characterInstanceId: String = ""
+    val characterInstanceId: String = "",
+    val policyHash: String = ""
 )
 
 internal data class HerVectorCache(
@@ -60,7 +61,23 @@ internal object PrologueHerVector {
 
     internal fun memoryHash(memory: HerMemory): String = sha256(memory.content)
     internal fun eventHash(event: HerEvent): String = sha256(event.summary)
-    internal fun sampleHash(sample: HerDialogueSample): String = sha256(sample.userText + "\n" + sample.herText)
+    internal fun sampleHash(sample: HerDialogueSample): String = sha256(
+        listOf(
+            sample.userText,
+            sample.herText,
+            sample.source,
+            sample.characterInstanceId.orEmpty(),
+            sample.scopeId,
+            sample.sampleClass,
+            sample.privacyStatus,
+            sample.reviewStatus,
+            sample.reviewedAt?.toString().orEmpty(),
+            sample.reviewedBy.orEmpty(),
+            sample.reviewBasis.orEmpty(),
+            sample.provenanceStatus,
+            sample.provenanceEvidenceId.orEmpty()
+        ).joinToString("\n")
+    )
 
     internal fun sha256(text: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
@@ -208,10 +225,12 @@ internal object PrologueHerVector {
         cache: HerVectorCache,
         type: String,
         id: String,
-        contentHash: String
+        contentHash: String,
+        policyHash: String? = null
     ): List<Float>? = cache.entries.firstOrNull {
         it.targetType == type && it.id == id && it.contentHash == contentHash &&
-            it.cacheVersion == HER_VECTOR_CACHE_VERSION
+            it.cacheVersion == HER_VECTOR_CACHE_VERSION &&
+            (policyHash == null || it.policyHash == policyHash)
     }?.vector?.takeIf { it.isNotEmpty() }
 
     /** 校验当前缓存是否仍匹配模型/维度，并丢弃失效条目。 */

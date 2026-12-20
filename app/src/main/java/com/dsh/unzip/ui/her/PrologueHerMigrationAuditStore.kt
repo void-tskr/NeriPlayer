@@ -35,11 +35,13 @@ internal class PrologueHerMigrationAuditStore(
         fromSchema: Int,
         toSchema: Int,
         backupRef: String?,
-        startedAt: Long
+        startedAt: Long,
+        kind: String = HER_MIGRATION_KIND_LEGACY
     ): Result<HerMigrationAudit> = runCatching {
         val journal = read().getOrThrow()
         val entry = HerMigrationAudit(
             id = migrationId,
+            kind = kind,
             fromSchema = fromSchema,
             toSchema = toSchema,
             fromLegacyVersion = 0,

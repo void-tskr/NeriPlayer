@@ -28,7 +28,7 @@ internal object PrologueHerLegacyMigration {
     )
 
     fun needed(state: HerState): Boolean =
-        state.schemaVersion < HER_SCHEMA_VERSION ||
+        state.schemaVersion < HER_STAGE3A_SCHEMA_VERSION ||
             state.legacyMigrationVersion < HER_LEGACY_MIGRATION_VERSION ||
             state.examples.isNotEmpty()
 
@@ -444,7 +444,7 @@ internal object PrologueHerLegacyMigration {
         val audit = HerMigrationAudit(
             id = migrationId,
             fromSchema = state.schemaVersion,
-            toSchema = HER_SCHEMA_VERSION,
+            toSchema = HER_STAGE3A_SCHEMA_VERSION,
             fromLegacyVersion = state.legacyMigrationVersion,
             toLegacyVersion = HER_LEGACY_MIGRATION_VERSION,
             status = HER_MIGRATION_STATUS_STATE_COMMITTED,
@@ -460,7 +460,7 @@ internal object PrologueHerLegacyMigration {
         )
 
         return state.copy(
-            schemaVersion = HER_SCHEMA_VERSION,
+            schemaVersion = HER_STAGE3A_SCHEMA_VERSION,
             legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION,
             lastMigrationId = migrationId,
             migrationAudits = (state.migrationAudits + audit).takeLast(100),

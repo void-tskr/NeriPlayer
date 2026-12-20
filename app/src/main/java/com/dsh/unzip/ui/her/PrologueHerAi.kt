@@ -281,8 +281,15 @@ internal object PrologueHerAi {
         dynamic: HerDynamicState,
         recall: HerRecall,
         samples: List<HerDialogueSample>,
-        decision: HerDecision
+        decision: HerDecision,
+        access: HerAccessContext? = null
     ): List<HerPromptMessage> {
+        val injectedSamples = if (access == null) {
+            emptyList()
+        } else {
+            val policy = PrologueHerSamplePolicy()
+            samples.filter { policy.isEligibleForInjection(state, access, it) }
+        }
         val now = java.time.ZonedDateTime.now()
         val persona = state.persona
         val name = persona.name.ifBlank { "她" }
@@ -312,9 +319,9 @@ internal object PrologueHerAi {
             sb.append("你们之间发生过这些事（只作参考，别编造细节）：\n")
             recall.events.forEach { sb.append("- ").append(it.summary).append("\n") }
         }
-        if (samples.isNotEmpty()) {
+        if (injectedSamples.isNotEmpty()) {
             sb.append("以下是说话示例，只用来参考口吻，不是真实发生过的历史：\n")
-            samples.forEach {
+            injectedSamples.forEach {
                 sb.append("用户：").append(it.userText).append("\n")
                 sb.append("你：").append(it.herText).append("\n")
             }

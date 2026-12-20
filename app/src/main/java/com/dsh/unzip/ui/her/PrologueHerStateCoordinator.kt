@@ -36,6 +36,7 @@ internal class PrologueHerStateCoordinator(
     private val storage: HerStateStorage
 ) {
     private val mutex = Mutex()
+    private val samplePolicy = PrologueHerSamplePolicy()
     @Volatile private var state: HerState? = null
     @Volatile private var loadResult: HerStateReadResult? = null
     @Volatile private var loaded = false
@@ -152,17 +153,240 @@ internal class PrologueHerStateCoordinator(
         }
         return updateInternal(access, reason, expectedRevision) { state ->
             check(state.characterInstanceId == characterInstanceId) { "character instance mismatch" }
+            val previous = state.dialogueSamples.associateBy { it.id }
             val requested = transform(state.dialogueSamples)
+            check(previous.keys.all { id -> requested.any { it.id == id } }) {
+                "sample deletion requires deleteCharacterSample"
+            }
             check(requested.all {
                 it.characterInstanceId == null || it.characterInstanceId == characterInstanceId
             }) { "sample character instance mismatch" }
-            val transformed = requested.map {
-                it.copy(characterInstanceId = characterInstanceId)
+            var evidence = state.sampleEvidence
+            val transformed = requested.map { next ->
+                val old = previous[next.id]
+                if (old == null) {
+                    check(next.sampleClass == HER_SAMPLE_CLASS_UNKNOWN) {
+                        "new samples with a classified source must use createManualCharacterSample"
+                    }
+                    next.copy(
+                        characterInstanceId = characterInstanceId,
+                        privacyStatus = HER_PRIVACY_UNKNOWN,
+                        reviewStatus = HER_SAMPLE_REVIEW_CANDIDATE,
+                        reviewedAt = null,
+                        reviewedBy = null,
+                        reviewBasis = null,
+                        provenanceStatus = HER_PROVENANCE_UNKNOWN,
+                        provenanceEvidenceId = null,
+                        scopeId = ""
+                    )
+                } else {
+                    check(next.characterInstanceId == null || next.characterInstanceId == characterInstanceId) {
+                        "sample character instance mismatch"
+                    }
+                    check(next.characterInstanceId == old.characterInstanceId) { "sample character is management-only" }
+                    check(next.sampleClass == old.sampleClass) { "sample class is management-only" }
+                    check(next.privacyStatus == old.privacyStatus) { "sample privacy is management-only" }
+                    check(next.scopeId == old.scopeId) { "sample scope is management-only" }
+                    check(next.reviewStatus == old.reviewStatus &&
+                        next.reviewedAt == old.reviewedAt &&
+                        next.reviewedBy == old.reviewedBy &&
+                        next.reviewBasis == old.reviewBasis
+                    ) { "sample review requires reviewCharacterSample" }
+                    check(next.provenanceStatus == old.provenanceStatus &&
+                        next.provenanceEvidenceId == old.provenanceEvidenceId
+                    ) { "sample provenance is system-owned" }
+                    val contentChanged = next.userText != old.userText || next.herText != old.herText ||
+                        next.source != old.source
+                    if (contentChanged) {
+                        evidence = evidence.map { item ->
+                            if (item.evidenceId == old.provenanceEvidenceId &&
+                                item.status == HER_EVIDENCE_STATUS_ACTIVE
+                            ) {
+                                item.copy(
+                                    status = HER_EVIDENCE_STATUS_REVOKED,
+                                    revokedAt = System.currentTimeMillis(),
+                                    revokedBy = "system",
+                                    revokeReason = "sample content changed"
+                                ).copySigned(PrologueHerSampleEvidenceRuntime.signer)
+                            } else item
+                        }
+                        next.copy(
+                            sampleClass = HER_SAMPLE_CLASS_UNKNOWN,
+                            privacyStatus = HER_PRIVACY_UNKNOWN,
+                            scopeId = "",
+                            reviewStatus = HER_SAMPLE_REVIEW_CANDIDATE,
+                            reviewedAt = null,
+                            reviewedBy = null,
+                            reviewBasis = null,
+                            provenanceStatus = HER_PROVENANCE_UNKNOWN,
+                            provenanceEvidenceId = null
+                        )
+                    } else next
+                }
             }
-            val error = validateCharacterSamples(transformed, state, characterInstanceId)
+            val nextState = state.copy(
+                dialogueSamples = transformed,
+                sampleEvidence = evidence
+            )
+            val error = validateCharacterSamples(transformed, nextState, characterInstanceId)
             check(error == null) { error ?: "invalid character samples" }
-            state.copy(dialogueSamples = transformed)
+            nextState
         }
+    }
+
+    suspend fun createManualCharacterSample(
+        access: HerAccessContext,
+        reason: String,
+        sample: HerDialogueSample,
+        expectedRevision: Long? = null
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = reason,
+        expectedRevision = expectedRevision,
+        requiredAdminCapabilities = setOf(HER_ADMIN_SAMPLE_CREATE)
+    ) { state ->
+        check(sample.id !in state.dialogueSamples.map { it.id }) { "sample id already exists" }
+        check(sample.characterInstanceId == null || sample.characterInstanceId == state.characterInstanceId) {
+            "sample character instance mismatch"
+        }
+        val base = sample.copy(
+            characterInstanceId = state.characterInstanceId,
+            reviewStatus = HER_SAMPLE_REVIEW_CANDIDATE,
+            reviewedAt = null,
+            reviewedBy = null,
+            reviewBasis = null,
+            provenanceStatus = HER_PROVENANCE_UNKNOWN,
+            provenanceEvidenceId = null
+        )
+        if (base.sampleClass == HER_SAMPLE_CLASS_UNKNOWN) {
+            check(base.scopeId.isBlank() && base.privacyStatus == HER_PRIVACY_UNKNOWN) {
+                "unknown sample must not have scope or privacy"
+            }
+            check(validateCharacterSamples(listOf(base), state, state.characterInstanceId) == null)
+            state.copy(dialogueSamples = state.dialogueSamples + base)
+        } else {
+            check(base.sampleClass in setOf(HER_SAMPLE_CLASS_CHARACTER, HER_SAMPLE_CLASS_PRIVATE)) {
+                "Stage 3B manual evidence supports only CHARACTER/PRIVATE"
+            }
+            val evidence = samplePolicy.createOwnerManualEvidence(state, base, System.currentTimeMillis())
+            val withEvidence = base.copy(provenanceEvidenceId = evidence.evidenceId)
+            val error = validateCharacterSamples(listOf(withEvidence), state.copy(sampleEvidence = state.sampleEvidence + evidence), state.characterInstanceId)
+            check(error == null) { error ?: "invalid sample" }
+            state.copy(
+                dialogueSamples = state.dialogueSamples + withEvidence,
+                sampleEvidence = state.sampleEvidence + evidence
+            )
+        }
+    }
+
+    suspend fun reviewCharacterSample(
+        access: HerAccessContext,
+        characterInstanceId: String,
+        sampleId: String,
+        decision: String,
+        basis: String,
+        expectedRevision: Long? = null
+    ): HerStateCommitResult {
+        if (characterInstanceId != access.characterInstanceId) {
+            return HerStateCommitResult.PermissionDenied("character instance mismatch")
+        }
+        if (decision !in setOf(HER_SAMPLE_REVIEW_CANDIDATE, HER_SAMPLE_REVIEW_APPROVED, HER_SAMPLE_REVIEW_REJECTED)) {
+            return HerStateCommitResult.PermissionDenied("invalid review decision")
+        }
+        return updateInternal(
+            access = access,
+            reason = "sample.review",
+            expectedRevision = expectedRevision,
+            requiredAdminCapabilities = setOf(HER_ADMIN_SAMPLE_REVIEW)
+        ) { state ->
+            val current = state.dialogueSamples.firstOrNull { it.id == sampleId }
+                ?: error("sample not found")
+            val now = System.currentTimeMillis()
+            val reviewed = current.copy(
+                reviewStatus = decision,
+                reviewedAt = now,
+                reviewedBy = "local_owner:${state.identity.ownerUserId}",
+                reviewBasis = basis.trim()
+            )
+            val error = validateCharacterSamples(listOf(reviewed), state, characterInstanceId)
+            check(error == null) { error ?: "invalid review" }
+            state.copy(
+                dialogueSamples = state.dialogueSamples.map { if (it.id == sampleId) reviewed else it }
+            )
+        }
+    }
+
+    suspend fun deleteCharacterSample(
+        access: HerAccessContext,
+        characterInstanceId: String,
+        sampleId: String,
+        reason: String,
+        expectedRevision: Long? = null
+    ): HerStateCommitResult {
+        if (characterInstanceId != access.characterInstanceId) {
+            return HerStateCommitResult.PermissionDenied("character instance mismatch")
+        }
+        return updateInternal(
+            access = access,
+            reason = reason,
+            expectedRevision = expectedRevision,
+            requiredAdminCapabilities = setOf(HER_ADMIN_SAMPLE_CREATE)
+        ) { state ->
+            val sample = state.dialogueSamples.firstOrNull { it.id == sampleId }
+                ?: error("sample not found")
+            val now = System.currentTimeMillis()
+            val evidence = state.sampleEvidence.map { item ->
+                if (item.evidenceId == sample.provenanceEvidenceId &&
+                    item.status == HER_EVIDENCE_STATUS_ACTIVE
+                ) {
+                    item.copy(
+                        status = HER_EVIDENCE_STATUS_REVOKED,
+                        revokedAt = now,
+                        revokedBy = "local_owner:${state.identity.ownerUserId}",
+                        revokeReason = "sample deleted"
+                    ).copySigned(PrologueHerSampleEvidenceRuntime.signer)
+                } else item
+            }
+            state.copy(
+                dialogueSamples = state.dialogueSamples.filterNot { it.id == sampleId },
+                sampleEvidence = evidence
+            )
+        }
+    }
+
+    suspend fun recordSampleUsage(
+        access: HerAccessContext,
+        sampleId: String
+    ): HerStateCommitResult = mutex.withLock {
+        val read = loadLocked()
+        val current = state ?: return@withLock HerStateCommitResult.Unavailable(read)
+        when (val validation = validateAccessInState(current, access)) {
+            HerAccessValidation.Valid -> Unit
+            is HerAccessValidation.Invalid -> return@withLock if (validation.reason.startsWith("stale:")) {
+                HerStateCommitResult.AccessStale(validation.reason, validation.currentStatus)
+            } else HerStateCommitResult.PermissionDenied(validation.reason)
+        }
+        val sample = current.dialogueSamples.firstOrNull { it.id == sampleId }
+            ?: return@withLock HerStateCommitResult.PermissionDenied("sample not found")
+        if (!samplePolicy.isEligibleForInjection(current, access, sample)) {
+            return@withLock HerStateCommitResult.PermissionDenied("sample use not authorized")
+        }
+        val now = System.currentTimeMillis()
+        val next = current.copy(
+            dialogueSamples = current.dialogueSamples.map {
+                if (it.id == sampleId) it.copy(lastUsedAt = now) else it
+            },
+            stateRevision = current.stateRevision + 1
+        )
+        val saved = withContext(NonCancellable) { storage.save(next) }
+        if (saved.isFailure) {
+            return@withLock HerStateCommitResult.PersistFailed(
+                saved.exceptionOrNull() ?: IllegalStateException("state save failed")
+            )
+        }
+        state = next
+        loadResult = HerStateReadResult.Success(next)
+        HerStateCommitResult.Committed(next, next.stateRevision)
     }
 
     private fun validateCharacterSamples(
@@ -170,65 +394,10 @@ internal class PrologueHerStateCoordinator(
         state: HerState,
         characterInstanceId: String
     ): String? {
-        val allowedClasses = setOf(
-            HER_SAMPLE_CLASS_CHARACTER,
-            HER_SAMPLE_CLASS_PRIVATE,
-            HER_SAMPLE_CLASS_GROUP,
-            HER_SAMPLE_CLASS_UNKNOWN
-        )
-        val allowedReview = setOf("candidate", "approved", "rejected")
-        val allowedProvenance = setOf(
-            HER_PROVENANCE_VERIFIED,
-            HER_PROVENANCE_APPROXIMATE,
-            HER_PROVENANCE_UNKNOWN,
-            HER_PROVENANCE_LEGACY_QQ_UNVERIFIED
-        )
-        val scopes = state.identity.scopes.associateBy { it.id }
-        for (sample in samples) {
-            if (sample.characterInstanceId != characterInstanceId) return "sample character instance mismatch"
-            if (sample.sampleClass !in allowedClasses) return "invalid sample class"
-            if (sample.reviewStatus !in allowedReview) return "invalid sample review status"
-            if (sample.provenanceStatus !in allowedProvenance) return "invalid sample provenance status"
-            if (sample.provenanceStatus == HER_PROVENANCE_QUARANTINED) return "quarantined sample provenance"
-            if (sample.reviewStatus == "approved" &&
-                sample.provenanceStatus !in setOf(HER_PROVENANCE_VERIFIED, HER_PROVENANCE_APPROXIMATE)
-            ) return "unverified sample cannot be approved"
-            val scope = sample.scopeId.takeIf { it.isNotBlank() }?.let { scopes[it] }
-            when (sample.sampleClass) {
-                HER_SAMPLE_CLASS_UNKNOWN -> {
-                    if (sample.scopeId.isNotBlank()) return "unknown sample must not have a scope"
-                    if (sample.provenanceStatus != HER_PROVENANCE_UNKNOWN) return "unknown sample provenance must be unknown"
-                    if (sample.reviewStatus == "approved") return "unknown sample cannot be approved"
-                }
-                HER_SAMPLE_CLASS_CHARACTER -> {
-                    if (sample.reviewStatus == "approved" &&
-                        sample.provenanceStatus != HER_PROVENANCE_VERIFIED
-                    ) return "unverified character sample cannot be approved"
-                    if (sample.scopeId.isNotBlank() &&
-                        (scope == null || scope.type != HER_SCOPE_TYPE_CHARACTER ||
-                            scope.characterInstanceId != characterInstanceId)
-                    ) return "character sample scope invalid"
-                }
-                HER_SAMPLE_CLASS_PRIVATE -> {
-                    if (sample.scopeId.isBlank()) return "private sample requires scope"
-                    if (scope == null || scope.type != HER_SCOPE_TYPE_PRIVATE ||
-                        scope.characterInstanceId != characterInstanceId ||
-                        scope.ownerUserId != state.identity.ownerUserId
-                    ) return "private sample scope invalid"
-                    if (sample.reviewStatus == "approved" &&
-                        sample.provenanceStatus == HER_PROVENANCE_LEGACY_QQ_UNVERIFIED
-                    ) return "legacy qq sample cannot be approved"
-                }
-                HER_SAMPLE_CLASS_GROUP -> {
-                    if (sample.scopeId.isBlank()) return "group sample requires scope"
-                    if (scope == null || scope.type != HER_SCOPE_TYPE_GROUP ||
-                        scope.characterInstanceId != characterInstanceId ||
-                        scope.externalGroupId.isNullOrBlank()
-                    ) return "group sample scope invalid"
-                }
-            }
+        if (samples.any { it.characterInstanceId != characterInstanceId }) {
+            return "sample character instance mismatch"
         }
-        return null
+        return samples.firstNotNullOfOrNull { samplePolicy.validateForStorage(state, it) }
     }
 
     suspend fun updateQuarantine(

@@ -58,16 +58,8 @@ internal object PrologueHerSampleImport {
         }
         val tags = parseTags(obj.get("tags"))
         val starred = bool("starred", "star") ?: false
-        val status = if (legacyFormat) {
-            // 外部旧格式来源不明，强制候选，不能自动提升。
-            "candidate"
-        } else {
-            when (string("reviewStatus")?.lowercase()) {
-                "approved" -> "approved"
-                "rejected" -> "rejected"
-                else -> "candidate"
-            }
-        }
+        // Stage 3B: import never grants review approval. Owner must review in-app.
+        val status = HER_SAMPLE_REVIEW_CANDIDATE
         val source = if (legacyFormat) {
             "legacy_unknown"
         } else {

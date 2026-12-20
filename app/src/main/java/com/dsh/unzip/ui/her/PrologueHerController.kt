@@ -153,6 +153,36 @@ internal class PrologueHerController(context: Context) {
         return result
     }
 
+    private suspend fun createCharacterSample(sample: HerDialogueSample): HerStateCommitResult {
+        val access = localAccess()
+        if (access == null) {
+            val denied = HerStateCommitResult.PermissionDenied("本地业主权限不可用")
+            handleCommitResult(denied)
+            return denied
+        }
+        val result = coordinator.createManualCharacterSample(access, "addSample", sample)
+        handleCommitResult(result)
+        return result
+    }
+
+    private suspend fun reviewCharacterSample(id: String, status: String): HerStateCommitResult {
+        val access = localAccess()
+        if (access == null) {
+            val denied = HerStateCommitResult.PermissionDenied("本地业主权限不可用")
+            handleCommitResult(denied)
+            return denied
+        }
+        val result = coordinator.reviewCharacterSample(
+            access = access,
+            characterInstanceId = access.characterInstanceId,
+            sampleId = id,
+            decision = status,
+            basis = "owner review"
+        )
+        handleCommitResult(result)
+        return result
+    }
+
     private fun handleCommitResult(result: HerStateCommitResult) {
         when (result) {
             is HerStateCommitResult.Committed -> {
@@ -363,10 +393,8 @@ internal class PrologueHerController(context: Context) {
 
     fun addSample(sample: HerDialogueSample) {
         scope.launch {
-            val result = commitCharacterSamples("addSample") { samples ->
-                samples + sample
-            }
-            if (result is HerStateCommitResult.Committed && sample.reviewStatus == "approved") {
+            val result = createCharacterSample(sample)
+            if (result is HerStateCommitResult.Committed && sample.sampleClass != HER_SAMPLE_CLASS_UNKNOWN) {
                 scheduleVectorBackfill()
             }
         }
@@ -374,32 +402,49 @@ internal class PrologueHerController(context: Context) {
 
     fun updateSample(sample: HerDialogueSample) {
         scope.launch {
+            val currentSample = state.dialogueSamples.firstOrNull { it.id == sample.id }
+            val safeSample = if (currentSample == null) sample else sample.copy(
+                characterInstanceId = currentSample.characterInstanceId,
+                sampleClass = currentSample.sampleClass,
+                privacyStatus = currentSample.privacyStatus,
+                scopeId = currentSample.scopeId,
+                reviewStatus = currentSample.reviewStatus,
+                reviewedAt = currentSample.reviewedAt,
+                reviewedBy = currentSample.reviewedBy,
+                reviewBasis = currentSample.reviewBasis,
+                provenanceStatus = currentSample.provenanceStatus,
+                provenanceEvidenceId = currentSample.provenanceEvidenceId
+            )
             val result = commitCharacterSamples("updateSample") { samples ->
-                samples.map { if (it.id == sample.id) sample else it }
+                samples.map { if (it.id == safeSample.id) safeSample else it }
             }
-            if (result is HerStateCommitResult.Committed && sample.reviewStatus == "approved") {
-                scheduleVectorBackfill()
-            }
+            if (result is HerStateCommitResult.Committed) scheduleVectorBackfill()
         }
     }
 
     fun deleteSample(id: String) {
         scope.launch {
-            commitCharacterSamples("deleteSample") { samples ->
-                samples.filterNot { it.id == id }
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主权限不可用"))
+                return@launch
             }
+            val result = coordinator.deleteCharacterSample(
+                access = access,
+                characterInstanceId = access.characterInstanceId,
+                sampleId = id,
+                reason = "deleteSample"
+            )
+            handleCommitResult(result)
+            if (result is HerStateCommitResult.Committed) scheduleVectorBackfill()
         }
     }
 
     fun setSampleReview(id: String, status: String) {
         if (status !in setOf("candidate", "approved", "rejected")) return
         scope.launch {
-            val result = commitCharacterSamples("setSampleReview") { samples ->
-                samples.map { if (it.id == id) it.copy(reviewStatus = status) else it }
-            }
-            if (result is HerStateCommitResult.Committed && status == "approved") {
-                scheduleVectorBackfill()
-            }
+            val result = reviewCharacterSample(id, status)
+            if (result is HerStateCommitResult.Committed) scheduleVectorBackfill()
         }
     }
 
@@ -718,7 +763,8 @@ internal class PrologueHerController(context: Context) {
                     dynamic = projected,
                     recall = effectiveRecall,
                     samples = samples,
-                    decision = decision
+                    decision = decision,
+                    access = access
                 )
                 trace?.let {
                     it.promptVersion = HER_PROMPT_VERSION
@@ -819,11 +865,6 @@ internal class PrologueHerController(context: Context) {
                                 if (it.id in recalledEventIds && it.scopeId == localScope) {
                                     it.copy(updatedAt = successAt)
                                 } else it
-                            },
-                            dialogueSamples = current.dialogueSamples.map {
-                                if (it.id in usedSampleIds && it.scopeId == localScope) {
-                                    it.copy(lastUsedAt = successAt)
-                                } else it
                             }
                         )
                     }
@@ -838,6 +879,9 @@ internal class PrologueHerController(context: Context) {
                             it.usedEventIds = recalledEventIds.toList()
                             it.usedSampleIds = usedSampleIds.toList()
                             it.status = "completed"
+                        }
+                        usedSampleIds.forEach { sampleId ->
+                            coordinator.recordSampleUsage(access, sampleId)
                         }
                     } else {
                         val message = "回复保存失败，状态未提交：" + (error ?: "未知错误")
@@ -966,6 +1010,11 @@ internal class PrologueHerController(context: Context) {
         if (!cloud.embeddingEnabled || cloud.embeddingModel.isBlank()) return
         val model = cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
         val cache = PrologueHerStores.vectorCache
+        val policy = PrologueHerSamplePolicy()
+        val eligibleSamples = snapshot.dialogueSamples.filter {
+            policy.isEligibleForVectorBuild(snapshot, it)
+        }
+        val eligibleSampleIds = eligibleSamples.mapTo(HashSet()) { it.id }
         val missing = ArrayList<Triple<String, Pair<String, String>, String>>() // type, (id,hash), text
         snapshot.memories.filter { it.content.isNotBlank() && it.supersededBy.isNullOrBlank() }
             .forEach { memory ->
@@ -980,11 +1029,9 @@ internal class PrologueHerController(context: Context) {
                 missing += Triple("event", event.id to hash, event.summary)
             }
         }
-        snapshot.dialogueSamples.filter {
-            it.reviewStatus == "approved" && it.userText.isNotBlank() && it.herText.isNotBlank()
-        }.forEach { sample ->
+        eligibleSamples.forEach { sample ->
             val hash = PrologueHerVector.sampleHash(sample)
-            if (PrologueHerVector.vectorFor(cache, "sample", sample.id, hash) == null) {
+            if (PrologueHerVector.vectorFor(cache, "sample", sample.id, hash, hash) == null) {
                 missing += Triple("sample", sample.id to hash, sample.userText + "\n" + sample.herText)
             }
         }
@@ -997,7 +1044,8 @@ internal class PrologueHerController(context: Context) {
         val validEntries = cache.entries.filter {
             it.targetType in setOf("memory", "event", "sample") &&
                 it.vector.size == dimension &&
-                it.cacheVersion == HER_VECTOR_CACHE_VERSION
+                it.cacheVersion == HER_VECTOR_CACHE_VERSION &&
+                (it.targetType != "sample" || it.id in eligibleSampleIds)
         }.toMutableList()
         batch.forEachIndexed { index, item ->
             val type = item.first
@@ -1009,7 +1057,10 @@ internal class PrologueHerController(context: Context) {
                 contentHash = idHash.second,
                 generatedAt = System.currentTimeMillis(),
                 cacheVersion = HER_VECTOR_CACHE_VERSION,
-                vector = vectors[index]
+                vector = vectors[index],
+                policyHash = if (type == "sample") idHash.second else "",
+                scopeId = if (type == "sample") snapshot.dialogueSamples.firstOrNull { it.id == idHash.first }?.scopeId.orEmpty() else "",
+                characterInstanceId = if (type == "sample") snapshot.characterInstanceId else ""
             )
         }
         val updated = HerVectorCache(
@@ -1018,8 +1069,9 @@ internal class PrologueHerController(context: Context) {
             dimension = dimension,
             entries = validEntries
         )
-        PrologueHerStores.vectorCache = updated
-        PrologueHerStore.saveVectors(appContext, updated)
+        if (PrologueHerStore.saveVectors(appContext, updated)) {
+            PrologueHerStores.vectorCache = updated
+        }
     }
 
     /** 手动重建向量缓存。 */
@@ -1035,14 +1087,21 @@ internal class PrologueHerController(context: Context) {
         scope.launch {
             try {
                 backgroundMutex.withLock {
+                    val previous = PrologueHerStores.vectorCache
                     PrologueHerStores.vectorCache = HerVectorCache(
                         embeddingModel = snapshot.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
                     )
-                    PrologueHerStore.clearVectors(appContext)
-                    backfillVectors(snapshot)
+                    try {
+                        backfillVectors(snapshot)
+                        if (PrologueHerStores.vectorCache.entries.isEmpty()) {
+                            PrologueHerStores.vectorCache = previous
+                            error("向量没有生成出来，请检查 Embedding 配置")
+                        }
+                    } catch (e: Throwable) {
+                        PrologueHerStores.vectorCache = previous
+                        throw e
+                    }
                 }
-                val cache = PrologueHerStores.vectorCache
-                if (cache.entries.isEmpty()) error = "向量没有生成出来，请检查 Embedding 配置"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {

@@ -2,7 +2,9 @@ package com.dsh.unzip.ui.her
 
 import java.util.UUID
 
-internal const val HER_SCHEMA_VERSION = 4
+internal const val HER_SCHEMA_VERSION = 5
+internal const val HER_STAGE3A_SCHEMA_VERSION = 4
+internal const val HER_STAGE3B_SCHEMA_VERSION = 5
 internal const val HER_CHAT_MAX_HISTORY = 60
 internal const val HER_CHAT_CONTEXT_TURNS = 40
 
@@ -119,7 +121,13 @@ internal data class HerDialogueSample(
     val lastUsedAt: Long? = null,
     val scopeId: String = "",
     val sampleClass: String = HER_SAMPLE_CLASS_UNKNOWN,
+    /** 数据隐私归属维度，与 sampleClass/reviewStatus/provenanceStatus 独立。 */
+    val privacyStatus: String = HER_PRIVACY_UNKNOWN,
     val provenanceStatus: String = HER_PROVENANCE_UNKNOWN,
+    val provenanceEvidenceId: String? = null,
+    val reviewedAt: Long? = null,
+    val reviewedBy: String? = null,
+    val reviewBasis: String? = null,
     val characterInstanceId: String? = null
 )
 
@@ -263,6 +271,8 @@ internal data class HerState(
     val lastMigrationId: String? = null,
     val migrationAudits: List<HerMigrationAudit> = emptyList(),
     val quarantine: List<HerQuarantineRecord> = emptyList(),
+    /** Stage 3B 样本来源证据；不导出，导入时剥离。 */
+    val sampleEvidence: List<HerSampleProvenanceEvidence> = emptyList(),
     val characterInstanceId: String = "",
     val identity: HerIdentityState = HerIdentityState(),
     val persona: HerPersona = HerPersona(),

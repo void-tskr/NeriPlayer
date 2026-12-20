@@ -441,7 +441,9 @@ internal fun resolveScopeInState(
         setOf(
             HER_ADMIN_QUARANTINE_REVIEW,
             HER_ADMIN_QUARANTINE_RESTORE,
-            HER_ADMIN_MANAGE
+            HER_ADMIN_MANAGE,
+            HER_ADMIN_SAMPLE_REVIEW,
+            HER_ADMIN_SAMPLE_CREATE
         )
     } else {
         emptySet()

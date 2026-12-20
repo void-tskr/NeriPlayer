@@ -283,7 +283,8 @@ class PrologueHerService : Service() {
                 dynamic = projected,
                 recall = effectiveRecall,
                 samples = samples,
-                decision = decision
+                decision = decision,
+                access = access
             )
             trace?.let {
                 it.generationRequest = HerDebugGenerationRequest(
@@ -482,13 +483,6 @@ class PrologueHerService : Service() {
                                 ) {
                                     it.copy(updatedAt = successAt)
                                 } else it
-                            },
-                            dialogueSamples = next.dialogueSamples.map {
-                                if (it.id in replyOutcome.usedSampleIds &&
-                                    it.scopeId == currentAccess.scopeId
-                                ) {
-                                    it.copy(lastUsedAt = successAt)
-                                } else it
                             }
                         )
                     }
@@ -510,6 +504,9 @@ class PrologueHerService : Service() {
                             if (it.failureStage == null) it.failureStage = "generation"
                             if (it.error == null) it.error = "未生成有效回复"
                         }
+                    }
+                    replyOutcome?.usedSampleIds?.forEach { sampleId ->
+                        coordinator.recordSampleUsage(access, sampleId)
                     }
                     qqClient?.sendPrivate(message.openId, reply, message.msgId)
                 } else {
@@ -685,7 +682,8 @@ class PrologueHerService : Service() {
                             dynamic = projected,
                             recall = HerRecall(),
                             samples = emptyList(),
-                            decision = decision
+                            decision = decision,
+                            access = null
                         )
                         trace?.let {
                             it.generationRequest = HerDebugGenerationRequest(
