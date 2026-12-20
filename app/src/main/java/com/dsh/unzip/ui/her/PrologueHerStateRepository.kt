@@ -153,8 +153,36 @@ internal class PrologueHerStateRepository(
                 cause = it
             )
         }
-        val migrationId = journal.current?.takeIf { it.status == HER_MIGRATION_STATUS_FAILED }?.id
-            ?: newHerId("mig")
+        val currentMigration = journal.current
+        val migrationId = when (currentMigration?.status) {
+            HER_MIGRATION_STATUS_STARTED -> {
+                val started = currentMigration ?: error("STARTED migration missing")
+                if (state.lastMigrationId == started.id) {
+                    return HerStateReadResult.MigrationFailed(
+                        from = decoded.schemaVersion,
+                        to = HER_SCHEMA_VERSION,
+                        cause = IllegalStateException(
+                            "STARTED migration ${started.id} conflicts with committed State marker"
+                        )
+                    )
+                }
+                started.id
+            }
+            HER_MIGRATION_STATUS_FAILED -> (currentMigration ?: error("FAILED migration missing")).id
+            HER_MIGRATION_STATUS_STATE_COMMITTED,
+            HER_MIGRATION_STATUS_AUDIT_PENDING,
+            HER_MIGRATION_STATUS_COMPLETED -> {
+                val current = currentMigration ?: error("current migration missing")
+                return HerStateReadResult.MigrationFailed(
+                    from = decoded.schemaVersion,
+                    to = HER_SCHEMA_VERSION,
+                    cause = IllegalStateException(
+                        "current migration ${current.id} is ${current.status}; refusing overwrite"
+                    )
+                )
+            }
+            else -> newHerId("mig")
+        }
         val excluded = journal.exclusions.filter { it.migrationId == migrationId }
         val startedExclusions = ArrayList<String>()
         for (exclusion in excluded) {
@@ -166,7 +194,7 @@ internal class PrologueHerStateRepository(
                 )
             }
             when (currentExclusion.audit.status) {
-                HER_MIGRATION_EXCLUSION_PREPARED, HER_MIGRATION_EXCLUSION_FAILED -> {
+                HER_MIGRATION_EXCLUSION_PREPARED -> {
                     exclusionAuditStore.begin(exclusion.exclusionId).getOrElse {
                         return HerStateReadResult.MigrationFailed(
                             from = decoded.schemaVersion,
@@ -174,6 +202,15 @@ internal class PrologueHerStateRepository(
                             cause = it
                         )
                     }
+                }
+                HER_MIGRATION_EXCLUSION_FAILED -> {
+                    return HerStateReadResult.MigrationFailed(
+                        from = decoded.schemaVersion,
+                        to = HER_SCHEMA_VERSION,
+                        cause = IllegalStateException(
+                            "exclusion ${exclusion.exclusionId} is FAILED and requires explicit owner retry"
+                        )
+                    )
                 }
                 HER_MIGRATION_EXCLUSION_EXECUTING -> Unit
                 else -> {
@@ -199,20 +236,26 @@ internal class PrologueHerStateRepository(
             }
         }
         val startedAt = System.currentTimeMillis()
-        val startedAudit = runCatching {
-            migrationAuditStore.begin(
-                migrationId = migrationId,
-                fromSchema = decoded.schemaVersion,
-                toSchema = HER_SCHEMA_VERSION,
-                backupRef = backupFile?.name,
-                startedAt = startedAt
-            ).getOrThrow()
-        }.getOrElse {
-            return HerStateReadResult.MigrationFailed(
-                from = decoded.schemaVersion,
-                to = HER_SCHEMA_VERSION,
-                cause = it
-            )
+        val startedAudit = if (currentMigration != null &&
+            currentMigration.status == HER_MIGRATION_STATUS_STARTED
+        ) {
+            currentMigration
+        } else {
+            runCatching {
+                migrationAuditStore.begin(
+                    migrationId = migrationId,
+                    fromSchema = decoded.schemaVersion,
+                    toSchema = HER_SCHEMA_VERSION,
+                    backupRef = backupFile?.name,
+                    startedAt = startedAt
+                ).getOrThrow()
+            }.getOrElse {
+                return HerStateReadResult.MigrationFailed(
+                    from = decoded.schemaVersion,
+                    to = HER_SCHEMA_VERSION,
+                    cause = it
+                )
+            }
         }
         val migrated = runCatching {
             PrologueHerMigration.migrate(

@@ -117,6 +117,54 @@ class PrologueHerStateRepositoryTest {
     }
 
     @Test
+    fun `started migration is resumed without creating or overwriting migration id`() = runTest {
+        writeState(HerState(schemaVersion = 3, legacyMigrationVersion = 0))
+        val auditStore = PrologueHerMigrationAuditStore(
+            journalFile = File(temp.root, "migration.enc"),
+            cipher = cipher
+        )
+        auditStore.begin("started-id", 3, 4, null, 1L).getOrThrow()
+        val repository = PrologueHerStateRepository(
+            stateFile = stateFile,
+            backupDir = backupDir,
+            cipher = cipher,
+            migrationAuditStore = auditStore
+        )
+
+        val result = repository.load() as HerStateReadResult.Success
+
+        assertTrue(result.migrated)
+        assertEquals("started-id", result.state.lastMigrationId)
+        assertEquals("started-id", auditStore.read().getOrThrow().current?.id)
+        assertEquals(HER_MIGRATION_STATUS_COMPLETED, auditStore.read().getOrThrow().current?.status)
+    }
+
+    @Test
+    fun `started committed current with old state is not overwritten`() = runTest {
+        writeState(HerState(schemaVersion = 3, legacyMigrationVersion = 0))
+        val auditStore = PrologueHerMigrationAuditStore(
+            journalFile = File(temp.root, "migration.enc"),
+            cipher = cipher
+        )
+        val started = auditStore.begin("committed-current", 3, 4, null, 1L).getOrThrow()
+        auditStore.markStateCommitted(started).getOrThrow()
+        val before = stateFile.readBytes()
+        val repository = PrologueHerStateRepository(
+            stateFile = stateFile,
+            backupDir = backupDir,
+            cipher = cipher,
+            migrationAuditStore = auditStore
+        )
+
+        val result = repository.load()
+
+        assertTrue(result is HerStateReadResult.MigrationFailed)
+        assertArrayEquals(before, stateFile.readBytes())
+        assertEquals("committed-current", auditStore.read().getOrThrow().current?.id)
+    }
+
+    @Test
+    fun `migration backs up before writing`() = runTest {    @Test
     fun `migration backs up before writing`() = runTest {
         writeState(HerState(schemaVersion = 1))
 

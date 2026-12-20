@@ -151,6 +151,64 @@ class PrologueHerStateCoordinatorTest {
     }
 
     @Test
+    fun `character sample API rejects cross-character and invalid field samples`() = runTest {
+        val storage = FakeStorage(bootstrap(1))
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val character = access.characterInstanceId
+        val base = HerDialogueSample(userText = "u", herText = "h")
+
+        suspend fun attempt(sample: HerDialogueSample): HerStateCommitResult =
+            coordinator.updateCharacterSamples(access, character, "test") { listOf(sample) }
+
+        assertTrue(attempt(base.copy(characterInstanceId = "other")) is HerStateCommitResult.TransformFailed)
+        assertTrue(attempt(base.copy(sampleClass = "bogus")) is HerStateCommitResult.TransformFailed)
+        assertTrue(attempt(base.copy(reviewStatus = "bogus")) is HerStateCommitResult.TransformFailed)
+        assertTrue(attempt(base.copy(provenanceStatus = "bogus")) is HerStateCommitResult.TransformFailed)
+        assertTrue(attempt(base.copy(reviewStatus = "approved")) is HerStateCommitResult.TransformFailed)
+        assertTrue(attempt(base.copy(provenanceStatus = HER_PROVENANCE_VERIFIED)) is HerStateCommitResult.TransformFailed)
+        assertEquals(null, storage.savedState)
+    }
+
+    @Test
+    fun `character sample API rejects invalid private scope ownership`() = runTest {
+        val initial = bootstrap(1)
+        val foreignScope = HerScope(
+            type = HER_SCOPE_TYPE_PRIVATE,
+            characterInstanceId = initial.characterInstanceId,
+            ownerUserId = "other-owner"
+        )
+        val storage = FakeStorage(initial.copy(identity = initial.identity.copy(scopes = initial.identity.scopes + foreignScope)))
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val sample = HerDialogueSample(
+            sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+            scopeId = foreignScope.id,
+            provenanceStatus = HER_PROVENANCE_VERIFIED,
+            reviewStatus = "approved"
+        )
+
+        val result = coordinator.updateCharacterSamples(access, access.characterInstanceId, "test") { listOf(sample) }
+
+        assertTrue(result is HerStateCommitResult.TransformFailed)
+        assertEquals(null, storage.savedState)
+    }
+
+    @Test
+    fun `ordinary scoped update cannot change samples`() = runTest {
+        val storage = FakeStorage(bootstrap(1))
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+
+        val result = coordinator.updateWithAccess(access, reason = "bypass") { state, _ ->
+            state.copy(dialogueSamples = state.dialogueSamples + HerDialogueSample(userText = "u", herText = "h"))
+        }
+
+        assertTrue(result is HerStateCommitResult.PermissionDenied)
+        assertEquals(null, storage.savedState)
+    }
+
+    @Test
     fun `replace rejects a different character instance`() = runTest {
         val storage = FakeStorage(bootstrap(4))
         val coordinator = PrologueHerStateCoordinator(storage)

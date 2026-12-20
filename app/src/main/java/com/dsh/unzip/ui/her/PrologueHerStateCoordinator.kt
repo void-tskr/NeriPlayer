@@ -152,16 +152,83 @@ internal class PrologueHerStateCoordinator(
         }
         return updateInternal(access, reason, expectedRevision) { state ->
             check(state.characterInstanceId == characterInstanceId) { "character instance mismatch" }
-            val nextSamples = transform(state.dialogueSamples)
-            check(nextSamples.all {
+            val requested = transform(state.dialogueSamples)
+            check(requested.all {
                 it.characterInstanceId == null || it.characterInstanceId == characterInstanceId
             }) { "sample character instance mismatch" }
-            state.copy(
-                dialogueSamples = nextSamples.map {
-                    it.copy(characterInstanceId = characterInstanceId)
-                }
-            )
+            val transformed = requested.map {
+                it.copy(characterInstanceId = characterInstanceId)
+            }
+            val error = validateCharacterSamples(transformed, state, characterInstanceId)
+            check(error == null) { error ?: "invalid character samples" }
+            state.copy(dialogueSamples = transformed)
         }
+    }
+
+    private fun validateCharacterSamples(
+        samples: List<HerDialogueSample>,
+        state: HerState,
+        characterInstanceId: String
+    ): String? {
+        val allowedClasses = setOf(
+            HER_SAMPLE_CLASS_CHARACTER,
+            HER_SAMPLE_CLASS_PRIVATE,
+            HER_SAMPLE_CLASS_GROUP,
+            HER_SAMPLE_CLASS_UNKNOWN
+        )
+        val allowedReview = setOf("candidate", "approved", "rejected")
+        val allowedProvenance = setOf(
+            HER_PROVENANCE_VERIFIED,
+            HER_PROVENANCE_APPROXIMATE,
+            HER_PROVENANCE_UNKNOWN,
+            HER_PROVENANCE_LEGACY_QQ_UNVERIFIED
+        )
+        val scopes = state.identity.scopes.associateBy { it.id }
+        for (sample in samples) {
+            if (sample.characterInstanceId != characterInstanceId) return "sample character instance mismatch"
+            if (sample.sampleClass !in allowedClasses) return "invalid sample class"
+            if (sample.reviewStatus !in allowedReview) return "invalid sample review status"
+            if (sample.provenanceStatus !in allowedProvenance) return "invalid sample provenance status"
+            if (sample.provenanceStatus == HER_PROVENANCE_QUARANTINED) return "quarantined sample provenance"
+            if (sample.reviewStatus == "approved" &&
+                sample.provenanceStatus !in setOf(HER_PROVENANCE_VERIFIED, HER_PROVENANCE_APPROXIMATE)
+            ) return "unverified sample cannot be approved"
+            val scope = sample.scopeId.takeIf { it.isNotBlank() }?.let { scopes[it] }
+            when (sample.sampleClass) {
+                HER_SAMPLE_CLASS_UNKNOWN -> {
+                    if (sample.scopeId.isNotBlank()) return "unknown sample must not have a scope"
+                    if (sample.provenanceStatus != HER_PROVENANCE_UNKNOWN) return "unknown sample provenance must be unknown"
+                    if (sample.reviewStatus == "approved") return "unknown sample cannot be approved"
+                }
+                HER_SAMPLE_CLASS_CHARACTER -> {
+                    if (sample.reviewStatus == "approved" &&
+                        sample.provenanceStatus != HER_PROVENANCE_VERIFIED
+                    ) return "unverified character sample cannot be approved"
+                    if (sample.scopeId.isNotBlank() &&
+                        (scope == null || scope.type != HER_SCOPE_TYPE_CHARACTER ||
+                            scope.characterInstanceId != characterInstanceId)
+                    ) return "character sample scope invalid"
+                }
+                HER_SAMPLE_CLASS_PRIVATE -> {
+                    if (sample.scopeId.isBlank()) return "private sample requires scope"
+                    if (scope == null || scope.type != HER_SCOPE_TYPE_PRIVATE ||
+                        scope.characterInstanceId != characterInstanceId ||
+                        scope.ownerUserId != state.identity.ownerUserId
+                    ) return "private sample scope invalid"
+                    if (sample.reviewStatus == "approved" &&
+                        sample.provenanceStatus == HER_PROVENANCE_LEGACY_QQ_UNVERIFIED
+                    ) return "legacy qq sample cannot be approved"
+                }
+                HER_SAMPLE_CLASS_GROUP -> {
+                    if (sample.scopeId.isBlank()) return "group sample requires scope"
+                    if (scope == null || scope.type != HER_SCOPE_TYPE_GROUP ||
+                        scope.characterInstanceId != characterInstanceId ||
+                        scope.externalGroupId.isNullOrBlank()
+                    ) return "group sample scope invalid"
+                }
+            }
+        }
+        return null
     }
 
     suspend fun updateQuarantine(
@@ -400,6 +467,9 @@ private fun validateOrdinaryScopeWrite(
     if (transformed.lastMigrationId != current.lastMigrationId) return "last migration id is management-only"
     if (transformed.migrationAudits != current.migrationAudits) return "migration audits are management-only"
     if (transformed.quarantine != current.quarantine) return "quarantine is management-only"
+    if (transformed.dialogueSamples != current.dialogueSamples) {
+        return "dialogue samples require the owner character sample management API"
+    }
     if (transformed.stateRevision != current.stateRevision) return "stateRevision is management-only"
     if (transformed.persona != current.persona) return "persona is management-only"
     if (transformed.settings != current.settings) return "settings are management-only"

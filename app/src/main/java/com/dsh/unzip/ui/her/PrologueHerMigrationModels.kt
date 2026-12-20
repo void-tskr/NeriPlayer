@@ -84,22 +84,60 @@ internal data class HerMigrationExclusionAudit(
     val targetRecordKeys: List<String> = listOf("$originalType:$originalId"),
     val targetSetSha256: String = exclusionTargetSetSha256(targetRecordKeys),
     val status: String = HER_MIGRATION_EXCLUSION_PREPARED,
-    val updatedAt: Long = ownerConfirmedAt
+    val updatedAt: Long = ownerConfirmedAt,
+    val ownerRetryConfirmedAt: Long? = null
 )
 
 internal data class HerMigrationExclusionEvent(
     val sequence: Int,
+    val prevEventSha256: String,
     val state: String,
     val at: Long,
     val targetCheck: String? = null,
-    val evidence: String = ""
+    val evidence: String = "",
+    val eventSha256: String = exclusionEventSha256(
+        sequence, prevEventSha256, state, at, targetCheck, evidence
+    )
+)
+
+internal data class HerMigrationExclusionEventPayload(
+    val sequence: Int,
+    val prevEventSha256: String,
+    val state: String,
+    val at: Long,
+    val targetCheck: String?,
+    val evidence: String
 )
 
 internal data class HerMigrationExclusionLog(
     val formatVersion: Int = 1,
     val audit: HerMigrationExclusionAudit,
+    val initialAudit: HerMigrationExclusionAudit? = null,
     val events: List<HerMigrationExclusionEvent> = emptyList()
 )
+
+internal const val HER_EXCLUSION_EVENT_GENESIS = "GENESIS"
+
+internal fun exclusionEventSha256(
+    sequence: Int,
+    prevEventSha256: String,
+    state: String,
+    at: Long,
+    targetCheck: String?,
+    evidence: String
+): String {
+    val json = com.google.gson.GsonBuilder().disableHtmlEscaping().create().toJson(
+        HerMigrationExclusionEventPayload(
+            sequence = sequence,
+            prevEventSha256 = prevEventSha256,
+            state = state,
+            at = at,
+            targetCheck = targetCheck,
+            evidence = evidence
+        )
+    )
+    return sha256Hex(json.toByteArray(Charsets.UTF_8))
+}
 
 internal const val HER_EXCLUSION_TARGET_NOT_APPLIED = "NOT_APPLIED"
 internal const val HER_EXCLUSION_TARGET_FULLY_APPLIED = "FULLY_APPLIED"

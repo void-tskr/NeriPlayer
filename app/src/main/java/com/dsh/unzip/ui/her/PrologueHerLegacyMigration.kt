@@ -145,14 +145,27 @@ internal object PrologueHerLegacyMigration {
                 )
             }
             if (channel.channelType == HER_CHANNEL_QQ_GROUP) {
-                val groupScope = scopes.firstOrNull {
+                val groupIdentity = channel.externalAccountId.trim()
+                if (groupIdentity.isEmpty()) {
+                    return Placement(
+                        message.id,
+                        quarantineKind = HER_QUARANTINE_KIND_LEGACY,
+                        reason = "group_identity_missing"
+                    )
+                }
+                val groupScopes = scopes.filter {
                     it.type == HER_SCOPE_TYPE_GROUP &&
                         it.characterInstanceId == characterId &&
-                        (it.externalGroupId == null || it.externalGroupId == channel.externalAccountId)
+                        it.externalGroupId == groupIdentity
                 }
-                if (groupScope == null) {
-                    return Placement(message.id, quarantineKind = HER_QUARANTINE_KIND_LEGACY, reason = "missing_group_scope")
+                if (groupScopes.size != 1) {
+                    return Placement(
+                        message.id,
+                        quarantineKind = HER_QUARANTINE_KIND_LEGACY,
+                        reason = if (groupScopes.isEmpty()) "missing_group_scope" else "ambiguous_group_scope"
+                    )
                 }
+                val groupScope = groupScopes.single()
                 if (message.scopeId.isNotBlank() && message.scopeId != groupScope.id) {
                     return Placement(message.id, quarantineKind = HER_QUARANTINE_KIND_LEGACY, reason = "scope_conflict")
                 }

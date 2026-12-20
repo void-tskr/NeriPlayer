@@ -133,6 +133,99 @@ class PrologueHerStage3AMigrationTest {
     }
 
     @Test
+    fun `two legacy qq groups migrate only to their one-to-one scopes`() {
+        val base = legacyState()
+        val character = base.characterInstanceId
+        val scopeA = HerScope(type = HER_SCOPE_TYPE_GROUP, characterInstanceId = character, externalGroupId = "g-a")
+        val scopeB = HerScope(type = HER_SCOPE_TYPE_GROUP, characterInstanceId = character, externalGroupId = "g-b")
+        val channelA = HerChannel(characterInstanceId = character, channelType = HER_CHANNEL_QQ_GROUP, externalAccountId = "g-a")
+        val channelB = HerChannel(characterInstanceId = character, channelType = HER_CHANNEL_QQ_GROUP, externalAccountId = "g-b")
+        val messageA = HerChatMessage(id = "ma", content = "A", channelId = channelA.id, source = "group")
+        val messageB = HerChatMessage(id = "mb", content = "B", channelId = channelB.id, source = "group")
+        val state = base.copy(
+            identity = base.identity.copy(
+                scopes = base.identity.scopes + listOf(scopeA, scopeB),
+                channels = base.identity.channels + listOf(channelA, channelB)
+            ),
+            messages = listOf(messageA, messageB)
+        )
+
+        val migrated = PrologueHerLegacyMigration.migrate(state, migrationId = "mig-group", now = 1L)
+
+        assertEquals(scopeA.id, migrated.messages.first { it.id == "ma" }.scopeId)
+        assertEquals(scopeB.id, migrated.messages.first { it.id == "mb" }.scopeId)
+        assertTrue(migrated.quarantine.none { it.originalType == "message" })
+    }
+
+    @Test
+    fun `empty externalGroupId scope cannot capture a qq group`() {
+        val base = legacyState()
+        val character = base.characterInstanceId
+        val generic = HerScope(type = HER_SCOPE_TYPE_GROUP, characterInstanceId = character, externalGroupId = null)
+        val channel = HerChannel(characterInstanceId = character, channelType = HER_CHANNEL_QQ_GROUP, externalAccountId = "g-real")
+        val message = HerChatMessage(id = "m-generic", content = "group", channelId = channel.id, source = "group")
+        val state = base.copy(
+            identity = base.identity.copy(
+                scopes = base.identity.scopes + generic,
+                channels = base.identity.channels + channel
+            ),
+            messages = listOf(message)
+        )
+
+        val migrated = PrologueHerLegacyMigration.migrate(state, migrationId = "mig-generic", now = 1L)
+
+        assertFalse(migrated.messages.any { it.id == "m-generic" })
+        assertTrue(migrated.quarantine.any {
+            it.originalType == "message" && it.originalId == "m-generic"
+        })
+    }
+
+    @Test
+    fun `duplicate candidate group scopes fail closed`() {
+        val base = legacyState()
+        val character = base.characterInstanceId
+        val first = HerScope(type = HER_SCOPE_TYPE_GROUP, characterInstanceId = character, externalGroupId = "g-dup")
+        val second = HerScope(type = HER_SCOPE_TYPE_GROUP, characterInstanceId = character, externalGroupId = "g-dup")
+        val channel = HerChannel(characterInstanceId = character, channelType = HER_CHANNEL_QQ_GROUP, externalAccountId = "g-dup")
+        val message = HerChatMessage(id = "m-dup", content = "group", channelId = channel.id, source = "group")
+        val state = base.copy(
+            identity = base.identity.copy(
+                scopes = base.identity.scopes + listOf(first, second),
+                channels = base.identity.channels + channel
+            ),
+            messages = listOf(message)
+        )
+
+        val migrated = PrologueHerLegacyMigration.migrate(state, migrationId = "mig-dup", now = 1L)
+
+        assertFalse(migrated.messages.any { it.id == "m-dup" })
+        assertTrue(migrated.quarantine.any { it.reason == "ambiguous_group_scope" })
+    }
+
+    @Test
+    fun `group channel identity conflict fails closed`() {
+        val base = legacyState()
+        val character = base.characterInstanceId
+        val scope = HerScope(type = HER_SCOPE_TYPE_GROUP, characterInstanceId = character, externalGroupId = "g-one")
+        val channel = HerChannel(characterInstanceId = character, channelType = HER_CHANNEL_QQ_GROUP, externalAccountId = "g-two")
+        val message = HerChatMessage(id = "m-conflict", content = "group", channelId = channel.id, source = "group")
+        val state = base.copy(
+            identity = base.identity.copy(
+                scopes = base.identity.scopes + scope,
+                channels = base.identity.channels + channel
+            ),
+            messages = listOf(message)
+        )
+
+        val migrated = PrologueHerLegacyMigration.migrate(state, migrationId = "mig-conflict", now = 1L)
+
+        assertFalse(migrated.messages.any { it.id == "m-conflict" })
+        assertTrue(migrated.quarantine.any {
+            it.originalType == "message" && it.originalId == "m-conflict"
+        })
+    }
+
+    @Test
     fun `legacy state revision and global epoch advance once`() {
         val base = legacyState()
         val migrated = PrologueHerLegacyMigration.migrate(base, migrationId = "mig-rev", now = 100L)

@@ -45,6 +45,18 @@ internal class PrologueHerMigrationRecoveryManager(
         exclusionStore.prepare(audit, exportBytes).getOrThrow().audit
     }
 
+    suspend fun retryFailedExclusion(
+        access: HerAccessContext,
+        exclusionId: String
+    ): Result<HerMigrationExclusionAudit> = runCatching {
+        require(access.canManageOwner() && HER_ADMIN_QUARANTINE_REVIEW in access.adminCapabilities) {
+            "owner quarantine review capability required"
+        }
+        require(resolver.validateAccess(access) is HerAccessValidation.Valid) { "access is no longer valid" }
+        exclusionStore.confirmRetry(exclusionId).getOrThrow()
+        exclusionStore.begin(exclusionId).getOrThrow().audit
+    }
+
     suspend fun prepareNextBlockedTargetExclusion(
         access: HerAccessContext,
         migrationId: String,

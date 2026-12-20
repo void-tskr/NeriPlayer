@@ -1,5 +1,6 @@
 package com.dsh.unzip.ui.her
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -76,6 +77,16 @@ class PrologueHerMigrationAuditStoreTest {
         assertEquals(HER_MIGRATION_STATUS_STATE_COMMITTED, store.reconcile(state).getOrThrow()?.status)
         store.complete(started).getOrThrow()
         assertEquals(HER_MIGRATION_STATUS_COMPLETED, store.reconcile(state).getOrThrow()?.status)
+    }
+
+    @Test
+    fun `corrupt journal blocks index rebuilds and is not overwritten`() {
+        journal.writeBytes(byteArrayOf(1, 2, 3, 4))
+        val before = journal.readBytes()
+
+        assertTrue(store.rebuildHistoryIndex().isFailure)
+        assertTrue(store.replaceExclusionIndex(emptyList()).isFailure)
+        assertArrayEquals(before, journal.readBytes())
     }
 
     @Test

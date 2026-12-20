@@ -133,6 +133,26 @@ internal class PrologueHerController(context: Context) {
         return result
     }
 
+    private suspend fun commitCharacterSamples(
+        reason: String,
+        transform: (List<HerDialogueSample>) -> List<HerDialogueSample>
+    ): HerStateCommitResult {
+        val access = localAccess()
+        if (access == null) {
+            val denied = HerStateCommitResult.PermissionDenied("本地业主权限不可用")
+            handleCommitResult(denied)
+            return denied
+        }
+        val result = coordinator.updateCharacterSamples(
+            access = access,
+            characterInstanceId = access.characterInstanceId,
+            reason = reason,
+            transform = transform
+        )
+        handleCommitResult(result)
+        return result
+    }
+
     private fun handleCommitResult(result: HerStateCommitResult) {
         when (result) {
             is HerStateCommitResult.Committed -> {
@@ -343,8 +363,8 @@ internal class PrologueHerController(context: Context) {
 
     fun addSample(sample: HerDialogueSample) {
         scope.launch {
-            val result = commitState("addSample") { current ->
-                current.copy(dialogueSamples = current.dialogueSamples + sample)
+            val result = commitCharacterSamples("addSample") { samples ->
+                samples + sample
             }
             if (result is HerStateCommitResult.Committed && sample.reviewStatus == "approved") {
                 scheduleVectorBackfill()
@@ -354,12 +374,8 @@ internal class PrologueHerController(context: Context) {
 
     fun updateSample(sample: HerDialogueSample) {
         scope.launch {
-            val result = commitState("updateSample") { current ->
-                current.copy(
-                    dialogueSamples = current.dialogueSamples.map {
-                        if (it.id == sample.id) sample else it
-                    }
-                )
+            val result = commitCharacterSamples("updateSample") { samples ->
+                samples.map { if (it.id == sample.id) sample else it }
             }
             if (result is HerStateCommitResult.Committed && sample.reviewStatus == "approved") {
                 scheduleVectorBackfill()
@@ -368,20 +384,18 @@ internal class PrologueHerController(context: Context) {
     }
 
     fun deleteSample(id: String) {
-        update { current ->
-            current.copy(dialogueSamples = current.dialogueSamples.filterNot { it.id == id })
+        scope.launch {
+            commitCharacterSamples("deleteSample") { samples ->
+                samples.filterNot { it.id == id }
+            }
         }
     }
 
     fun setSampleReview(id: String, status: String) {
         if (status !in setOf("candidate", "approved", "rejected")) return
         scope.launch {
-            val result = commitState("setSampleReview") { current ->
-                current.copy(
-                    dialogueSamples = current.dialogueSamples.map {
-                        if (it.id == id) it.copy(reviewStatus = status) else it
-                    }
-                )
+            val result = commitCharacterSamples("setSampleReview") { samples ->
+                samples.map { if (it.id == id) it.copy(reviewStatus = status) else it }
             }
             if (result is HerStateCommitResult.Committed && status == "approved") {
                 scheduleVectorBackfill()
@@ -403,15 +417,17 @@ internal class PrologueHerController(context: Context) {
         }
         scope.launch {
             var added = 0
-            val result = commitState("importSamples") { current ->
-                if (evaluation) {
+            val result = if (evaluation) {
+                commitState("importSamples") { current ->
                     val merge = PrologueHerSampleImport.merge(current.evaluationSamples, samples)
                     added = merge.added
                     current.copy(evaluationSamples = merge.samples)
-                } else {
-                    val merge = PrologueHerSampleImport.merge(current.dialogueSamples, samples)
+                }
+            } else {
+                commitCharacterSamples("importSamples") { currentSamples ->
+                    val merge = PrologueHerSampleImport.merge(currentSamples, samples)
                     added = merge.added
-                    current.copy(dialogueSamples = merge.samples)
+                    merge.samples
                 }
             }
             if (result is HerStateCommitResult.Committed) {
