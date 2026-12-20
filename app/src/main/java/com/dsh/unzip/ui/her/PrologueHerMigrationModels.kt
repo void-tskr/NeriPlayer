@@ -103,3 +103,10 @@ internal object PrologueHerStateFactory {
             now
         )
 }
+
+internal data class HerPreparedStateWrite(
+    val stateRevision: Long,
+    val migrationId: String?,
+    val plainSha256: String,
+    val encryptedBytes: ByteArray
+)

@@ -165,7 +165,25 @@ internal class PrologueHerStateRepository(
                 cause = it
             )
         }
-        val saved = runCatching { saveBlocking(migrated) }
+        val preparedState = runCatching { prepareStateWrite(migrated) }
+        if (preparedState.isFailure) {
+            migrationAuditStore.fail(startedAudit, preparedState.exceptionOrNull()?.message ?: "prepared write failed")
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = preparedState.exceptionOrNull() ?: IllegalStateException("prepared write failed")
+            )
+        }
+        val preflight = runCatching { preflightCapacity(preparedState.getOrThrow(), backupFile) }
+        if (preflight.isFailure) {
+            migrationAuditStore.fail(startedAudit, preflight.exceptionOrNull()?.message ?: "capacity preflight failed")
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = preflight.exceptionOrNull() ?: IllegalStateException("capacity preflight failed")
+            )
+        }
+        val saved = runCatching { savePreparedBlocking(preparedState.getOrThrow()) }
         if (saved.isFailure) {
             migrationAuditStore.fail(startedAudit, saved.exceptionOrNull()?.message ?: "migration write failed")
             return HerStateReadResult.MigrationFailed(
@@ -237,10 +255,40 @@ internal class PrologueHerStateRepository(
         return PrologueHerMigration.parseStateRaw(decoded.plainJson)
     }
 
-    internal fun saveBlocking(state: HerState) {
+    private fun preflightCapacity(
+        prepared: HerPreparedStateWrite,
+        backupFile: File?
+    ) {
+        val parent = stateFile.absoluteFile.parentFile
+            ?: error("state file has no parent")
+        if (!parent.exists()) error("state parent does not exist")
+        val oldStateBytes = if (stateFile.isFile) stateFile.length() else 0L
+        val backupBytes = backupFile?.length() ?: 0L
+        // Peak additional bytes: backup + temp candidate + rollback old state.
+        val required = oldStateBytes + backupBytes + oldStateBytes + prepared.encryptedBytes.size + 1_048_576L
+        val usable = parent.usableSpace
+        check(usable >= required) {
+            "CAPACITY_PREFLIGHT_FAILED required=$required usable=$usable"
+        }
+    }
+
+    internal fun prepareStateWrite(state: HerState): HerPreparedStateWrite {
         val plain = gson.toJson(state).toByteArray(Charsets.UTF_8)
         val encrypted = cipher.encrypt(plain)
-        writer(stateFile, encrypted)
+        return HerPreparedStateWrite(
+            stateRevision = state.stateRevision,
+            migrationId = state.lastMigrationId,
+            plainSha256 = sha256Hex(plain),
+            encryptedBytes = encrypted
+        )
+    }
+
+    internal fun savePreparedBlocking(prepared: HerPreparedStateWrite) {
+        writer(stateFile, prepared.encryptedBytes)
+    }
+
+    internal fun saveBlocking(state: HerState) {
+        savePreparedBlocking(prepareStateWrite(state))
     }
 
     internal fun backupBlocking(prefix: String): Result<File?> {

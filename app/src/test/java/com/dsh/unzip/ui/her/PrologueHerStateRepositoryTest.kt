@@ -38,6 +38,30 @@ class PrologueHerStateRepositoryTest {
     }
 
     @Test
+    fun `prepared state write reuses the exact encrypted bytes`() = runTest {
+        val captured = ArrayList<ByteArray>()
+        val repo = PrologueHerStateRepository(
+            stateFile = stateFile,
+            backupDir = backupDir,
+            cipher = cipher,
+            writer = { file, bytes ->
+                captured += bytes
+                file.writeBytes(bytes)
+            }
+        )
+        val state = HerState(stateRevision = 9, persona = HerPersona(name = "复用"))
+        val prepared = repo.prepareStateWrite(state)
+
+        repo.savePreparedBlocking(prepared)
+
+        assertEquals(1, captured.size)
+        assertArrayEquals(prepared.encryptedBytes, captured.single())
+        val loaded = repo.load() as HerStateReadResult.Success
+        assertEquals(9L, loaded.state.stateRevision)
+        assertEquals("复用", loaded.state.persona.name)
+    }
+
+    @Test
     fun `corrupt ciphertext does not overwrite original`() = runTest {
         stateFile.writeBytes(byteArrayOf(1, 2, 3, 4))
         val before = stateFile.readBytes()
