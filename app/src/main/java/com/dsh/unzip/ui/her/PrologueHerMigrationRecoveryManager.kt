@@ -1,0 +1,46 @@
+package com.dsh.unzip.ui.her
+
+internal class PrologueHerMigrationRecoveryManager(
+    private val coordinator: PrologueHerStateCoordinator,
+    private val auditStore: PrologueHerMigrationAuditStore,
+    private val exclusionStore: PrologueHerExclusionAuditStore,
+    private val quarantineManager: PrologueHerQuarantineManager
+) {
+    private val resolver = PrologueHerScopeResolver(coordinator)
+
+    suspend fun prepareExclusion(
+        access: HerAccessContext,
+        migrationId: String,
+        originalType: String,
+        originalId: String,
+        reason: String
+    ): Result<HerMigrationExclusionAudit> = runCatching {
+        require(access.canManageOwner() && HER_ADMIN_QUARANTINE_REVIEW in access.adminCapabilities) {
+            "owner quarantine review capability required"
+        }
+        require(resolver.validateAccess(access) is HerAccessValidation.Valid) { "access is no longer valid" }
+        val journal = auditStore.read().getOrThrow()
+        val current = journal.current ?: error("no failed migration to recover")
+        check(current.id == migrationId) { "migration id mismatch" }
+        check(current.status == HER_MIGRATION_STATUS_FAILED) { "migration is not failed" }
+        val exported = quarantineManager.exportRecoveryTarget(
+            access = access,
+            originalType = originalType,
+            originalId = originalId,
+            migrationId = migrationId
+        ) ?: error("recovery target unavailable")
+        val targetKey = "$originalType:$originalId"
+        val audit = HerMigrationExclusionAudit(
+            exclusionId = newHerId("excl"),
+            migrationId = migrationId,
+            originalType = originalType,
+            originalId = originalId,
+            exportFileSha256 = sha256Hex(exported.toByteArray(Charsets.UTF_8)),
+            exportVerification = "owner export sha256 verified",
+            ownerConfirmedAt = System.currentTimeMillis(),
+            reason = reason,
+            targetRecordKeys = listOf(targetKey)
+        )
+        exclusionStore.prepare(audit).getOrThrow().audit
+    }
+}

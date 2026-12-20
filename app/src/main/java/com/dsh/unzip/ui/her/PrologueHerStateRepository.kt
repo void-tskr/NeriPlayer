@@ -62,6 +62,12 @@ internal class PrologueHerStateRepository(
         PrologueHerMigrationAuditStore(
             journalFile = File(stateFile.absoluteFile.parentFile, "migration.enc"),
             cipher = cipher
+        ),
+    private val exclusionAuditStore: PrologueHerExclusionAuditStore =
+        PrologueHerExclusionAuditStore(
+            exclusionDir = File(stateFile.absoluteFile.parentFile, "migration-exclusions"),
+            journalStore = migrationAuditStore,
+            cipher = cipher
         )
 ) {
     suspend fun load(): HerStateReadResult =
@@ -150,6 +156,48 @@ internal class PrologueHerStateRepository(
         val migrationId = journal.current?.takeIf { it.status == HER_MIGRATION_STATUS_FAILED }?.id
             ?: newHerId("mig")
         val excluded = journal.exclusions.filter { it.migrationId == migrationId }
+        val startedExclusions = ArrayList<String>()
+        for (exclusion in excluded) {
+            val currentExclusion = exclusionAuditStore.read(exclusion.exclusionId).getOrElse {
+                return HerStateReadResult.MigrationFailed(
+                    from = decoded.schemaVersion,
+                    to = HER_SCHEMA_VERSION,
+                    cause = it
+                )
+            }
+            when (currentExclusion.audit.status) {
+                HER_MIGRATION_EXCLUSION_PREPARED, HER_MIGRATION_EXCLUSION_FAILED -> {
+                    exclusionAuditStore.begin(exclusion.exclusionId).getOrElse {
+                        return HerStateReadResult.MigrationFailed(
+                            from = decoded.schemaVersion,
+                            to = HER_SCHEMA_VERSION,
+                            cause = it
+                        )
+                    }
+                }
+                HER_MIGRATION_EXCLUSION_EXECUTING -> Unit
+                else -> {
+                    return HerStateReadResult.MigrationFailed(
+                        from = decoded.schemaVersion,
+                        to = HER_SCHEMA_VERSION,
+                        cause = IllegalStateException(
+                            "exclusion ${exclusion.exclusionId} is not executable in status ${currentExclusion.audit.status}"
+                        )
+                    )
+                }
+            }
+            startedExclusions += exclusion.exclusionId
+        }
+        fun failExclusions(message: String) {
+            startedExclusions.forEach { id ->
+                runCatching { exclusionAuditStore.fail(id, HER_EXCLUSION_TARGET_NOT_APPLIED, message) }
+            }
+        }
+        fun markExclusionsUnknown(message: String) {
+            startedExclusions.forEach { id ->
+                runCatching { exclusionAuditStore.markUnknown(id, message) }
+            }
+        }
         val startedAt = System.currentTimeMillis()
         val startedAudit = runCatching {
             migrationAuditStore.begin(
@@ -175,6 +223,7 @@ internal class PrologueHerStateRepository(
                 exclusions = excluded
             )
         }.getOrElse {
+            failExclusions(it.message ?: "migration build failed")
             migrationAuditStore.fail(startedAudit, it.message ?: "migration build failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
@@ -184,6 +233,7 @@ internal class PrologueHerStateRepository(
         }
         val preparedState = runCatching { prepareStateWrite(migrated) }
         if (preparedState.isFailure) {
+            failExclusions(preparedState.exceptionOrNull()?.message ?: "prepared write failed")
             migrationAuditStore.fail(startedAudit, preparedState.exceptionOrNull()?.message ?: "prepared write failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
@@ -193,6 +243,7 @@ internal class PrologueHerStateRepository(
         }
         val preflight = runCatching { preflightCapacity(preparedState.getOrThrow(), backupFile) }
         if (preflight.isFailure) {
+            failExclusions(preflight.exceptionOrNull()?.message ?: "capacity preflight failed")
             migrationAuditStore.fail(startedAudit, preflight.exceptionOrNull()?.message ?: "capacity preflight failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
@@ -202,6 +253,7 @@ internal class PrologueHerStateRepository(
         }
         val saved = runCatching { savePreparedBlocking(preparedState.getOrThrow()) }
         if (saved.isFailure) {
+            markExclusionsUnknown(saved.exceptionOrNull()?.message ?: "migration write failed")
             migrationAuditStore.fail(startedAudit, saved.exceptionOrNull()?.message ?: "migration write failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
@@ -216,6 +268,7 @@ internal class PrologueHerStateRepository(
             val restored = if (backupFile != null) {
                 runCatching { restoreBlocking(backupFile) }.isSuccess
             } else false
+            markExclusionsUnknown("migration readback failed restored=$restored")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
                 to = HER_SCHEMA_VERSION,
@@ -227,6 +280,7 @@ internal class PrologueHerStateRepository(
             readback.lastMigrationId != migrationId
         ) {
             val restored = if (backupFile != null) runCatching { restoreBlocking(backupFile) }.isSuccess else false
+            markExclusionsUnknown("migration readback mismatch restored=$restored")
             migrationAuditStore.fail(startedAudit, "migration readback mismatch restored=$restored")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
@@ -238,12 +292,26 @@ internal class PrologueHerStateRepository(
             exclusion to verifyExclusionTargetSet(readback, exclusion, state)
         }.filterNot { it.second == HER_EXCLUSION_TARGET_FULLY_APPLIED }
         if (targetFailures.isNotEmpty()) {
+            markExclusionsUnknown("exclusion target verification failed")
             migrationAuditStore.fail(startedAudit, "exclusion target verification failed")
             return HerStateReadResult.MigrationFailed(
                 from = decoded.schemaVersion,
                 to = HER_SCHEMA_VERSION,
                 cause = IllegalStateException("exclusion target verification failed: ${targetFailures.size}")
             )
+        }
+        for (exclusion in excluded) {
+            exclusionAuditStore.complete(
+                exclusion.exclusionId,
+                HER_EXCLUSION_TARGET_FULLY_APPLIED,
+                "State readback and complete target set verified"
+            ).getOrElse {
+                return HerStateReadResult.MigrationFailed(
+                    from = decoded.schemaVersion,
+                    to = HER_SCHEMA_VERSION,
+                    cause = it
+                )
+            }
         }
         val audit = migrated.migrationAudits.lastOrNull { it.id == migrationId }
         if (audit == null) {
