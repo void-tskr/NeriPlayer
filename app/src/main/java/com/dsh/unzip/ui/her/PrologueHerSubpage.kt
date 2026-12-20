@@ -730,7 +730,7 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                             sampleClass = if (isNew) sampleClass else sample.sampleClass,
                             privacyStatus = if (isNew) privacyStatus else sample.privacyStatus,
                             reviewStatus = if (isNew) HER_SAMPLE_REVIEW_CANDIDATE else sample.reviewStatus,
-                            source = if (isNew) "manual" else sample.source
+                            source = if (isNew) HER_SAMPLE_SOURCE_LOCAL_MANUAL else sample.source
                         )
                         if (isNew) controller.addSample(updated) else controller.updateSample(updated)
                         editing = null

@@ -66,6 +66,7 @@ internal fun normalizeImportedState(state: HerState): HerState =
         schemaVersion = HER_STAGE3B_SCHEMA_VERSION,
         dialogueSamples = state.dialogueSamples.map { sample ->
             sample.copy(
+                source = HER_SAMPLE_SOURCE_IMPORT,
                 sampleClass = HER_SAMPLE_CLASS_UNKNOWN,
                 privacyStatus = HER_PRIVACY_UNKNOWN,
                 reviewStatus = HER_SAMPLE_REVIEW_CANDIDATE,

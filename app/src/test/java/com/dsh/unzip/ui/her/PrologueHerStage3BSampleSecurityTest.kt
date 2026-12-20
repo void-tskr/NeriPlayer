@@ -225,6 +225,7 @@ class PrologueHerStage3BSampleSecurityTest {
         assertEquals(HER_SAMPLE_CLASS_UNKNOWN, normalized.dialogueSamples.single().sampleClass)
         assertEquals(HER_SAMPLE_REVIEW_CANDIDATE, normalized.dialogueSamples.single().reviewStatus)
         assertEquals(HER_PROVENANCE_UNKNOWN, normalized.dialogueSamples.single().provenanceStatus)
+        assertEquals(HER_SAMPLE_SOURCE_IMPORT, normalized.dialogueSamples.single().source)
         assertEquals(null, normalized.dialogueSamples.single().provenanceEvidenceId)
         assertTrue(normalized.sampleEvidence.isEmpty())
     }
@@ -236,6 +237,7 @@ class PrologueHerStage3BSampleSecurityTest {
         ).single()
 
         assertEquals(HER_SAMPLE_REVIEW_CANDIDATE, sample.reviewStatus)
+        assertEquals(HER_SAMPLE_SOURCE_JSONL, sample.source)
     }
 
     @Test

@@ -116,7 +116,7 @@ internal data class HerDialogueSample(
     val rarity: Int = 1,
     /** candidate / approved / rejected；只有 approved 进入检索 */
     val reviewStatus: String = "candidate",
-    /** legacy_state / legacy_unknown / jsonl / manual / import 等 */
+    /** legacy_state/legacy_unknown/jsonl/manual/import；仅 manual 代表本地手动创建。 */
     val source: String = "manual",
     val lastUsedAt: Long? = null,
     val scopeId: String = "",

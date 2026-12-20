@@ -264,6 +264,7 @@ internal class PrologueHerStateCoordinator(
             "sample character instance mismatch"
         }
         val base = sample.copy(
+            source = HER_SAMPLE_SOURCE_LOCAL_MANUAL,
             characterInstanceId = state.characterInstanceId,
             reviewStatus = HER_SAMPLE_REVIEW_CANDIDATE,
             reviewedAt = null,
@@ -317,6 +318,9 @@ internal class PrologueHerStateCoordinator(
                 ?: error("sample not found")
             check(current.sampleClass == HER_SAMPLE_CLASS_UNKNOWN) {
                 "only unknown samples can be classified"
+            }
+            check(current.source == HER_SAMPLE_SOURCE_LOCAL_MANUAL) {
+                "only locally created manual samples can be classified"
             }
             check(current.provenanceEvidenceId == null) {
                 "unknown sample must not already have provenance"

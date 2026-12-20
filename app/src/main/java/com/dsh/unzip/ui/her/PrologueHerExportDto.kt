@@ -206,6 +206,7 @@ internal object PrologueHerExportMapper {
             targetLength = value.targetLength,
             behavior = value.behavior,
             rarity = value.rarity,
+            source = HER_SAMPLE_SOURCE_IMPORT,
             sampleClass = HER_SAMPLE_CLASS_UNKNOWN,
             privacyStatus = HER_PRIVACY_UNKNOWN,
             reviewStatus = HER_SAMPLE_REVIEW_CANDIDATE,

@@ -20,6 +20,9 @@ internal class PrologueHerSamplePolicy(
         if (evidence.characterInstanceId != sample.characterInstanceId) return false
         if (evidence.scopeId.isBlank() || evidence.scopeId != sample.scopeId) return false
         if (evidence.contentSha256 != sampleContentSha256(sample)) return false
+        if (evidence.sourceType == HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION &&
+            sample.source != HER_SAMPLE_SOURCE_LOCAL_MANUAL
+        ) return false
         return evidence.verifySignature(signer)
     }
 
@@ -167,6 +170,9 @@ internal class PrologueHerSamplePolicy(
     ): HerSampleProvenanceEvidence {
         require(sample.sampleClass in setOf(HER_SAMPLE_CLASS_CHARACTER, HER_SAMPLE_CLASS_PRIVATE)) {
             "owner manual evidence is only available for CHARACTER or PRIVATE"
+        }
+        require(sample.source == HER_SAMPLE_SOURCE_LOCAL_MANUAL) {
+            "owner manual evidence is only available for locally created samples"
         }
         val evidence = HerSampleProvenanceEvidence(
             sampleId = sample.id,

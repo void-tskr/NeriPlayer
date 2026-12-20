@@ -61,6 +61,7 @@ class PrologueHerExportDtoTest {
         assertEquals(HER_SAMPLE_CLASS_UNKNOWN, importedSample.sampleClass)
         assertEquals(HER_PRIVACY_UNKNOWN, importedSample.privacyStatus)
         assertEquals(HER_SAMPLE_REVIEW_CANDIDATE, importedSample.reviewStatus)
+        assertEquals(HER_SAMPLE_SOURCE_IMPORT, importedSample.source)
         assertEquals(HER_PROVENANCE_UNKNOWN, importedSample.provenanceStatus)
         assertEquals(null, importedSample.provenanceEvidenceId)
         assertTrue(imported.sampleEvidence.isEmpty())

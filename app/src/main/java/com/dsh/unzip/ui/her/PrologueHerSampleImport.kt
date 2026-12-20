@@ -7,7 +7,8 @@ import com.google.gson.JsonParser
 /**
  * 三种样本格式的兼容解析与原子合并。
  * A/A' 旧 JSONL（user/assistant）→ source=legacy_unknown、reviewStatus=candidate。
- * B/C 新格式（userText/herText）→ 缺失状态 candidate，已有状态不被自动提升。
+ * B/C 新格式（userText/herText）→ source=jsonl、reviewStatus=candidate。
+ * 输入中的 source 字段不会被信任，导入样本永远不能获得本地 manual 来源。
  */
 internal object PrologueHerSampleImport {
     internal data class ImportResult(
@@ -60,10 +61,13 @@ internal object PrologueHerSampleImport {
         val starred = bool("starred", "star") ?: false
         // Stage 3B: import never grants review approval. Owner must review in-app.
         val status = HER_SAMPLE_REVIEW_CANDIDATE
+        // Imported samples never claim local-manual origin, even if the JSONL
+        // supplies a "source" value. Local manual origin is assigned only by
+        // the Owner-facing local creation path.
         val source = if (legacyFormat) {
-            "legacy_unknown"
+            HER_SAMPLE_SOURCE_LEGACY_UNKNOWN
         } else {
-            string("source")?.trim()?.ifBlank { null } ?: "jsonl"
+            HER_SAMPLE_SOURCE_JSONL
         }
         return HerDialogueSample(
             id = string("id")?.trim()?.ifBlank { null } ?: newHerId("sample"),

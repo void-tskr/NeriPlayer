@@ -2,6 +2,7 @@ package com.dsh.unzip.ui.her
 
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -25,7 +26,8 @@ class PrologueHerStage3CClassificationTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val access = localAccess(coordinator)
         val sample = HerDialogueSample(id = "s-classify", userText = "u", herText = "h")
-        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "add") { it + sample } is HerStateCommitResult.Committed)
+        assertTrue(coordinator.createManualCharacterSample(access, "add", sample) is HerStateCommitResult.Committed)
+        assertEquals(HER_SAMPLE_SOURCE_LOCAL_MANUAL, snapshot(coordinator).dialogueSamples.single().source)
 
         val classified = coordinator.classifyCharacterSample(
             access = access,
@@ -58,6 +60,50 @@ class PrologueHerStage3CClassificationTest {
         assertEquals(afterClassify.sampleEvidence, afterReview.sampleEvidence)
         assertEquals(1, afterReview.sampleEvidence.size)
         assertTrue(PrologueHerSamplePolicy().isEligibleForInjection(afterReview, access, reviewedSample))
+    }
+
+    @Test
+    fun `owner manual evidence cannot verify a sample with imported source`() = runTest {
+        val base = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val private = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val sample = HerDialogueSample(
+            id = "imported-with-evidence",
+            userText = "u",
+            herText = "h",
+            source = HER_SAMPLE_SOURCE_JSONL,
+            characterInstanceId = base.characterInstanceId,
+            sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+            privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS,
+            scopeId = private.id,
+            reviewStatus = HER_SAMPLE_REVIEW_APPROVED,
+            reviewedAt = 1L,
+            reviewedBy = "owner",
+            reviewBasis = "test"
+        )
+        val evidence = HerSampleProvenanceEvidence(
+            sampleId = sample.id,
+            characterInstanceId = base.characterInstanceId,
+            scopeId = private.id,
+            sourceType = HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION,
+            sourceRef = "untrusted",
+            contentSha256 = sampleContentSha256(sample),
+            createdAt = 1L,
+            createdBy = "owner"
+        ).copySigned(signer)
+        val state = base.copy(
+            dialogueSamples = listOf(sample.copy(provenanceEvidenceId = evidence.evidenceId)),
+            sampleEvidence = listOf(evidence)
+        )
+
+        assertFalse(PrologueHerSamplePolicy().hasValidEvidence(
+            state,
+            state.dialogueSamples.single()
+        ))
+        assertFalse(PrologueHerSamplePolicy().isEligibleForInjection(
+            state,
+            localAccess(state),
+            state.dialogueSamples.single()
+        ))
     }
 
     @Test
@@ -122,6 +168,68 @@ class PrologueHerStage3CClassificationTest {
     }
 
     @Test
+    fun `jsonl import with spoofed manual source cannot be classified or reviewed into prompt`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        val imported = PrologueHerSampleImport.parseJsonl(
+            "{\"userText\":\"u\",\"herText\":\"h\",\"source\":\"manual\"}"
+        ).single()
+        assertEquals(HER_SAMPLE_SOURCE_JSONL, imported.source)
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "import") {
+            it + imported
+        } is HerStateCommitResult.Committed)
+
+        val classified = coordinator.classifyCharacterSample(
+            access = access,
+            characterInstanceId = access.characterInstanceId,
+            sampleId = imported.id,
+            sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+            privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS
+        )
+        assertTrue(classified is HerStateCommitResult.TransformFailed)
+        val reviewed = coordinator.reviewCharacterSample(
+            access = access,
+            characterInstanceId = access.characterInstanceId,
+            sampleId = imported.id,
+            decision = HER_SAMPLE_REVIEW_APPROVED,
+            basis = "imported no evidence"
+        )
+        assertTrue(reviewed is HerStateCommitResult.TransformFailed)
+        assertTrue(snapshot(coordinator).sampleEvidence.isEmpty())
+        assertTrue(PrologueHerRetrieval.selectSamples(
+            state = snapshot(coordinator),
+            access = access,
+            query = "u",
+            decision = HerDecision(),
+            queryVector = null
+        ).isEmpty())
+    }
+
+    @Test
+    fun `legacy unknown import cannot receive owner manual classification`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        val imported = PrologueHerSampleImport.parseJsonl(
+            "{\"user\":\"u\",\"assistant\":\"h\",\"source\":\"manual\"}"
+        ).single()
+        assertEquals(HER_SAMPLE_SOURCE_LEGACY_UNKNOWN, imported.source)
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "import") {
+            it + imported
+        } is HerStateCommitResult.Committed)
+
+        val classified = coordinator.classifyCharacterSample(
+            access = access,
+            characterInstanceId = access.characterInstanceId,
+            sampleId = imported.id,
+            sampleClass = HER_SAMPLE_CLASS_CHARACTER,
+            privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS
+        )
+
+        assertTrue(classified is HerStateCommitResult.TransformFailed)
+        assertTrue(snapshot(coordinator).sampleEvidence.isEmpty())
+    }
+
+    @Test
     fun `coordinator reload retries after a failed migration read`() = runTest {
         val expected = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
         var calls = 0
@@ -174,6 +282,14 @@ class PrologueHerStage3CClassificationTest {
         assertTrue(scopes.none { it.type == HER_SCOPE_TYPE_PRIVATE })
         assertEquals(listOf(HER_SCOPE_TYPE_GROUP), scopes.map { it.type })
     }
+
+    private fun localAccess(state: HerState): HerAccessContext =
+        (resolveScopeInState(
+            state,
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
 
     private suspend fun localAccess(coordinator: PrologueHerStateCoordinator): HerAccessContext {
         val state = snapshot(coordinator)
