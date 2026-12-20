@@ -38,7 +38,7 @@ class PrologueHerQqReliabilityCoordinatorTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val access = localAccess(coordinator)
         val msg = QqIncomingMessage("event-2", "open-1", "u", "msg-2", seq = 9L)
-        assertTrue(coordinator.acceptQqInbound(access, receipt(msg.eventId, msg.msgId, seq = msg.seq), msg.seq).accepted)
+        assertTrue(coordinator.acceptQqInbound(access, receipt(msg.eventId, msg.msgId, seq = 9L), msg.seq).accepted)
         val user = HerChatMessage(
             id = "user-local",
             role = "user",

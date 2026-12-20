@@ -15,7 +15,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 class PrologueQQClientGatewayTest {
     @Test
@@ -128,7 +127,6 @@ class PrologueQQClientGatewayTest {
 
         override fun send(bytes: ByteString): Boolean = true
         override fun close(code: Int, reason: String?): Boolean = true
-        override fun close(code: Int, reason: String?, timeout: Long, timeUnit: TimeUnit): Boolean = true
         override fun cancel() = Unit
     }
 }
