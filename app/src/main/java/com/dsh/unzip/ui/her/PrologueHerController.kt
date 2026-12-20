@@ -540,8 +540,9 @@ internal class PrologueHerController(context: Context) {
                     .ifBlank { baseState.settings.cloud.model },
                 embeddingModel = baseState.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
                 userInput = trimmed,
-                contextBefore = baseState.messages.takeLast(HER_CHAT_CONTEXT_TURNS)
-                    .map { it.toDebugMessage() },
+                // Never seed DebugTrace with unfiltered messages; it is filled only
+                // after localAccess() succeeds, using channel/conversation + Scope filters.
+                contextBefore = emptyList(),
                 dynamicStateBefore = baseState.dynamicState
             )
         } else null
@@ -559,9 +560,7 @@ internal class PrologueHerController(context: Context) {
             try {
                 val access = localAccess()
                     ?: throw IllegalStateException("本地业主读取权限不可用")
-                trace?.contextBefore = baseState.contextMessages(access)
-                    .takeLast(HER_CHAT_CONTEXT_TURNS)
-                    .map { it.toDebugMessage() }
+                trace?.contextBefore = debugContextBefore(baseState, access)
                 currentStage = "persist_user"
                 val initial = commitState("sendMessage.start") {
                     it.withMessage(userMessage).withMessage(assistantMessage)
@@ -1049,11 +1048,19 @@ internal class PrologueHerController(context: Context) {
         streamJob?.cancel()
         streamJob = null
         streaming = false
-        update { current ->
-            val localScope = current.localPrivateScopeId()
-            current.copy(messages = current.messages.filterNot {
-                it.scopeId == localScope
-            })
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
+                return@launch
+            }
+            val result = coordinator.updateWithAccess(
+                access = access,
+                reason = "clearMessages"
+            ) { current, currentAccess ->
+                current.clearContextMessages(currentAccess)
+            }
+            handleCommitResult(result)
         }
     }
 
@@ -1179,14 +1186,14 @@ internal class PrologueHerController(context: Context) {
         val inputMessages = promptInput.inputMessages
         val scopedMemories = promptInput.scopedMemories
         val scopedEvents = promptInput.scopedEvents
-        val sourceMessage = promptInput.sourceMessage
         val transcript = promptInput.transcript
         if (transcript.isBlank()) return if (auto) null else "没有可整理的对话"
         val existing = promptInput.existing
         val events = promptInput.events
         val system = "你负责从对话中提取长期记忆和经历事件。只输出一个 JSON 对象，不要 Markdown，不要解释。格式：" +
-            "{\"memories\":[{\"kind\":\"fact|preference|event|relationship|promise|intention\",\"content\":\"一句中文事实\",\"importance\":1-5}]," +
-            "\"events\":[{\"summary\":\"一件发生过的事\",\"importance\":1-5}]}。" +
+            "{\"memories\":[{\"kind\":\"fact|preference|event|relationship|promise|intention\",\"content\":\"一句中文事实\",\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]," +
+            "\"events\":[{\"summary\":\"一件发生过的事\",\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]}。" +
+            "输入消息以 [消息ID] 开头。sourceMessageIds 只能填写本次输入中出现的 ID；无法确定来源就留空数组，不要猜测。" +
             "只提取对以后聊天有用、由用户亲口说或双方明确约定的事；不要编造。没有就返回空数组。"
         val prompt = buildString {
             append("已有记忆（不要重复）：\n").append(existing.ifBlank { "（无）" }).append("\n\n")
@@ -1201,6 +1208,15 @@ internal class PrologueHerController(context: Context) {
             ?: return if (auto) null else "整理失败：返回格式不正确"
         val memoryArray = obj.getAsJsonArray("memories") ?: com.google.gson.JsonArray()
         val eventArray = obj.getAsJsonArray("events") ?: com.google.gson.JsonArray()
+        fun extractionSource(item: com.google.gson.JsonObject): HerExtractionSource {
+            val array = item.get("sourceMessageIds")
+                ?.takeIf { it.isJsonArray }
+                ?.asJsonArray
+            val rawIds = array?.mapNotNull { element ->
+                if (element.isJsonPrimitive) element.asString else null
+            } ?: emptyList()
+            return PrologueHerExtractionSources.resolve(rawIds, inputMessages)
+        }
         val existingTexts = scopedMemories.map { it.content }.toMutableSet()
         val additions = ArrayList<HerMemory>()
         for (element in memoryArray) {
@@ -1209,17 +1225,18 @@ internal class PrologueHerController(context: Context) {
             val content = item.get("content")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
             if (content.isBlank() || content in existingTexts) continue
             existingTexts += content
+            val source = extractionSource(item)
             additions += HerMemory(
                 kind = item.get("kind")?.takeIf { !it.isJsonNull }?.asString
                     ?.let(::normalizeMemoryKind) ?: "fact",
                 content = content.take(300),
                 importance = item.get("importance")?.takeIf { !it.isJsonNull }?.asInt?.coerceIn(1, 5) ?: 3,
-                sourceMessageId = sourceMessage?.id,
+                sourceMessageId = source.primaryMessageId,
                 occurredAt = System.currentTimeMillis(),
                 scopeId = access.scopeId ?: "",
-                sourceChannelId = sourceMessage?.channelId ?: access.channelId,
-                sourceConversationId = sourceMessage?.conversationId ?: access.channelId,
-                sourceMessageIds = listOfNotNull(sourceMessage?.id),
+                sourceChannelId = source.channelId,
+                sourceConversationId = source.conversationId,
+                sourceMessageIds = source.messageIds,
                 confidence = 0.8f,
                 userConfirmed = false
             )
@@ -1233,15 +1250,16 @@ internal class PrologueHerController(context: Context) {
             val summary = item.get("summary")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
             if (summary.isBlank() || summary in existingEventTexts) continue
             existingEventTexts += summary
+            val source = extractionSource(item)
             eventAdditions += HerEvent(
                 occurredAt = System.currentTimeMillis(),
                 summary = summary.take(300),
                 importance = item.get("importance")?.takeIf { !it.isJsonNull }?.asInt?.coerceIn(1, 5) ?: 3,
-                sourceMessageId = sourceMessage?.id,
+                sourceMessageId = source.primaryMessageId,
                 scopeId = access.scopeId ?: "",
-                sourceChannelId = sourceMessage?.channelId ?: access.channelId,
-                sourceConversationId = sourceMessage?.conversationId ?: access.channelId,
-                sourceMessageIds = listOfNotNull(sourceMessage?.id)
+                sourceChannelId = source.channelId,
+                sourceConversationId = source.conversationId,
+                sourceMessageIds = source.messageIds
             )
             if (eventAdditions.size >= 8) break
         }

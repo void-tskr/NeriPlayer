@@ -21,7 +21,6 @@ internal data class HerExtractionPromptInput(
     val inputMessages: List<HerChatMessage>,
     val scopedMemories: List<HerMemory>,
     val scopedEvents: List<HerEvent>,
-    val sourceMessage: HerChatMessage?,
     val transcript: String,
     val existing: String,
     val events: String
@@ -82,10 +81,10 @@ internal object PrologueHerScopePrompt {
         val inputMessages = state.scopedMessages(access)
         val scopedMemories = state.scopedMemories(access)
         val scopedEvents = state.scopedEvents(access)
-        val sourceMessage = inputMessages.lastOrNull()
         val transcript = inputMessages.takeLast(if (auto) 16 else 24)
             .joinToString("\n") {
-                (if (it.role == "user") "用户" else "她") + "：" + it.content
+                "[${it.id}] " +
+                    (if (it.role == "user") "用户" else "她") + "：" + it.content
             }.take(8_000)
         val existing = scopedMemories.takeLast(20).joinToString("\n") { "- ${it.content}" }
         val events = scopedEvents.takeLast(10).joinToString("\n") { "- ${it.summary}" }
@@ -93,7 +92,6 @@ internal object PrologueHerScopePrompt {
             inputMessages = inputMessages,
             scopedMemories = scopedMemories,
             scopedEvents = scopedEvents,
-            sourceMessage = sourceMessage,
             transcript = transcript,
             existing = existing,
             events = events

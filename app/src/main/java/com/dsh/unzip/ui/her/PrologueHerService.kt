@@ -398,9 +398,7 @@ class PrologueHerService : Service() {
                         .ifBlank { base.settings.cloud.model },
                     embeddingModel = base.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
                     userInput = content,
-                    contextBefore = base.contextMessages(access)
-                        .takeLast(HER_CHAT_CONTEXT_TURNS)
-                        .map { it.toDebugMessage() },
+                    contextBefore = debugContextBefore(base, access),
                     dynamicStateBefore = base.dynamicState
                 )
             } else null

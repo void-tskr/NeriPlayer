@@ -64,3 +64,24 @@ internal fun HerState.scopedMessages(access: HerAccessContext): List<HerChatMess
     messages.filter {
         it.scopeId == access.scopeId && access.canReadScope(it.scopeId)
     }
+
+/**
+ * Debug/trace context is never populated until an AccessContext has been resolved.
+ * A missing, stale or unresolvable AccessContext therefore yields an empty list.
+ */
+internal fun debugContextBefore(
+    state: HerState,
+    access: HerAccessContext?
+): List<HerDebugMessage> {
+    if (access == null) return emptyList()
+    if (validateAccessInState(state, access) !is HerAccessValidation.Valid) return emptyList()
+    return state.contextMessages(access)
+        .takeLast(HER_CHAT_CONTEXT_TURNS)
+        .map { it.toDebugMessage() }
+}
+
+/** Clear exactly one authorized channel/conversation, never the shared private Scope. */
+internal fun HerState.clearContextMessages(access: HerAccessContext): HerState {
+    val ids = contextMessages(access).map { it.id }.toSet()
+    return copy(messages = messages.filterNot { it.id in ids })
+}

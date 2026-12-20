@@ -191,7 +191,6 @@ class PrologueHerScopeReadTest {
         assertFalse("group-memory-text" in extraction.existing)
         assertFalse("group-event-text" in extraction.events)
         assertFalse("group-diary-text" in extraction.transcript)
-        assertEquals("private-message", extraction.sourceMessage?.id)
         assertEquals(listOf("private-memory"), reflection.memories.map { it.id })
         assertEquals(listOf("private-event"), reflection.events.map { it.id })
     }
@@ -231,6 +230,83 @@ class PrologueHerScopeReadTest {
         assertEquals(access.scopeId, persisted.diaries.first { it.id == diary.id }.scopeId)
         assertEquals(access.scopeId, persisted.reflections.first { it.id == reflection.id }.scopeId)
         assertEquals(access.scopeId, persisted.selfVersions.first { it.id == selfVersion.id }.scopeId)
+    }
+
+    @Test
+    fun `local debug context is empty until authorized and excludes qq group`() = runTest {
+        val state = contextState()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val local = localAccess(coordinator, state)
+
+        val authorized = debugContextBefore(state, local)
+        val unauthorized = debugContextBefore(state, null)
+
+        assertEquals(listOf("local"), authorized.map { it.content })
+        assertTrue(unauthorized.isEmpty())
+        assertTrue(state.messages.any { it.id == "qq-message" })
+        assertTrue(state.messages.any { it.id == "group-message" })
+    }
+
+    @Test
+    fun `revoked local access yields empty debug context`() = runTest {
+        val state = contextState()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val local = localAccess(coordinator, state)
+        val localBinding = state.identity.bindings.first {
+            it.channelId == state.identity.channels.first { channel ->
+                channel.channelType == HER_CHANNEL_LOCAL
+            }.id
+        }
+
+        assertTrue(coordinator.revokeBinding(local, localBinding.id, "test") is HerStateCommitResult.Committed)
+        val revoked = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertTrue(debugContextBefore(revoked, local).isEmpty())
+        assertTrue(debugContextBefore(revoked, null).isEmpty())
+    }
+
+    @Test
+    fun `clear local conversation keeps qq and other local conversation`() = runTest {
+        val state = contextState()
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val local = localAccess(coordinator, state)
+
+        val result = coordinator.updateWithAccess(local, reason = "clearMessages") { current, access ->
+            current.clearContextMessages(access)
+        }
+
+        assertTrue(result is HerStateCommitResult.Committed)
+        val ids = storage.persistedState.messages.map { it.id }.toSet()
+        assertFalse("local-message" in ids)
+        assertTrue("qq-message" in ids)
+        assertTrue("group-message" in ids)
+        assertTrue("local-other-conversation" in ids)
+    }
+
+    @Test
+    fun `extraction source mapping never defaults to the last message`() = runTest {
+        val state = contextState()
+        val local = localAccess(PrologueHerStateCoordinator(FakeStorage(state)), state)
+        val extraction = PrologueHerScopePrompt.extractionInput(state, local, auto = false, query = "")
+        val localMessages = state.scopedMessages(local)
+        val lastId = localMessages.last().id
+
+        val absent = PrologueHerExtractionSources.resolve(emptyList(), localMessages)
+        val unknown = PrologueHerExtractionSources.resolve(listOf("missing-id"), localMessages)
+        val verified = PrologueHerExtractionSources.resolve(
+            listOf("local-message", "missing-id"),
+            localMessages
+        )
+
+        assertTrue(absent.messageIds.isEmpty())
+        assertEquals(null, absent.primaryMessageId)
+        assertEquals("", absent.channelId)
+        assertEquals("", absent.conversationId)
+        assertTrue(unknown.messageIds.isEmpty())
+        assertEquals(listOf("local-message"), verified.messageIds)
+        assertEquals("local-message", verified.primaryMessageId)
+        assertTrue("[local-message]" in extraction.transcript)
+        assertFalse(lastId in absent.messageIds)
     }
 
     @Test
@@ -388,10 +464,12 @@ class PrologueHerScopeReadTest {
     }
 
     private fun contextState(): HerState {
-        val withQq = addVerifiedQq(bootstrap(), "openid-owner")
+        val withQq = addGroup(addVerifiedQq(bootstrap(), "openid-owner"), "group-openid")
         val localChannel = withQq.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
         val qqChannel = withQq.identity.channels.first { it.channelType == HER_CHANNEL_QQ_PRIVATE }
+        val groupChannel = withQq.identity.channels.first { it.channelType == HER_CHANNEL_QQ_GROUP }
         val privateScope = withQq.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val groupScope = withQq.identity.scopes.first { it.type == HER_SCOPE_TYPE_GROUP }
         return withQq.copy(
             messages = listOf(
                 HerChatMessage(
@@ -407,6 +485,13 @@ class PrologueHerScopeReadTest {
                     scopeId = privateScope.id,
                     channelId = qqChannel.id,
                     conversationId = qqChannel.id
+                ),
+                HerChatMessage(
+                    id = "group-message",
+                    content = "group",
+                    scopeId = groupScope.id,
+                    channelId = groupChannel.id,
+                    conversationId = groupChannel.id
                 ),
                 HerChatMessage(
                     id = "local-other-conversation",
