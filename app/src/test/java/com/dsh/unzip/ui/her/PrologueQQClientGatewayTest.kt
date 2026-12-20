@@ -14,6 +14,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class PrologueQQClientGatewayTest {
     @Test
@@ -113,7 +114,7 @@ class PrologueQQClientGatewayTest {
     fun `op9 clear failure keeps memory and disk session aligned`() = runTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val attempts = ArrayList<HerQqGatewaySession?>()
-        var clearSucceeds = false
+        var mode = 0
         val client = PrologueQQClient(
             appId = "app",
             appSecret = "secret",
@@ -122,7 +123,12 @@ class PrologueQQClientGatewayTest {
             onMessage = { true },
             onGatewaySession = { value ->
                 attempts += value
-                if (value == null) clearSucceeds else true
+                when {
+                    value != null -> true
+                    mode == 0 -> throw IOException("disk full")
+                    mode == 1 -> false
+                    else -> true
+                }
             },
             onGatewaySeq = { true }
         )
@@ -130,11 +136,15 @@ class PrologueQQClientGatewayTest {
         client.handlePayload(socket, hello(10_000), "token")
 
         client.handlePayload(socket, """{"op":9,"d":false}""", "token")
-
         assertNotNull(client.currentSessionForTest())
         assertEquals(4L, client.currentLastSeqForTest())
 
-        clearSucceeds = true
+        mode = 1
+        client.handlePayload(socket, """{"op":9,"d":false}""", "token")
+        assertNotNull(client.currentSessionForTest())
+        assertEquals(4L, client.currentLastSeqForTest())
+
+        mode = 2
         client.handlePayload(socket, """{"op":9,"d":false}""", "token")
         assertNull(client.currentSessionForTest())
         assertNull(client.currentLastSeqForTest())

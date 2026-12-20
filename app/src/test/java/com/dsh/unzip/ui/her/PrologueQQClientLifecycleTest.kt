@@ -89,6 +89,41 @@ class PrologueQQClientLifecycleTest {
     }
 
     @Test
+    fun `stop during gateway acquisition never creates a socket`() = runTest {
+        val sockets = ArrayList<FakeWebSocket>()
+        val listeners = ArrayList<WebSocketListener>()
+        val gatewayGate = CompletableDeferred<Unit>()
+        val client = PrologueQQClient(
+            appId = "app",
+            appSecret = "secret",
+            scope = this,
+            frameDispatcher = Dispatchers.Unconfined,
+            tokenProvider = { "token" },
+            gatewayProvider = {
+                gatewayGate.await()
+                "wss://fake"
+            },
+            socketFactory = { _, listener ->
+                val socket = FakeWebSocket()
+                sockets += socket
+                listeners += listener
+                socket
+            },
+            onMessage = { true }
+        )
+        client.start()
+        runCurrent()
+        assertTrue(sockets.isEmpty())
+
+        client.stop()
+        gatewayGate.complete(Unit)
+        runCurrent()
+
+        assertTrue(sockets.isEmpty())
+        assertTrue(listeners.isEmpty())
+    }
+
+    @Test
     fun `websocket callback returns while message persistence is suspended`() = runBlocking {
         val sockets = ArrayList<FakeWebSocket>()
         val listeners = ArrayList<WebSocketListener>()

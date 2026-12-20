@@ -77,7 +77,7 @@ internal fun nextQqReliabilityScanDelayMs(
                 receipt.status == HER_QQ_INBOX_STATUS_RETRYABLE) &&
             receipt.eventId !in queuedInbox
         ) {
-            consider(now + 2_000L)
+            consider(now + 5_000L)
         }
     }
     state.qqOutbox.forEach { record ->
@@ -85,7 +85,7 @@ internal fun nextQqReliabilityScanDelayMs(
             HER_QQ_OUTBOX_STATUS_PENDING,
             HER_QQ_OUTBOX_STATUS_RETRYABLE -> {
                 if (record.id !in queuedOutbox) {
-                    consider(maxOf(now + 1_000L, record.nextAttemptAt ?: now))
+                    consider(maxOf(now + 5_000L, record.nextAttemptAt ?: now))
                 }
             }
             HER_QQ_OUTBOX_STATUS_SENDING -> {

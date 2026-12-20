@@ -1,3 +1,4 @@
+@file:OptIn(ExperimentalCoroutinesApi::class)
 package com.dsh.unzip.ui.her
 
 import kotlinx.coroutines.CancellationException
@@ -159,16 +160,25 @@ internal class PrologueQQClient(
         val myGeneration = ++generation
         try {
             val access = acquireToken()
+            if (!running || myGeneration != generation) return
             val gateway = currentSession?.takeIf {
                 it.sessionId.isNotBlank() && it.resumeUrl.isNotBlank() &&
                     it.lastSeq != null
             }?.resumeUrl ?: acquireGateway(access)
+            if (!running || myGeneration != generation) return
             val request = Request.Builder().url(gateway).build()
             val listener = listener(myGeneration, access)
             val socket = socketFactory?.invoke(request, listener)
                 ?: websocketHttp.newWebSocket(request, listener)
+            if (!running || myGeneration != generation) {
+                // stop()/reload happened while connecting: never leave this socket alive.
+                runCatching { socket.close(1000, "stale") }
+                return
+            }
             webSocket = socket
             onStatus("connecting")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             onStatus("连接失败：${e.message ?: "未知错误"}")
             scheduleReconnect(myGeneration)

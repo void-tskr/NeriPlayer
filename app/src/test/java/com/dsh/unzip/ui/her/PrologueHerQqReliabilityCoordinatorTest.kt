@@ -215,6 +215,37 @@ class PrologueHerQqReliabilityCoordinatorTest {
         assertEquals(null, coordinator.claimQqOutbox(access, outbox.id).record)
     }
 
+    @Test
+    fun `failed completion can be immediately replaced by UNKNOWN without resending`() = runTest {
+        val storage = FakeStorage(bootstrap())
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        assertTrue(coordinator.acceptQqInbound(
+            access, receipt("event-fallback", "msg-fallback", seq = 17L), 17L
+        ).accepted)
+        val outbox = outbox("reply:event-fallback", "open-1", "reply")
+        assertTrue(coordinator.appendQqPrivateReplyAndOutbox(
+            access,
+            "event-fallback",
+            HerChatMessage(id = "assistant-fallback", content = "reply", role = "assistant", source = "qq"),
+            outbox
+        ) is HerStateCommitResult.Committed)
+        assertNotNull(coordinator.claimQqOutbox(access, outbox.id).record)
+        storage.failSaves = true
+        assertTrue(coordinator.completeQqOutbox(
+            access, outbox.id, HER_QQ_OUTBOX_STATUS_SENT, externalMessageId = "qq-id"
+        ) is HerStateCommitResult.PersistFailed)
+        storage.failSaves = false
+
+        assertTrue(coordinator.completeQqOutbox(
+            access, outbox.id, HER_QQ_OUTBOX_STATUS_UNKNOWN, error = "completion persistence failed"
+        ) is HerStateCommitResult.Committed)
+
+        val record = snapshot(coordinator).qqOutbox.single()
+        assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, record.status)
+        assertEquals(null, coordinator.claimQqOutbox(access, outbox.id).record)
+    }
+
     private fun receipt(eventId: String, msgId: String, seq: Long) = HerQqInboxReceipt(
         eventId = eventId,
         msgId = msgId,

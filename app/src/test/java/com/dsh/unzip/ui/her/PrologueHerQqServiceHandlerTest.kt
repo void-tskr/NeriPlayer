@@ -118,7 +118,7 @@ class PrologueHerQqServiceHandlerTest {
             )
         )
         assertEquals(
-            20_000L,
+            HER_QQ_OUTBOX_SENDING_STALE_MS - 100_000L,
             nextQqReliabilityScanDelayMs(
                 HerState(qqOutbox = listOf(sending)),
                 emptySet(),
