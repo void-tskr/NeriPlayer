@@ -163,6 +163,42 @@ class PrologueHerStage3BSampleSecurityTest {
     }
 
     @Test
+    fun `import normalization downgrades approved samples and strips evidence`() {
+        val base = bootstrap()
+        val private = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val sample = HerDialogueSample(
+            id = "imported",
+            characterInstanceId = base.characterInstanceId,
+            sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+            privacyStatus = HER_PRIVACY_CONTAINS_PRIVATE_FACTS,
+            scopeId = private.id,
+            reviewStatus = HER_SAMPLE_REVIEW_APPROVED,
+            reviewedAt = 1L,
+            reviewedBy = "owner",
+            reviewBasis = "old import",
+            provenanceStatus = HER_PROVENANCE_VERIFIED,
+            provenanceEvidenceId = "old-evidence"
+        )
+        val normalized = normalizeImportedState(base.copy(dialogueSamples = listOf(sample)))
+
+        assertEquals(HER_STAGE3B_SCHEMA_VERSION, normalized.schemaVersion)
+        assertEquals(HER_SAMPLE_CLASS_UNKNOWN, normalized.dialogueSamples.single().sampleClass)
+        assertEquals(HER_SAMPLE_REVIEW_CANDIDATE, normalized.dialogueSamples.single().reviewStatus)
+        assertEquals(HER_PROVENANCE_UNKNOWN, normalized.dialogueSamples.single().provenanceStatus)
+        assertEquals(null, normalized.dialogueSamples.single().provenanceEvidenceId)
+        assertTrue(normalized.sampleEvidence.isEmpty())
+    }
+
+    @Test
+    fun `sample JSONL import never preserves approved`() {
+        val sample = PrologueHerSampleImport.parseJsonl(
+            "{\"userText\":\"u\",\"herText\":\"h\",\"reviewStatus\":\"approved\"}"
+        ).single()
+
+        assertEquals(HER_SAMPLE_REVIEW_CANDIDATE, sample.reviewStatus)
+    }
+
+    @Test
     fun `review cannot grant unknown sample approval or overwrite provenance`() = runTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val access = localAccess(coordinator)

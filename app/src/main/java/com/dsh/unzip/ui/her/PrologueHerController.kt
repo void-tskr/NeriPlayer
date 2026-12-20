@@ -1004,71 +1004,20 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
-    /** 后台补算文档向量；不在普通聊天的固定调用计数内。 */
-    private suspend fun backfillVectors(snapshot: HerState) {
+    /** 后台补算文档向量；不会为任何未通过 SamplePolicy 的样本建立缓存。 */
+    private suspend fun backfillVectors(snapshot: HerState, allowEmptySave: Boolean = true) {
         val cloud = snapshot.settings.cloud
         if (!cloud.embeddingEnabled || cloud.embeddingModel.isBlank()) return
         val model = cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
         val cache = PrologueHerStores.vectorCache
-        val policy = PrologueHerSamplePolicy()
-        val eligibleSamples = snapshot.dialogueSamples.filter {
-            policy.isEligibleForVectorBuild(snapshot, it)
-        }
-        val eligibleSampleIds = eligibleSamples.mapTo(HashSet()) { it.id }
-        val missing = ArrayList<Triple<String, Pair<String, String>, String>>() // type, (id,hash), text
-        snapshot.memories.filter { it.content.isNotBlank() && it.supersededBy.isNullOrBlank() }
-            .forEach { memory ->
-                val hash = PrologueHerVector.memoryHash(memory)
-                if (PrologueHerVector.vectorFor(cache, "memory", memory.id, hash) == null) {
-                    missing += Triple("memory", memory.id to hash, memory.content)
-                }
-            }
-        snapshot.events.filter { it.summary.isNotBlank() }.forEach { event ->
-            val hash = PrologueHerVector.eventHash(event)
-            if (PrologueHerVector.vectorFor(cache, "event", event.id, hash) == null) {
-                missing += Triple("event", event.id to hash, event.summary)
-            }
-        }
-        eligibleSamples.forEach { sample ->
-            val hash = PrologueHerVector.sampleHash(sample)
-            if (PrologueHerVector.vectorFor(cache, "sample", sample.id, hash, hash) == null) {
-                missing += Triple("sample", sample.id to hash, sample.userText + "\n" + sample.herText)
-            }
-        }
-        if (missing.isEmpty()) return
-        val batch = missing.take(32)
-        val vectors = PrologueHerVector.embedBatch(snapshot, apiKey, batch.map { it.third }) ?: return
-        if (vectors.size != batch.size) return
-        val dimension = vectors.firstOrNull()?.size ?: 0
-        if (dimension <= 0) return
-        val validEntries = cache.entries.filter {
-            it.targetType in setOf("memory", "event", "sample") &&
-                it.vector.size == dimension &&
-                it.cacheVersion == HER_VECTOR_CACHE_VERSION &&
-                (it.targetType != "sample" || it.id in eligibleSampleIds)
-        }.toMutableList()
-        batch.forEachIndexed { index, item ->
-            val type = item.first
-            val idHash = item.second
-            validEntries.removeAll { it.targetType == type && it.id == idHash.first }
-            validEntries += HerVectorEntry(
-                id = idHash.first,
-                targetType = type,
-                contentHash = idHash.second,
-                generatedAt = System.currentTimeMillis(),
-                cacheVersion = HER_VECTOR_CACHE_VERSION,
-                vector = vectors[index],
-                policyHash = if (type == "sample") idHash.second else "",
-                scopeId = if (type == "sample") snapshot.dialogueSamples.firstOrNull { it.id == idHash.first }?.scopeId.orEmpty() else "",
-                characterInstanceId = if (type == "sample") snapshot.characterInstanceId else ""
-            )
-        }
-        val updated = HerVectorCache(
-            schemaVersion = HER_VECTOR_SCHEMA_VERSION,
-            embeddingModel = model,
-            dimension = dimension,
-            entries = validEntries
-        )
+        val updated = PrologueHerVectorBackfill.build(
+            state = snapshot,
+            current = cache,
+            model = model
+        ) { texts ->
+            PrologueHerVector.embedBatch(snapshot, apiKey, texts)
+        }.getOrNull() ?: return
+        if (updated.entries.isEmpty() && !allowEmptySave) return
         if (PrologueHerStore.saveVectors(appContext, updated)) {
             PrologueHerStores.vectorCache = updated
         }
@@ -1092,7 +1041,7 @@ internal class PrologueHerController(context: Context) {
                         embeddingModel = snapshot.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
                     )
                     try {
-                        backfillVectors(snapshot)
+                        backfillVectors(snapshot, allowEmptySave = false)
                         if (PrologueHerStores.vectorCache.entries.isEmpty()) {
                             PrologueHerStores.vectorCache = previous
                             error("向量没有生成出来，请检查 Embedding 配置")
