@@ -123,7 +123,7 @@ internal object PrologueHerMigration {
         val normalized = PrologueHerIdentityBootstrap.ensureLocalIdentity(migrated)
         return if (needsLegacyMigration) {
             PrologueHerLegacyMigration.migrate(
-                state = normalized,
+                input = normalized,
                 migrationId = migrationId,
                 backupRef = backupRef,
                 startedAt = startedAt,
