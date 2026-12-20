@@ -25,7 +25,7 @@ internal object PrologueHerStore {
     private const val VECTORS_NAME = "vectors.enc"
     private const val BACKUP_DIR = "backup"
     private const val EXPORT_FORMAT = "prologue-her-export"
-    private const val EXPORT_VERSION = 2
+    private const val EXPORT_VERSION = HER_EXPORT_VERSION
 
     private val gson = GsonBuilder().disableHtmlEscaping().create()
     private val prettyGson = GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create()
@@ -152,7 +152,7 @@ internal object PrologueHerStore {
                 runCatching {
                     ZipOutputStream(output.buffered()).use { zip ->
                         val manifest = org.json.JSONObject()
-                            .put("format", EXPORT_FORMAT)
+                            .put("format", HER_EXPORT_FORMAT)
                             .put("version", EXPORT_VERSION)
                             .put("schemaVersion", state.schemaVersion)
                             .put("exportedAt", System.currentTimeMillis())
@@ -160,7 +160,7 @@ internal object PrologueHerStore {
                         zip.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
                         zip.closeEntry()
                         zip.putNextEntry(ZipEntry("her.json"))
-                        zip.write(prettyGson.toJson(state).toByteArray(Charsets.UTF_8))
+                        zip.write(prettyGson.toJson(PrologueHerExportMapper.toExport(state)).toByteArray(Charsets.UTF_8))
                         zip.closeEntry()
                     }
                 }.isSuccess
