@@ -133,7 +133,16 @@ internal class PrologueHerStateRepository(
             )
         }
         val backupFile = prepared.getOrNull()
-        val migrationId = newHerId("mig")
+        val journal = migrationAuditStore.read().getOrElse {
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = it
+            )
+        }
+        val migrationId = journal.current?.takeIf { it.status == HER_MIGRATION_STATUS_FAILED }?.id
+            ?: newHerId("mig")
+        val excluded = journal.exclusions.filter { it.migrationId == migrationId }
         val startedAt = System.currentTimeMillis()
         val startedAudit = runCatching {
             migrationAuditStore.begin(
@@ -155,7 +164,8 @@ internal class PrologueHerStateRepository(
                 state = state,
                 migrationId = migrationId,
                 backupRef = backupFile?.name,
-                startedAt = startedAt
+                startedAt = startedAt,
+                exclusions = excluded
             )
         }.getOrElse {
             migrationAuditStore.fail(startedAudit, it.message ?: "migration build failed")
@@ -215,6 +225,17 @@ internal class PrologueHerStateRepository(
                 from = decoded.schemaVersion,
                 to = HER_SCHEMA_VERSION,
                 cause = IllegalStateException("migration readback mismatch restored=$restored")
+            )
+        }
+        val targetFailures = excluded.map { exclusion ->
+            exclusion to verifyExclusionTargetSet(readback, exclusion, state)
+        }.filterNot { it.second == HER_EXCLUSION_TARGET_FULLY_APPLIED }
+        if (targetFailures.isNotEmpty()) {
+            migrationAuditStore.fail(startedAudit, "exclusion target verification failed")
+            return HerStateReadResult.MigrationFailed(
+                from = decoded.schemaVersion,
+                to = HER_SCHEMA_VERSION,
+                cause = IllegalStateException("exclusion target verification failed: ${targetFailures.size}")
             )
         }
         val audit = migrated.migrationAudits.lastOrNull { it.id == migrationId }

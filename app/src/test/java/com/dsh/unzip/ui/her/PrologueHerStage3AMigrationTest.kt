@@ -84,6 +84,49 @@ class PrologueHerStage3AMigrationTest {
     }
 
     @Test
+    fun `migration applies an exclusion target set and writes verifiable summary`() {
+        val base = legacyState()
+        val localChannel = base.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val privateScope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val excludedMessage = HerChatMessage(
+            id = "m-excluded",
+            content = "目标",
+            channelId = localChannel.id,
+            conversationId = "c-excluded",
+            scopeId = privateScope.id,
+            source = "local"
+        )
+        val keptMessage = excludedMessage.copy(id = "m-kept", content = "保留")
+        val state = base.copy(messages = listOf(excludedMessage, keptMessage))
+        val exclusion = HerMigrationExclusionAudit(
+            exclusionId = "ex-mig",
+            migrationId = "mig-ex",
+            originalType = "message",
+            originalId = excludedMessage.id,
+            exportFileSha256 = "export-sha",
+            exportVerification = "verified",
+            ownerConfirmedAt = 1L,
+            reason = "capacity",
+            targetRecordKeys = listOf("message:${excludedMessage.id}")
+        )
+
+        val migrated = PrologueHerLegacyMigration.migrate(
+            state,
+            migrationId = "mig-ex",
+            now = 100L,
+            exclusions = listOf(exclusion)
+        )
+
+        assertEquals(listOf("m-kept"), migrated.messages.map { it.id })
+        assertEquals(listOf("ex-mig"), migrated.migrationAudits.single().exclusionIds)
+        assertEquals(exclusion.targetSetSha256, migrated.migrationAudits.single().excludedTargetSetSha256)
+        assertEquals(
+            HER_EXCLUSION_TARGET_FULLY_APPLIED,
+            verifyExclusionTargetSet(migrated, exclusion, state)
+        )
+    }
+
+    @Test
     fun `legacy state revision and global epoch advance once`() {
         val base = legacyState()
         val migrated = PrologueHerLegacyMigration.migrate(base, migrationId = "mig-rev", now = 100L)

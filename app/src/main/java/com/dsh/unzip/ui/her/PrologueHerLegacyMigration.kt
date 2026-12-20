@@ -33,12 +33,33 @@ internal object PrologueHerLegacyMigration {
             state.examples.isNotEmpty()
 
     fun migrate(
-        state: HerState,
+        input: HerState,
         migrationId: String = newHerId("mig"),
         backupRef: String? = null,
         startedAt: Long = System.currentTimeMillis(),
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        exclusions: List<HerMigrationExclusionAudit> = emptyList()
     ): HerState {
+        val excludedKeys = exclusions.flatMap { it.targetRecordKeys }.toSet()
+        val missingTarget = exclusions.flatMap { it.targetRecordKeys }.firstOrNull { key ->
+            val type = key.substringBefore(':', "")
+            val id = key.substringAfter(':', "")
+            type.isBlank() || id.isBlank() || !herRecordExistsInState(input, type, id)
+        }
+        check(missingTarget == null) { "EXCLUSION_TARGET_MISSING:$missingTarget" }
+        check(exclusions.all { it.targetSetSha256 == exclusionTargetSetSha256(it.targetRecordKeys) }) {
+            "EXCLUSION_TARGET_SET_DIGEST_MISMATCH"
+        }
+        val state = input.copy(
+            messages = input.messages.filterNot { "message:${it.id}" in excludedKeys },
+            memories = input.memories.filterNot { "memory:${it.id}" in excludedKeys },
+            events = input.events.filterNot { "event:${it.id}" in excludedKeys },
+            diaries = input.diaries.filterNot { "diary:${it.id}" in excludedKeys },
+            reflections = input.reflections.filterNot { "reflection:${it.id}" in excludedKeys },
+            selfVersions = input.selfVersions.filterNot { "selfVersion:${it.id}" in excludedKeys },
+            dialogueSamples = input.dialogueSamples.filterNot { "sample:${it.id}" in excludedKeys },
+            quarantine = input.quarantine.filterNot { "quarantine:${it.id}" in excludedKeys }
+        )
         val identity = state.identity
         val characterId = state.characterInstanceId
         val scopes = identity.scopes
@@ -417,7 +438,11 @@ internal object PrologueHerLegacyMigration {
             startedAt = startedAt,
             completedAt = now,
             counts = "private=$privateRecordCount,group=$groupRecordCount,quarantine=${quarantined.size}",
-            quarantineCount = quarantined.size
+            quarantineCount = quarantined.size,
+            exclusionIds = exclusions.map { it.exclusionId },
+            excludedTargetSetSha256 = exclusions.takeIf { it.isNotEmpty() }?.let {
+                exclusionTargetSetSha256(it.flatMap { audit -> audit.targetRecordKeys })
+            }
         )
 
         return state.copy(

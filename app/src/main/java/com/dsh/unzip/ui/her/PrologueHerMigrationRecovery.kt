@@ -21,10 +21,10 @@ internal fun verifyExclusionTargetSet(
         type to id
     }
     if (targets.isEmpty()) return HER_EXCLUSION_TARGET_UNVERIFIABLE
-    if (previousState != null && targets.any { recordExists(previousState, it.first, it.second).not() }) {
+    if (previousState != null && targets.any { !herRecordExistsInState(previousState, it.first, it.second) }) {
         return HER_EXCLUSION_TARGET_UNVERIFIABLE
     }
-    val present = targets.count { recordExists(state, it.first, it.second) }
+    val present = targets.count { herRecordExistsInState(state, it.first, it.second) }
     return when (present) {
         0 -> HER_EXCLUSION_TARGET_FULLY_APPLIED
         targets.size -> HER_EXCLUSION_TARGET_NOT_APPLIED
@@ -32,7 +32,7 @@ internal fun verifyExclusionTargetSet(
     }
 }
 
-private fun recordExists(state: HerState, type: String, id: String): Boolean = when (type) {
+internal fun herRecordExistsInState(state: HerState, type: String, id: String): Boolean = when (type) {
     "message" -> state.messages.any { it.id == id }
     "memory" -> state.memories.any { it.id == id }
     "event" -> state.events.any { it.id == id }

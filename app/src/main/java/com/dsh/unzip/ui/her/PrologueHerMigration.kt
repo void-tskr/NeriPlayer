@@ -55,7 +55,8 @@ internal object PrologueHerMigration {
         state: HerState,
         migrationId: String = newHerId("mig"),
         backupRef: String? = null,
-        startedAt: Long = System.currentTimeMillis()
+        startedAt: Long = System.currentTimeMillis(),
+        exclusions: List<HerMigrationExclusionAudit> = emptyList()
     ): HerState {
         val needsLegacyMigration = state.examples.isNotEmpty() ||
             PrologueHerLegacyMigration.needed(state)
@@ -125,7 +126,8 @@ internal object PrologueHerMigration {
                 state = normalized,
                 migrationId = migrationId,
                 backupRef = backupRef,
-                startedAt = startedAt
+                startedAt = startedAt,
+                exclusions = exclusions
             )
         } else {
             normalized
