@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class PrologueHerQqReliabilityCoordinatorTest {
     @Test
@@ -181,6 +182,39 @@ class PrologueHerQqReliabilityCoordinatorTest {
         assertTrue(trimmed.qqInbox.any { it.eventId == "active" })
     }
 
+    @Test
+    fun `completion persistence failure leaves SENDING until bounded timeout recovery`() = runTest {
+        val storage = FakeStorage(bootstrap())
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        assertTrue(coordinator.acceptQqInbound(
+            access, receipt("event-fail-complete", "msg-fail", seq = 16L), 16L
+        ).accepted)
+        val outbox = outbox("reply:event-fail-complete", "open-1", "reply")
+        assertTrue(coordinator.appendQqPrivateReplyAndOutbox(
+            access,
+            "event-fail-complete",
+            HerChatMessage(id = "assistant-fail", content = "reply", role = "assistant", source = "qq"),
+            outbox
+        ) is HerStateCommitResult.Committed)
+        assertNotNull(coordinator.claimQqOutbox(access, outbox.id).record)
+        storage.failSaves = true
+
+        val completion = coordinator.completeQqOutbox(
+            access, outbox.id, HER_QQ_OUTBOX_STATUS_SENT, externalMessageId = "qq-id"
+        )
+
+        assertTrue(completion is HerStateCommitResult.PersistFailed)
+        assertEquals(HER_QQ_OUTBOX_STATUS_SENDING, snapshot(coordinator).qqOutbox.single().status)
+        storage.failSaves = false
+        assertTrue(coordinator.recoverStaleQqSending(
+            access,
+            now = System.currentTimeMillis() + HER_QQ_OUTBOX_SENDING_STALE_MS + 1_000L
+        ) is HerStateCommitResult.Committed)
+        assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, snapshot(coordinator).qqOutbox.single().status)
+        assertEquals(null, coordinator.claimQqOutbox(access, outbox.id).record)
+    }
+
     private fun receipt(eventId: String, msgId: String, seq: Long) = HerQqInboxReceipt(
         eventId = eventId,
         msgId = msgId,
@@ -213,9 +247,11 @@ class PrologueHerQqReliabilityCoordinatorTest {
 
     private class FakeStorage(private val initial: HerState) : HerStateStorage {
         var savedState: HerState? = null
+        var failSaves: Boolean = false
         override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(savedState ?: initial)
         override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
         override suspend fun save(state: HerState): Result<Unit> {
+            if (failSaves) return Result.failure(IOException("injected save failure"))
             savedState = state
             return Result.success(Unit)
         }

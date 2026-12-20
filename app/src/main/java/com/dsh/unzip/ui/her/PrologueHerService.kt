@@ -22,6 +22,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import java.time.Instant
 import java.time.LocalDate
@@ -37,7 +39,8 @@ class PrologueHerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val coordinator by lazy { PrologueHerRuntime.coordinator(this) }
     private val scopeResolver by lazy { PrologueHerScopeResolver(coordinator) }
-    private var qqClient: PrologueQQClient? = null
+    private val qqClients = PrologueHerQqClientManager<PrologueQQClient>()
+    private val reloadMutex = Mutex()
     private var loopJob: Job? = null
     private var started = false
     @Volatile private var runtimeLoaded = false
@@ -45,6 +48,8 @@ class PrologueHerService : Service() {
     private val groupBuffers = mutableMapOf<String, MutableList<HerChatMessage>>()
     private val groupStates = mutableMapOf<String, HerDynamicState>()
     @Volatile private var connectionStatus: String = "stopped"
+    @Volatile private var reliabilityScanJob: Job? = null
+    @Volatile private var reliabilityScanDueAt: Long = Long.MAX_VALUE
     private val queuedInbox = ConcurrentHashMap.newKeySet<String>()
     private val queuedOutbox = ConcurrentHashMap.newKeySet<String>()
 
@@ -91,8 +96,7 @@ class PrologueHerService : Service() {
     }
 
     override fun onDestroy() {
-        qqClient?.stop()
-        qqClient = null
+        qqClients.stopNow()
         loopJob?.cancel()
         scope.cancel()
         super.onDestroy()
@@ -116,8 +120,10 @@ class PrologueHerService : Service() {
         pruneGroupRatePrefs()
         if (state.settings.backgroundEnabled) {
             updateOnlineNotification("在序里")
-            startQqIfNeeded(state, secrets)
-            resumeQqReliability()
+            reloadMutex.withLock {
+                startQqIfNeeded(state, secrets)
+                resumeQqReliability()
+            }
         }
         while (scope.isActive) {
             delay(5 * 60_000L)
@@ -140,14 +146,21 @@ class PrologueHerService : Service() {
         )
     }
 
-    private suspend fun reloadQqRuntime() {
-        qqClient?.stop()
-        qqClient = null
+    private suspend fun reloadQqRuntime() = reloadMutex.withLock {
         connectionStatus = "reloading"
+        qqClients.stop()
         clearGroupCaches()
         val local = localAccess()
-        if (local != null) runCatching { coordinator.recordQqGatewaySession(local, null) }
-        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        if (local != null) {
+            try {
+                coordinator.recordQqGatewaySession(local, null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                connectionStatus = "session_clear_failed"
+            }
+        }
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return@withLock
         val secrets = PrologueHerStore.loadSecrets(this)
         if (state.settings.backgroundEnabled) {
             updateOnlineNotification("在序里")
@@ -160,22 +173,30 @@ class PrologueHerService : Service() {
 
     private suspend fun startQqIfNeeded(state: HerState, secrets: HerSecrets) {
         val qq = state.settings.qq
-        if (!qq.enabled || qq.appId.isBlank() || secrets.qqAppSecret.isBlank()) return
-        qqClient?.stop()
-        val client = PrologueQQClient(
-            appId = qq.appId,
-            appSecret = secrets.qqAppSecret,
-            scope = scope,
-            initialSession = state.qqGatewaySession,
-            onMessage = { message -> acceptIncoming(message) },
-            onGroupMessage = { message -> acceptGroupIncoming(message) },
-            onFriendAdded = { openId -> handleFriendAdded(openId) },
-            onStatus = { status -> connectionStatus = status },
-            onGatewaySession = { session -> persistGatewaySession(session) },
-            onGatewaySeq = { seq -> persistGatewaySeq(seq) }
-        )
-        qqClient = client
-        client.start()
+        if (!qq.enabled || qq.appId.isBlank() || secrets.qqAppSecret.isBlank()) {
+            qqClients.stop()
+            return
+        }
+        try {
+            qqClients.replace {
+                PrologueQQClient(
+                    appId = qq.appId,
+                    appSecret = secrets.qqAppSecret,
+                    scope = scope,
+                    initialSession = state.qqGatewaySession,
+                    onMessage = { message -> acceptIncoming(message) },
+                    onGroupMessage = { message -> acceptGroupIncoming(message) },
+                    onFriendAdded = { openId -> handleFriendAdded(openId) },
+                    onStatus = { status -> connectionStatus = status },
+                    onGatewaySession = { session -> persistGatewaySession(session) },
+                    onGatewaySeq = { seq -> persistGatewaySeq(seq) }
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            connectionStatus = "client_error:${e.message ?: "unknown"}"
+        }
     }
 
     private suspend fun handleFriendAdded(openId: String) {
@@ -688,7 +709,10 @@ class PrologueHerService : Service() {
             )
         }
         val submitted = qqQueue.submit(receipt.conversationKey, work)
-        if (!submitted) queuedInbox.remove(receipt.eventId)
+        if (!submitted) {
+            queuedInbox.remove(receipt.eventId)
+            scheduleReliabilityScan(5_000L)
+        }
         return submitted
     }
 
@@ -702,7 +726,10 @@ class PrologueHerService : Service() {
             "private:${record.targetId}"
         }
         val submitted = qqQueue.submit(key, QqWork.Outbox(id))
-        if (!submitted) queuedOutbox.remove(id)
+        if (!submitted) {
+            queuedOutbox.remove(id)
+            scheduleReliabilityScan(5_000L)
+        }
         return submitted
     }
 
@@ -738,12 +765,17 @@ class PrologueHerService : Service() {
                 } catch (e: TimeoutCancellationException) {
                     val access = localAccess()
                     if (access != null) {
-                        coordinator.completeQqOutbox(
+                        val completed = coordinator.completeQqOutbox(
                             access = access,
                             id = work.id,
                             status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
                             error = "delivery timeout"
                         )
+                        if (completed !is HerStateCommitResult.Committed) {
+                            scheduleReliabilityScan(HER_QQ_OUTBOX_SENDING_STALE_MS + 1_000L)
+                        }
+                    } else {
+                        scheduleReliabilityScan(HER_QQ_OUTBOX_SENDING_STALE_MS + 1_000L)
                     }
                 } finally {
                     queuedOutbox.remove(work.id)
@@ -758,12 +790,15 @@ class PrologueHerService : Service() {
             is QqWork.Group -> markQqInboxFailure(work.message.eventId, error.message ?: "group handler failed")
             is QqWork.Outbox -> {
                 val access = localAccess() ?: return
-                coordinator.completeQqOutbox(
+                val completed = coordinator.completeQqOutbox(
                     access = access,
                     id = work.id,
                     status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
                     error = error.message ?: "delivery worker failed"
                 )
+                if (completed !is HerStateCommitResult.Committed) {
+                    scheduleReliabilityScan(HER_QQ_OUTBOX_SENDING_STALE_MS + 1_000L)
+                }
             }
         }
     }
@@ -784,10 +819,22 @@ class PrologueHerService : Service() {
         }
         coordinator.markQqInboxStatus(access, eventId, status, error)
         if (!permanent && status == HER_QQ_INBOX_STATUS_RETRYABLE) {
-            scope.launch {
-                delay(5_000L)
-                scanQqReliability()
-            }
+            scheduleReliabilityScan(5_000L)
+        }
+    }
+
+    private fun scheduleReliabilityScan(delayMs: Long) {
+        if (!scope.isActive) return
+        val target = System.currentTimeMillis() + delayMs.coerceAtLeast(500L)
+        val existing = reliabilityScanJob
+        if (existing?.isActive == true && reliabilityScanDueAt <= target) return
+        existing?.cancel()
+        reliabilityScanDueAt = target
+        reliabilityScanJob = scope.launch {
+            delay(delayMs.coerceAtLeast(500L))
+            reliabilityScanDueAt = Long.MAX_VALUE
+            reliabilityScanJob = null
+            scanQqReliability()
         }
     }
 
@@ -796,7 +843,7 @@ class PrologueHerService : Service() {
         val claim = coordinator.claimQqOutbox(access, id)
         val record = claim.record ?: return null
         if (!claim.committed) return null
-        val client = qqClient
+        val client = qqClients.current
         val result = if (client == null) {
             QqSendResult(QqSendOutcome.RETRYABLE, detail = "QQ client unavailable")
         } else {
@@ -821,7 +868,7 @@ class PrologueHerService : Service() {
             QqSendOutcome.PERMANENT -> HER_QQ_OUTBOX_STATUS_FAILED
             QqSendOutcome.UNKNOWN -> HER_QQ_OUTBOX_STATUS_UNKNOWN
         }
-        coordinator.completeQqOutbox(
+        val completed = coordinator.completeQqOutbox(
             access = access,
             id = id,
             status = status,
@@ -829,18 +876,60 @@ class PrologueHerService : Service() {
             error = result.detail,
             retryAfterMs = result.retryAfterMs
         )
+        if (completed !is HerStateCommitResult.Committed) {
+            // The send may already have reached QQ. Persist the conservative
+            // UNKNOWN fallback immediately; if that write also fails, the
+            // bounded SENDING timeout will recover it once persistence works.
+            val fallback = coordinator.completeQqOutbox(
+                access = access,
+                id = id,
+                status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
+                error = "delivery completion persistence failed"
+            )
+            if (fallback !is HerStateCommitResult.Committed) {
+                scheduleReliabilityScan(HER_QQ_OUTBOX_SENDING_STALE_MS + 1_000L)
+            }
+            return QqSendResult(
+                QqSendOutcome.UNKNOWN,
+                code = result.code,
+                detail = "delivery completion persistence failed"
+            )
+        }
+        if (status == HER_QQ_OUTBOX_STATUS_RETRYABLE) {
+            val retryDelay = result.retryAfterMs
+                ?: (5_000L * record.attempts.coerceAtLeast(1))
+            scheduleReliabilityScan(retryDelay)
+        }
         return result
     }
 
     private suspend fun resumeQqReliability() {
         val access = localAccess() ?: return
-        runCatching { coordinator.recoverQqReliability(access) }
+        try {
+            coordinator.recoverQqReliability(access)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // The scan below still schedules recovery if persistence remains unavailable.
+        }
         scanQqReliability()
     }
 
     private suspend fun scanQqReliability() {
-        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        var state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
         val now = System.currentTimeMillis()
+        val staleSending = state.qqOutbox.any {
+            it.status == HER_QQ_OUTBOX_STATUS_SENDING &&
+                (it.lastAttemptAt ?: it.updatedAt) <=
+                now - HER_QQ_OUTBOX_SENDING_STALE_MS
+        }
+        if (staleSending) {
+            val access = localAccess()
+            if (access != null) {
+                coordinator.recoverStaleQqSending(access, now)
+                state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+            }
+        }
         state.qqInbox
             .filter {
                 it.status == HER_QQ_INBOX_STATUS_RECEIVED ||
@@ -858,6 +947,19 @@ class PrologueHerService : Service() {
             .forEach { record ->
                 enqueueOutbox(record.id)
             }
+        val delay = nextQqReliabilityScanDelayMs(
+            state = state,
+            queuedInbox = queuedInbox,
+            queuedOutbox = queuedOutbox,
+            now = System.currentTimeMillis()
+        )
+        if (delay != null) {
+            scheduleReliabilityScan(delay)
+        } else {
+            reliabilityScanJob?.cancel()
+            reliabilityScanJob = null
+            reliabilityScanDueAt = Long.MAX_VALUE
+        }
     }
 
     private fun clearGroupCaches() {
@@ -874,10 +976,13 @@ class PrologueHerService : Service() {
     }
 
     private fun pruneGroupRatePrefs() {
-        val today = LocalDate.now().toString()
-        val stale = prefs.all.keys.filter {
-            it.startsWith("group_count_") && !it.endsWith(today)
-        }
+        val all = prefs.all
+        val stale = groupRateKeysToRemove(
+            keys = all.keys,
+            values = all.mapValues { (_, value) -> (value as? Long) ?: 0L },
+            now = System.currentTimeMillis(),
+            today = LocalDate.now().toString()
+        )
         if (stale.isNotEmpty()) {
             val editor = prefs.edit()
             stale.forEach { editor.remove(it) }
@@ -1274,6 +1379,7 @@ class PrologueHerService : Service() {
     }
 
     private suspend fun runPeriodicTasks() {
+        pruneGroupRatePrefs()
         val state = when (val result = coordinator.snapshot()) {
             is HerStateReadResult.Success -> result.state
             else -> {
@@ -1357,7 +1463,7 @@ class PrologueHerService : Service() {
         val text = draft.text
         if (text.isBlank()) return
         val qq = state.settings.qq
-        val canQq = qq.enabled && qq.ownerOpenId.isNotBlank() && qq.activeEnabled && qqClient != null
+        val canQq = qq.enabled && qq.ownerOpenId.isNotBlank() && qq.activeEnabled && qqClients.current != null
         val qqAccess = if (canQq) {
             (scopeResolver.resolve(
                 state.characterInstanceId,

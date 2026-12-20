@@ -4,13 +4,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.runTest
 import okhttp3.Request
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -18,7 +17,7 @@ import org.junit.Test
 
 class PrologueQQClientGatewayTest {
     @Test
-    fun `ready persists session and dispatch advances seq only after admission`() {
+    fun `ready persists session and dispatch advances seq only after admission`() = runTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val session = ArrayList<HerQqGatewaySession?>()
         val seqCallbacks = ArrayList<Long>()
@@ -62,7 +61,29 @@ class PrologueQQClientGatewayTest {
     }
 
     @Test
-    fun `initial session uses resume and op9 clears persisted session`() {
+    fun `persistence callback exception does not advance seq`() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val client = PrologueQQClient(
+            appId = "app",
+            appSecret = "secret",
+            scope = scope,
+            initialSession = HerQqGatewaySession("sess", "wss://resume", 4L),
+            onMessage = { error("state save failed") },
+            onGatewaySession = { true },
+            onGatewaySeq = { true }
+        )
+        val socket = FakeWebSocket()
+        client.handlePayload(socket, hello(10_000), "token")
+
+        client.handlePayload(socket, dispatch("event", "msg", 5), "token")
+
+        assertEquals(4L, client.currentLastSeqForTest())
+        client.stop()
+        scope.cancel()
+    }
+
+    @Test
+    fun `initial session uses resume and op9 clears persisted session`() = runTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val sessionUpdates = ArrayList<HerQqGatewaySession?>()
         val client = PrologueQQClient(
@@ -89,7 +110,66 @@ class PrologueQQClientGatewayTest {
     }
 
     @Test
-    fun `control dispatch persists seq through callback`() {
+    fun `op9 clear failure keeps memory and disk session aligned`() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val attempts = ArrayList<HerQqGatewaySession?>()
+        var clearSucceeds = false
+        val client = PrologueQQClient(
+            appId = "app",
+            appSecret = "secret",
+            scope = scope,
+            initialSession = HerQqGatewaySession("sess-old", "wss://resume", 4L),
+            onMessage = { true },
+            onGatewaySession = { value ->
+                attempts += value
+                if (value == null) clearSucceeds else true
+            },
+            onGatewaySeq = { true }
+        )
+        val socket = FakeWebSocket()
+        client.handlePayload(socket, hello(10_000), "token")
+
+        client.handlePayload(socket, """{"op":9,"d":false}""", "token")
+
+        assertNotNull(client.currentSessionForTest())
+        assertEquals(4L, client.currentLastSeqForTest())
+
+        clearSucceeds = true
+        client.handlePayload(socket, """{"op":9,"d":false}""", "token")
+        assertNull(client.currentSessionForTest())
+        assertNull(client.currentLastSeqForTest())
+        client.stop()
+        scope.cancel()
+    }
+
+    @Test
+    fun `op7 forces reconnect but keeps the resumable session`() = runTest {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val statuses = ArrayList<String>()
+        val client = PrologueQQClient(
+            appId = "app",
+            appSecret = "secret",
+            scope = scope,
+            initialSession = HerQqGatewaySession("sess", "wss://resume", 3L),
+            onMessage = { true },
+            onGatewaySession = { true },
+            onGatewaySeq = { true },
+            onStatus = { statuses += it }
+        )
+        val socket = FakeWebSocket()
+        client.handlePayload(socket, hello(10_000), "token")
+
+        client.handlePayload(socket, """{"op":7,"d":null}""", "token")
+
+        assertEquals("sess", client.currentSessionForTest()?.sessionId)
+        assertEquals(3L, client.currentLastSeqForTest())
+        assertTrue(statuses.any { it.contains("重连") })
+        client.stop()
+        scope.cancel()
+    }
+
+    @Test
+    fun `control dispatch persists seq through callback`() = runTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val seqs = ArrayList<Long>()
         val client = PrologueQQClient(

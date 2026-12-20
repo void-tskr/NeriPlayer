@@ -673,7 +673,8 @@ internal class PrologueHerStateCoordinator(
                         if (it.id == id) it.copy(
                             status = HER_QQ_OUTBOX_STATUS_FAILED,
                             updatedAt = now,
-                            error = "max delivery attempts reached"
+                            error = "max delivery attempts reached",
+                            content = ""
                         ) else it
                     }
                 )
@@ -739,6 +740,35 @@ internal class PrologueHerStateCoordinator(
             state.copy(qqOutbox = state.qqOutbox.map { if (it.id == id) next else it }),
             now
         )
+    }
+
+    /**
+     * Runtime counterpart to the restart recovery. If a worker claimed SENDING
+     * and the completion write never landed, keep it UNKNOWN after a bounded
+     * period instead of retrying a maybe-sent message.
+     */
+    suspend fun recoverStaleQqSending(
+        access: HerAccessContext,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "qq.outbox.sending.recover",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        val cutoff = now - HER_QQ_OUTBOX_SENDING_STALE_MS
+        val next = state.qqOutbox.map { record ->
+            if (record.status == HER_QQ_OUTBOX_STATUS_SENDING &&
+                (record.lastAttemptAt ?: record.updatedAt) <= cutoff
+            ) {
+                record.copy(
+                    status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
+                    updatedAt = now,
+                    error = "delivery completion missing past timeout",
+                    content = ""
+                )
+            } else record
+        }
+        trimQqReliability(state.copy(qqOutbox = next), now)
     }
 
     suspend fun recoverQqReliability(

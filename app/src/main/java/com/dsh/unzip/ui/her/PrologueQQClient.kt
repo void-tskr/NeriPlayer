@@ -1,12 +1,15 @@
 package com.dsh.unzip.ui.her
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -50,9 +53,11 @@ internal data class QqSendResult(
 )
 
 /**
- * QQ 官方机器人（WebSocket 收、HTTPS 发）。接收回调在 Gateway 线程内同步
- * 完成“收据 + seq”持久化；只有回调返回 true 才推进心跳序号。
+ * QQ 官方机器人（WebSocket 收、HTTPS 发）。WebSocket 回调只负责快速 ACK
+ * 与入队；独立单线程 worker 顺序完成“收据 + seq”持久化，回调返回 true
+ * 才推进心跳序号。
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 internal class PrologueQQClient(
     private val appId: String,
     private val appSecret: String,
@@ -64,8 +69,14 @@ internal class PrologueQQClient(
     private val onStatus: (String) -> Unit = {},
     private val onGatewaySession: suspend (HerQqGatewaySession?) -> Boolean = { true },
     private val onGatewaySeq: suspend (Long) -> Boolean = { true },
-    baseUrl: String = "https://api.bot.qq.com"
-) {
+    baseUrl: String = "https://api.bot.qq.com",
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val frameDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+    private val tokenProvider: (suspend (Boolean) -> String)? = null,
+    private val gatewayProvider: (suspend (String) -> String)? = null,
+    private val socketFactory: ((Request, WebSocketListener) -> WebSocket)? = null,
+    private val heartbeatAckTimeoutOverrideMs: Long? = null
+) : PrologueHerQqClientHandle {
     private val apiBaseUrl = baseUrl.trimEnd('/')
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -88,40 +99,75 @@ internal class PrologueQQClient(
     @Volatile private var heartbeatIntervalMs = 45_000L
     @Volatile private var lastHeartbeatSentAt = 0L
     @Volatile private var lastHeartbeatAckAt = 0L
-    private var heartbeatJob: Job? = null
-    private var reconnectJob: Job? = null
-    private var reconnectAttempts = 0
+    @Volatile private var heartbeatAckPendingSince = 0L
+    @Volatile private var heartbeatAckTimeoutMs = 0L
+    @Volatile private var heartbeatJob: Job? = null
+    @Volatile private var reconnectJob: Job? = null
+    @Volatile private var frameJob: Job? = null
+    @Volatile private var reconnectAttempts = 0
+    private val incomingFrames = Channel<IncomingFrame>(256)
 
-    fun start() {
+    private data class IncomingFrame(
+        val webSocket: WebSocket,
+        val text: String,
+        val accessToken: String,
+        val generation: Int
+    )
+
+    override fun start() {
         if (running) return
         running = true
         reconnectAttempts = 0
         reconnectJob?.cancel()
+        frameJob?.cancel()
+        frameJob = scope.launch(frameDispatcher) {
+            for (frame in incomingFrames) {
+                if (!running || frame.generation != generation || frame.webSocket !== webSocket) continue
+                try {
+                    handlePayload(frame.webSocket, frame.text, frame.accessToken)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    onStatus("处理 Gateway 帧失败：${e.message ?: "未知错误"}")
+                    forceReconnect(frame.generation)
+                }
+            }
+        }
         reconnectJob = scope.launch { connect() }
     }
 
-    fun stop() {
+    override fun stop() {
         running = false
         generation++
         reconnectJob?.cancel()
         reconnectJob = null
         heartbeatJob?.cancel()
         heartbeatJob = null
+        frameJob?.cancel()
+        frameJob = null
+        heartbeatAckPendingSince = 0L
+        lastHeartbeatSentAt = 0L
         runCatching { webSocket?.close(1000, "bye") }
         webSocket = null
+        while (incomingFrames.tryReceive().isSuccess) {
+            // Drop frames that belong to the stopped connection.
+        }
     }
 
     private suspend fun connect() {
         if (!running) return
         val myGeneration = ++generation
         try {
-            val access = fetchToken()
+            val access = acquireToken()
             val gateway = currentSession?.takeIf {
                 it.sessionId.isNotBlank() && it.resumeUrl.isNotBlank() &&
                     it.lastSeq != null
-            }?.resumeUrl ?: fetchGateway(access)
+            }?.resumeUrl ?: acquireGateway(access)
             val request = Request.Builder().url(gateway).build()
-            webSocket = websocketHttp.newWebSocket(request, listener(myGeneration, access))
+            val listener = listener(myGeneration, access)
+            val socket = socketFactory?.invoke(request, listener)
+                ?: websocketHttp.newWebSocket(request, listener)
+            webSocket = socket
             onStatus("connecting")
         } catch (e: Throwable) {
             onStatus("连接失败：${e.message ?: "未知错误"}")
@@ -153,11 +199,22 @@ internal class PrologueQQClient(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (!running || myGeneration != generation) return
-                runCatching { handlePayload(webSocket, text, accessToken) }
-                    .onFailure {
-                        onStatus("解析消息失败：${it.message}")
-                        forceReconnect(myGeneration)
-                    }
+                val op = runCatching { JSONObject(text).optInt("op", -1) }.getOrElse {
+                    onStatus("解析消息失败：${it.message}")
+                    forceReconnect(myGeneration)
+                    return
+                }
+                if (op == 11) {
+                    handleHeartbeatAck()
+                    return
+                }
+                if (!incomingFrames.trySend(
+                        IncomingFrame(webSocket, text, accessToken, myGeneration)
+                    ).isSuccess
+                ) {
+                    onStatus("Gateway 接收队列已满")
+                    forceReconnect(myGeneration)
+                }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -166,19 +223,27 @@ internal class PrologueQQClient(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (myGeneration != generation) return
+                if (this@PrologueQQClient.webSocket === webSocket) {
+                    this@PrologueQQClient.webSocket = null
+                }
                 heartbeatJob?.cancel()
+                heartbeatAckPendingSince = 0L
                 scheduleReconnect(myGeneration)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (myGeneration != generation) return
                 onStatus("连接断开：${t.message ?: "未知错误"}")
+                if (this@PrologueQQClient.webSocket === webSocket) {
+                    this@PrologueQQClient.webSocket = null
+                }
                 heartbeatJob?.cancel()
+                heartbeatAckPendingSince = 0L
                 scheduleReconnect(myGeneration)
             }
         }
 
-    internal fun handlePayload(webSocket: WebSocket, text: String, accessToken: String) {
+    internal suspend fun handlePayload(webSocket: WebSocket, text: String, accessToken: String) {
         val root = JSONObject(text)
         val op = root.optInt("op", -1)
         val seq = root.optLong("s").takeIf { root.has("s") }
@@ -186,6 +251,8 @@ internal class PrologueQQClient(
             10 -> {
                 heartbeatIntervalMs = root.optJSONObject("d")?.optLong("heartbeat_interval", 45_000L)
                     ?.coerceAtLeast(10_000L) ?: 45_000L
+                heartbeatAckTimeoutMs = heartbeatAckTimeoutOverrideMs
+                    ?: (heartbeatIntervalMs * 2L)
                 val session = currentSession
                 if (session != null && session.sessionId.isNotBlank() &&
                     session.lastSeq != null && session.resumeUrl.isNotBlank()
@@ -230,7 +297,7 @@ internal class PrologueQQClient(
                             sessionId = sessionId,
                             resumeUrl = resumeUrl,
                             lastSeq = seq ?: currentSession?.lastSeq,
-                            updatedAt = System.currentTimeMillis()
+                            updatedAt = nowMs()
                         )
                         if (!persistSession(next)) {
                             forceReconnect(generation)
@@ -242,8 +309,9 @@ internal class PrologueQQClient(
                         lastSeq = seq
                     }
                     reconnectAttempts = 0
+                    heartbeatAckPendingSince = 0L
                     lastHeartbeatSentAt = 0L
-                    lastHeartbeatAckAt = System.currentTimeMillis()
+                    lastHeartbeatAckAt = nowMs()
                     onStatus("ready")
                     return
                 }
@@ -263,7 +331,7 @@ internal class PrologueQQClient(
                 if (seq != null) updateLocalSeq(seq)
             }
             11 -> {
-                lastHeartbeatAckAt = System.currentTimeMillis()
+                handleHeartbeatAck()
             }
             7 -> {
                 onStatus("平台要求重连")
@@ -271,7 +339,25 @@ internal class PrologueQQClient(
             }
             9 -> {
                 onStatus("会话失效")
-                runBlocking { onGatewaySession(null) }
+                val session = currentSession
+                if (session == null) {
+                    forceReconnect(generation)
+                    return
+                }
+                val cleared = try {
+                    onGatewaySession(null)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    onStatus("会话清除持久化异常：${e.message ?: "未知错误"}")
+                    false
+                }
+                if (!cleared) {
+                    // Memory must stay equal to the still-persisted disk session.
+                    onStatus("会话清除持久化失败，保留磁盘会话")
+                    forceReconnect(generation)
+                    return
+                }
                 currentSession = null
                 lastSeq = null
                 forceReconnect(generation)
@@ -281,37 +367,47 @@ internal class PrologueQQClient(
 
     private fun startHeartbeat(webSocket: WebSocket) {
         heartbeatJob?.cancel()
+        heartbeatAckPendingSince = 0L
         lastHeartbeatSentAt = 0L
-        lastHeartbeatAckAt = System.currentTimeMillis()
+        lastHeartbeatAckAt = nowMs()
         heartbeatJob = scope.launch {
             while (isActive && running) {
                 delay(heartbeatIntervalMs)
-                val now = System.currentTimeMillis()
-                if (lastHeartbeatSentAt > 0L &&
-                    lastHeartbeatAckAt < lastHeartbeatSentAt &&
-                    now - lastHeartbeatSentAt > heartbeatIntervalMs * 2
-                ) {
-                    onStatus("心跳 ACK 超时")
-                    forceReconnect(generation)
-                    break
+                val now = nowMs()
+                val pendingSince = heartbeatAckPendingSince
+                if (pendingSince > 0L) {
+                    val timeout = heartbeatAckTimeoutMs.coerceAtLeast(heartbeatIntervalMs)
+                    if (now - pendingSince >= timeout) {
+                        onStatus("心跳 ACK 超时")
+                        forceReconnect(generation)
+                        break
+                    }
+                    // Still waiting for the one outstanding ACK. Never replace
+                    // its timestamp with a subsequent heartbeat send.
+                    continue
                 }
-                val seq = lastSeq
+                heartbeatAckPendingSince = now
                 val heartbeat = JSONObject().apply {
                     put("op", 1)
-                    put("d", seq ?: JSONObject.NULL)
+                    put("d", lastSeq ?: JSONObject.NULL)
                 }
-                val sentAt = System.currentTimeMillis()
                 if (!webSocket.send(heartbeat.toString())) {
+                    heartbeatAckPendingSince = 0L
                     onStatus("心跳发送失败")
                     forceReconnect(generation)
                     break
                 }
-                lastHeartbeatSentAt = sentAt
+                lastHeartbeatSentAt = now
             }
         }
     }
 
-    private fun handleDispatch(
+    private fun handleHeartbeatAck() {
+        heartbeatAckPendingSince = 0L
+        lastHeartbeatAckAt = nowMs()
+    }
+
+    private suspend fun handleDispatch(
         type: String,
         data: JSONObject,
         rawEventId: String,
@@ -337,8 +433,12 @@ internal class PrologueQQClient(
                     images = images,
                     seq = seq
                 )
-                return runCatching { runBlocking { onMessage(message) } }.getOrElse {
-                    onStatus("处理消息失败：${it.message}")
+                return try {
+                    onMessage(message)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    onStatus("处理消息失败：${e.message}")
                     false
                 }
             }
@@ -364,8 +464,12 @@ internal class PrologueQQClient(
                     atMe = atMe,
                     seq = seq
                 )
-                return runCatching { runBlocking { onGroupMessage(message) } }.getOrElse {
-                    onStatus("处理群消息失败：${it.message}")
+                return try {
+                    onGroupMessage(message)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    onStatus("处理群消息失败：${e.message}")
                     false
                 }
             }
@@ -376,8 +480,13 @@ internal class PrologueQQClient(
                     }
                 }
                 if (openId.isNotBlank()) {
-                    runCatching { runBlocking { onFriendAdded(openId) } }
-                        .onFailure { onStatus("处理好友事件失败：${it.message}") }
+                    try {
+                        onFriendAdded(openId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        onStatus("处理好友事件失败：${e.message}")
+                    }
                 }
                 return persistSeq(seq)
             }
@@ -388,17 +497,25 @@ internal class PrologueQQClient(
         return persistSeq(seq)
     }
 
-    private fun persistSeq(seq: Long?): Boolean {
+    private suspend fun persistSeq(seq: Long?): Boolean {
         if (seq == null) return true
-        return runCatching { runBlocking { onGatewaySeq(seq) } }.getOrElse {
-            onStatus("序号持久化失败：${it.message}")
+        return try {
+            onGatewaySeq(seq)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            onStatus("序号持久化失败：${e.message}")
             false
         }
     }
 
-    private fun persistSession(session: HerQqGatewaySession): Boolean =
-        runCatching { runBlocking { onGatewaySession(session) } }.getOrElse {
-            onStatus("Gateway 会话持久化失败：${it.message}")
+    private suspend fun persistSession(session: HerQqGatewaySession): Boolean =
+        try {
+            onGatewaySession(session)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            onStatus("Gateway 会话持久化失败：${e.message}")
             false
         }
 
@@ -408,13 +525,18 @@ internal class PrologueQQClient(
         lastSeq = seq
         currentSession = currentSession?.copy(
             lastSeq = seq,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = nowMs()
         )
     }
+
+    internal fun currentSessionForTest(): HerQqGatewaySession? = currentSession
+
+    internal fun currentHeartbeatPendingForTest(): Long = heartbeatAckPendingSince
 
     private fun forceReconnect(myGeneration: Int) {
         if (myGeneration != generation) return
         heartbeatJob?.cancel()
+        heartbeatAckPendingSince = 0L
         val ws = webSocket
         webSocket = null
         runCatching { ws?.close(4000, "reconnect") }
@@ -461,8 +583,14 @@ internal class PrologueQQClient(
             if (label.isBlank()) "[表情]" else "[表情：$label]"
         }
 
+    private suspend fun acquireToken(force: Boolean = false): String =
+        tokenProvider?.invoke(force) ?: fetchToken(force)
+
+    private suspend fun acquireGateway(accessToken: String): String =
+        gatewayProvider?.invoke(accessToken) ?: fetchGateway(accessToken)
+
     private suspend fun fetchToken(force: Boolean = false): String {
-        if (!force && token.isNotBlank() && System.currentTimeMillis() < tokenExpiresAt - 60_000) {
+        if (!force && token.isNotBlank() && nowMs() < tokenExpiresAt - 60_000) {
             return token
         }
         val body = JSONObject().apply {
@@ -487,7 +615,7 @@ internal class PrologueQQClient(
         val access = json.optString("access_token")
         if (access.isBlank()) throw IllegalStateException("QQ access_token 为空")
         token = access
-        tokenExpiresAt = System.currentTimeMillis() + json.optLong("expires_in", 7200L) * 1000L
+        tokenExpiresAt = nowMs() + json.optLong("expires_in", 7200L) * 1000L
         return access
     }
 
@@ -519,7 +647,7 @@ internal class PrologueQQClient(
             return QqSendResult(QqSendOutcome.PERMANENT, detail = "invalid private message")
         }
         val access = try {
-            fetchToken()
+            acquireToken()
         } catch (e: Throwable) {
             return QqSendResult(QqSendOutcome.RETRYABLE, detail = e.message ?: "token unavailable")
         }
@@ -530,7 +658,7 @@ internal class PrologueQQClient(
         }
         if (response.code == 401) {
             val refreshed = try {
-                fetchToken(force = true)
+                acquireToken(force = true)
             } catch (e: Throwable) {
                 return QqSendResult(QqSendOutcome.RETRYABLE, detail = e.message ?: "token refresh failed")
             }
@@ -554,7 +682,7 @@ internal class PrologueQQClient(
             return QqSendResult(QqSendOutcome.PERMANENT, detail = "invalid group message")
         }
         val access = try {
-            fetchToken()
+            acquireToken()
         } catch (e: Throwable) {
             return QqSendResult(QqSendOutcome.RETRYABLE, detail = e.message ?: "token unavailable")
         }
@@ -565,7 +693,7 @@ internal class PrologueQQClient(
         }
         if (response.code == 401) {
             val refreshed = try {
-                fetchToken(force = true)
+                acquireToken(force = true)
             } catch (e: Throwable) {
                 return QqSendResult(QqSendOutcome.RETRYABLE, detail = e.message ?: "token refresh failed")
             }

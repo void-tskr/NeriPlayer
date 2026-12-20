@@ -85,4 +85,85 @@ class PrologueHerQqServiceHandlerTest {
             return Result.success(Unit)
         }
     }
+
+    @Test
+    fun `retry scan targets nextAttemptAt and stale SENDING time`() {
+        val now = 1_000_000L
+        val retry = HerQqOutboxRecord(
+            id = "retry",
+            idempotencyKey = "retry",
+            targetKind = HER_QQ_KIND_PRIVATE,
+            targetId = "open",
+            content = "x",
+            status = HER_QQ_OUTBOX_STATUS_RETRYABLE,
+            nextAttemptAt = now + 30_000L
+        )
+        val sending = HerQqOutboxRecord(
+            id = "sending",
+            idempotencyKey = "sending",
+            targetKind = HER_QQ_KIND_PRIVATE,
+            targetId = "open",
+            content = "x",
+            status = HER_QQ_OUTBOX_STATUS_SENDING,
+            lastAttemptAt = now - 100_000L
+        )
+
+        assertEquals(
+            30_000L,
+            nextQqReliabilityScanDelayMs(
+                HerState(qqOutbox = listOf(retry)),
+                emptySet(),
+                emptySet(),
+                now
+            )
+        )
+        assertEquals(
+            20_000L,
+            nextQqReliabilityScanDelayMs(
+                HerState(qqOutbox = listOf(sending)),
+                emptySet(),
+                emptySet(),
+                now
+            )
+        )
+        assertTrue(
+            nextQqReliabilityScanDelayMs(
+                HerState(qqInbox = listOf(
+                    HerQqInboxReceipt(
+                        eventId = "queued",
+                        msgId = "m",
+                        kind = HER_QQ_KIND_PRIVATE,
+                        conversationKey = "private:open",
+                        senderOpenId = "open",
+                        content = "x",
+                        status = HER_QQ_INBOX_STATUS_RECEIVED
+                    )
+                )),
+                setOf("queued"),
+                emptySet(),
+                now
+            ) == null
+        )
+    }
+
+    @Test
+    fun `group pref cleanup removes stale last markers and old daily counters`() {
+        val today = "2026-12-20"
+        val now = 10_000_000_000L
+        val keys = setOf(
+            "group_count_a_2026-12-19",
+            "group_count_b_$today",
+            "group_last_old",
+            "group_last_new",
+            "unrelated"
+        )
+        val values = mapOf(
+            "group_last_old" to (now - HER_QQ_GROUP_LAST_TTL_MS - 1L),
+            "group_last_new" to (now - HER_QQ_GROUP_LAST_TTL_MS + 1L)
+        )
+
+        val stale = groupRateKeysToRemove(keys, values, now, today)
+
+        assertEquals(setOf("group_count_a_2026-12-19", "group_last_old"), stale)
+    }
 }
