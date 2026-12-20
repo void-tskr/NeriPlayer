@@ -145,6 +145,73 @@ class PrologueHerExclusionAuditStoreTest {
     }
 
     @Test
+    fun `confirmation event tamper deletion and time change fail closed`() {
+        val id = "ex-confirmation-tamper"
+        store.prepare(audit(id), "export-sha".toByteArray()).getOrThrow()
+        store.begin(id).getOrThrow()
+        store.fail(id, HER_EXCLUSION_TARGET_NOT_APPLIED, "not applied").getOrThrow()
+        store.confirmRetry(id).getOrThrow()
+        val log = rawLog(id)
+        val confirmation = log.events.last()
+        assertEquals(HER_EXCLUSION_CONFIRMATION_OWNER_RETRY, confirmation.confirmationType)
+
+        writeRaw(id, log.copy(events = log.events.dropLast(1) + confirmation.copy(evidence = "tampered")))
+        assertTrue(store.read(id).isFailure)
+
+        writeRaw(id, log.copy(events = log.events.dropLast(1)))
+        assertTrue(store.read(id).isFailure)
+
+        writeRaw(id, log.copy(events = log.events.dropLast(1) + confirmation.copy(at = confirmation.at + 1)))
+        assertTrue(store.read(id).isFailure)
+    }
+
+    @Test
+    fun `unconfirmed failed execution and forged confirmation predecessor are rejected`() {
+        val id = "ex-unconfirmed"
+        store.prepare(audit(id), "export-sha".toByteArray()).getOrThrow()
+        store.begin(id).getOrThrow()
+        store.fail(id, HER_EXCLUSION_TARGET_NOT_APPLIED, "not applied").getOrThrow()
+        val log = rawLog(id)
+        val previous = log.events.last().eventSha256
+        val now = System.currentTimeMillis()
+        val forgedExecution = HerMigrationExclusionEvent(
+            sequence = log.events.size + 1,
+            prevEventSha256 = previous,
+            state = HER_MIGRATION_EXCLUSION_EXECUTING,
+            at = now,
+            evidence = "unconfirmed"
+        )
+        writeRaw(
+            id,
+            log.copy(
+                audit = log.audit.copy(status = HER_MIGRATION_EXCLUSION_EXECUTING, updatedAt = now),
+                events = log.events + forgedExecution
+            )
+        )
+        assertTrue(store.read(id).isFailure)
+
+        writeRaw(id, log)
+        store.confirmRetry(id).getOrThrow()
+        val confirmed = rawLog(id)
+        val forgedConfirmation = HerMigrationExclusionEvent(
+            sequence = confirmed.events.size + 1,
+            prevEventSha256 = confirmed.events.last().eventSha256,
+            state = HER_MIGRATION_EXCLUSION_EXECUTING,
+            at = now,
+            evidence = "bad confirmation",
+            confirmationType = HER_EXCLUSION_CONFIRMATION_OWNER_RETRY
+        )
+        writeRaw(
+            id,
+            confirmed.copy(
+                audit = confirmed.audit.copy(status = HER_MIGRATION_EXCLUSION_EXECUTING, updatedAt = now),
+                events = confirmed.events + forgedConfirmation
+            )
+        )
+        assertTrue(store.read(id).isFailure)
+    }
+
+    @Test
     fun `corrupt journal blocks exclusion index rebuild and keeps original bytes`() {
         store.prepare(audit("ex-corrupt-journal"), "export-sha".toByteArray()).getOrThrow()
         journal.writeBytes(byteArrayOf(9, 8, 7))

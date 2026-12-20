@@ -95,8 +95,9 @@ internal data class HerMigrationExclusionEvent(
     val at: Long,
     val targetCheck: String? = null,
     val evidence: String = "",
+    val confirmationType: String? = null,
     val eventSha256: String = exclusionEventSha256(
-        sequence, prevEventSha256, state, at, targetCheck, evidence
+        sequence, prevEventSha256, state, at, targetCheck, evidence, confirmationType
     )
 )
 
@@ -106,7 +107,8 @@ internal data class HerMigrationExclusionEventPayload(
     val state: String,
     val at: Long,
     val targetCheck: String?,
-    val evidence: String
+    val evidence: String,
+    val confirmationType: String?
 )
 
 internal data class HerMigrationExclusionLog(
@@ -117,6 +119,7 @@ internal data class HerMigrationExclusionLog(
 )
 
 internal const val HER_EXCLUSION_EVENT_GENESIS = "GENESIS"
+internal const val HER_EXCLUSION_CONFIRMATION_OWNER_RETRY = "OWNER_RETRY"
 
 internal fun exclusionEventSha256(
     sequence: Int,
@@ -124,7 +127,8 @@ internal fun exclusionEventSha256(
     state: String,
     at: Long,
     targetCheck: String?,
-    evidence: String
+    evidence: String,
+    confirmationType: String? = null
 ): String {
     val json = com.google.gson.GsonBuilder().disableHtmlEscaping().create().toJson(
         HerMigrationExclusionEventPayload(
@@ -133,7 +137,8 @@ internal fun exclusionEventSha256(
             state = state,
             at = at,
             targetCheck = targetCheck,
-            evidence = evidence
+            evidence = evidence,
+            confirmationType = confirmationType
         )
     )
     return sha256Hex(json.toByteArray(Charsets.UTF_8))

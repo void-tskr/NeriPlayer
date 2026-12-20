@@ -301,8 +301,8 @@ internal class PrologueHerExclusionAuditStore(
     fun begin(exclusionId: String): Result<HerMigrationExclusionLog> = runCatching {
         val current = read(exclusionId).getOrThrow()
         if (current.audit.status == HER_MIGRATION_EXCLUSION_FAILED) {
-            check(current.audit.ownerRetryConfirmedAt != null) {
-                "FAILED exclusion requires explicit owner retry confirmation"
+            check(current.events.lastOrNull()?.confirmationType == HER_EXCLUSION_CONFIRMATION_OWNER_RETRY) {
+                "FAILED exclusion requires a valid owner retry confirmation event"
             }
         }
         val export = readExport(exclusionId).getOrThrow()
@@ -336,10 +336,27 @@ internal class PrologueHerExclusionAuditStore(
         check(current.audit.targetSetSha256 == exclusionTargetSetSha256(current.audit.targetRecordKeys)) {
             "exclusion target set digest mismatch"
         }
+        val now = System.currentTimeMillis()
+        check(current.events.lastOrNull()?.confirmationType == null) {
+            "owner retry is already confirmed"
+        }
+        val previous = current.events.lastOrNull()?.eventSha256
+            ?: error("exclusion event log is empty")
+        val confirmation = event(
+            sequence = current.events.size + 1,
+            prev = previous,
+            state = HER_MIGRATION_EXCLUSION_FAILED,
+            at = now,
+            targetCheck = HER_EXCLUSION_TARGET_NOT_APPLIED,
+            evidence = "owner explicitly confirmed retry; export digest and target set revalidated",
+            confirmationType = HER_EXCLUSION_CONFIRMATION_OWNER_RETRY
+        )
         val next = current.copy(
             audit = current.audit.copy(
-                ownerRetryConfirmedAt = System.currentTimeMillis()
-            )
+                ownerRetryConfirmedAt = now,
+                updatedAt = now
+            ),
+            events = current.events + confirmation
         )
         validateLog(next)
         writeAndIndex(next)
@@ -461,14 +478,16 @@ internal class PrologueHerExclusionAuditStore(
         state: String,
         at: Long,
         targetCheck: String?,
-        evidence: String
+        evidence: String,
+        confirmationType: String? = null
     ): HerMigrationExclusionEvent = HerMigrationExclusionEvent(
         sequence = sequence,
         prevEventSha256 = prev,
         state = state,
         at = at,
         targetCheck = targetCheck,
-        evidence = evidence
+        evidence = evidence,
+        confirmationType = confirmationType
     )
 
     private fun validateLog(log: HerMigrationExclusionLog) {
@@ -488,7 +507,7 @@ internal class PrologueHerExclusionAuditStore(
             check(item.sequence == index + 1) { "exclusion event sequence gap or reorder" }
             if (index > 0) {
                 check(item.prevEventSha256 == previousSha) { "exclusion event previous hash mismatch" }
-                check(legalExclusionTransition(previousState ?: "", item.state)) {
+                check(legalExclusionTransition(log.events[index - 1], item)) {
                     "illegal exclusion event transition ${previousState} -> ${item.state}"
                 }
             }
@@ -498,7 +517,8 @@ internal class PrologueHerExclusionAuditStore(
                 item.state,
                 item.at,
                 item.targetCheck,
-                item.evidence
+                item.evidence,
+                item.confirmationType
             )) { "exclusion event hash mismatch" }
             if (item.state == HER_MIGRATION_EXCLUSION_COMPLETED) {
                 check(item.targetCheck == HER_EXCLUSION_TARGET_FULLY_APPLIED) {
@@ -515,6 +535,14 @@ internal class PrologueHerExclusionAuditStore(
         }
         check(log.audit.status == previousState) { "audit status does not match event tail" }
         check(log.audit.updatedAt == log.events.last().at) { "audit updatedAt does not match event tail" }
+        val confirmations = log.events.filter {
+            it.confirmationType == HER_EXCLUSION_CONFIRMATION_OWNER_RETRY
+        }
+        if (confirmations.isNotEmpty() && log.audit.ownerRetryConfirmedAt != null) {
+            check(confirmations.any { it.at == log.audit.ownerRetryConfirmedAt }) {
+                "owner retry timestamp does not match confirmation event"
+            }
+        }
     }
 
     private fun sameImmutableAudit(a: HerMigrationExclusionAudit, b: HerMigrationExclusionAudit): Boolean =
@@ -529,17 +557,33 @@ internal class PrologueHerExclusionAuditStore(
             a.targetRecordKeys == b.targetRecordKeys &&
             a.targetSetSha256 == b.targetSetSha256
 
-    private fun legalExclusionTransition(from: String, to: String): Boolean = when (from) {
-        HER_MIGRATION_EXCLUSION_PREPARED ->
-            to == HER_MIGRATION_EXCLUSION_EXECUTING || to == HER_MIGRATION_EXCLUSION_FAILED
-        HER_MIGRATION_EXCLUSION_EXECUTING ->
-            to == HER_MIGRATION_EXCLUSION_COMPLETED ||
-                to == HER_MIGRATION_EXCLUSION_FAILED ||
-                to == HER_MIGRATION_EXCLUSION_UNKNOWN
-        HER_MIGRATION_EXCLUSION_FAILED -> to == HER_MIGRATION_EXCLUSION_EXECUTING
-        HER_MIGRATION_EXCLUSION_UNKNOWN ->
-            to == HER_MIGRATION_EXCLUSION_COMPLETED || to == HER_MIGRATION_EXCLUSION_FAILED
-        else -> false
+    private fun legalExclusionTransition(
+        previous: HerMigrationExclusionEvent,
+        current: HerMigrationExclusionEvent
+    ): Boolean {
+        if (current.confirmationType != null) {
+            return current.confirmationType == HER_EXCLUSION_CONFIRMATION_OWNER_RETRY &&
+                current.state == HER_MIGRATION_EXCLUSION_FAILED &&
+                previous.state == HER_MIGRATION_EXCLUSION_FAILED &&
+                previous.confirmationType == null
+        }
+        if (previous.state == HER_MIGRATION_EXCLUSION_FAILED) {
+            return current.state == HER_MIGRATION_EXCLUSION_EXECUTING &&
+                previous.confirmationType == HER_EXCLUSION_CONFIRMATION_OWNER_RETRY
+        }
+        return when (previous.state) {
+            HER_MIGRATION_EXCLUSION_PREPARED ->
+                current.state == HER_MIGRATION_EXCLUSION_EXECUTING ||
+                    current.state == HER_MIGRATION_EXCLUSION_FAILED
+            HER_MIGRATION_EXCLUSION_EXECUTING ->
+                current.state == HER_MIGRATION_EXCLUSION_COMPLETED ||
+                    current.state == HER_MIGRATION_EXCLUSION_FAILED ||
+                    current.state == HER_MIGRATION_EXCLUSION_UNKNOWN
+            HER_MIGRATION_EXCLUSION_UNKNOWN ->
+                current.state == HER_MIGRATION_EXCLUSION_COMPLETED ||
+                    current.state == HER_MIGRATION_EXCLUSION_FAILED
+            else -> false
+        }
     }
 
     private fun file(id: String): File = File(exclusionDir, "$id.enc")
