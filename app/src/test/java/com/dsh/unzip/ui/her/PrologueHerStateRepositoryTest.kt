@@ -264,11 +264,16 @@ class PrologueHerStateRepositoryTest {
         val auditStore = PrologueHerMigrationAuditStore(
             File(temp.root, "migration.enc"), cipher = cipher
         )
+        var writes = 0
         val repository = PrologueHerStateRepository(
             stateFile = stateFile,
             backupDir = backupDir,
             cipher = cipher,
-            writer = { _, _ -> error("injected write failure") },
+            writer = { file, bytes ->
+                writes++
+                if (writes == 2) error("injected state write failure")
+                PrologueHerAtomicFile.writeBlocking(file, bytes)
+            },
             migrationAuditStore = auditStore
         )
         val before = stateFile.readBytes()
