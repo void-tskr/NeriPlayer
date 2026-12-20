@@ -7,6 +7,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PrologueHerScopeReadTest {
+    init {
+        PrologueHerSampleEvidenceRuntime.signer = object : HerSampleEvidenceSigner {
+            override fun sign(payload: ByteArray): ByteArray =
+                java.security.MessageDigest.getInstance("SHA-256").digest(payload)
+            override fun verify(payload: ByteArray, signature: ByteArray): Boolean =
+                sign(payload).contentEquals(signature)
+        }
+    }
+
     @Test
     fun `private recall excludes group memories and events`() = runTest {
         val base = addGroup(bootstrap(), "group-openid")
@@ -511,21 +520,55 @@ class PrologueHerScopeReadTest {
         val state = addGroup(bootstrap(), "group-openid")
         val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
         val groupScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_GROUP }
-        fun sample(id: String, review: String, scopeId: String) = HerDialogueSample(
+        fun sample(
+            id: String,
+            review: String,
+            scopeId: String,
+            sampleClass: String = HER_SAMPLE_CLASS_UNKNOWN,
+            privacy: String = HER_PRIVACY_UNKNOWN,
+            withEvidence: Boolean = false
+        ) = HerDialogueSample(
             id = id,
             userText = "sample question",
             herText = "sample answer",
             reviewStatus = review,
-            scopeId = scopeId
+            reviewedAt = if (review == "candidate") null else 1L,
+            reviewedBy = if (review == "candidate") null else "local_owner",
+            reviewBasis = if (review == "candidate") null else "test review",
+            sampleClass = sampleClass,
+            privacyStatus = privacy,
+            scopeId = scopeId,
+            characterInstanceId = state.characterInstanceId
         )
+        val approved = sample(
+            id = "private-approved",
+            review = "approved",
+            scopeId = privateScope.id,
+            sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+            privacy = HER_PRIVACY_CONTAINS_PRIVATE_FACTS,
+            withEvidence = true
+        )
+        val evidenceBase = HerSampleProvenanceEvidence(
+            sampleId = approved.id,
+            characterInstanceId = state.characterInstanceId,
+            scopeId = privateScope.id,
+            sourceType = HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION,
+            sourceRef = "test-create",
+            contentSha256 = sampleContentSha256(approved),
+            createdAt = 1L,
+            createdBy = "local_owner"
+        )
+        val evidence = evidenceBase.copySigned(PrologueHerSampleEvidenceRuntime.signer)
+        val approvedWithEvidence = approved.copy(provenanceEvidenceId = evidence.evidenceId)
         return state.copy(
             dialogueSamples = listOf(
-                sample("private-approved", "approved", privateScope.id),
+                approvedWithEvidence,
                 sample("private-candidate", "candidate", privateScope.id),
                 sample("private-rejected", "rejected", privateScope.id),
-                sample("group-approved", "approved", groupScope.id),
+                sample("group-approved", "approved", groupScope.id, HER_SAMPLE_CLASS_GROUP, HER_PRIVACY_NO_PRIVATE_FACTS),
                 sample("blank-approved", "approved", "")
-            )
+            ),
+            sampleEvidence = listOf(evidence)
         )
     }
 

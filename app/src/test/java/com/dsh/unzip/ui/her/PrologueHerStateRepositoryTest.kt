@@ -134,9 +134,13 @@ class PrologueHerStateRepositoryTest {
         val result = repository.load() as HerStateReadResult.Success
 
         assertTrue(result.migrated)
-        assertEquals("started-id", result.state.lastMigrationId)
-        assertEquals("started-id", auditStore.read().getOrThrow().current?.id)
-        assertEquals(HER_MIGRATION_STATUS_COMPLETED, auditStore.read().getOrThrow().current?.status)
+        val journal = auditStore.read().getOrThrow()
+        assertEquals(HER_MIGRATION_STATUS_COMPLETED, journal.current?.status)
+        assertEquals(HER_MIGRATION_KIND_SAMPLE_SECURITY, journal.current?.kind)
+        assertTrue(journal.history.any {
+            it.id == "started-id" && it.toSchema == HER_STAGE3A_SCHEMA_VERSION
+        })
+        assertEquals(journal.current?.id, result.state.lastMigrationId)
     }
 
     @Test

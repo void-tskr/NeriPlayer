@@ -57,7 +57,7 @@ class PrologueHerStage3AMigrationTest {
 
         val migrated = PrologueHerLegacyMigration.migrate(state, migrationId = "mig-test", now = 100L)
 
-        assertEquals(HER_SCHEMA_VERSION, migrated.schemaVersion)
+        assertEquals(HER_STAGE3A_SCHEMA_VERSION, migrated.schemaVersion)
         assertEquals(HER_LEGACY_MIGRATION_VERSION, migrated.legacyMigrationVersion)
         assertEquals("mig-test", migrated.lastMigrationId)
         assertEquals(1, migrated.migrationAudits.size)

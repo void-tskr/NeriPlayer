@@ -32,7 +32,7 @@ class PrologueHerMigrationTest {
     fun `parse state migrates to current schema`() {
         val state = PrologueHerMigration.parseState(Gson().toJson(HerState(schemaVersion = 1)))
 
-        assertEquals(HER_SCHEMA_VERSION, state.schemaVersion)
+        assertEquals(HER_STAGE3A_SCHEMA_VERSION, state.schemaVersion)
     }
 
     @Test

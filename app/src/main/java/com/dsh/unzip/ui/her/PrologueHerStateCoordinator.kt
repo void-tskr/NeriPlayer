@@ -165,8 +165,14 @@ internal class PrologueHerStateCoordinator(
             val transformed = requested.map { next ->
                 val old = previous[next.id]
                 if (old == null) {
-                    check(next.sampleClass == HER_SAMPLE_CLASS_UNKNOWN) {
-                        "new samples with a classified source must use createManualCharacterSample"
+                    check(next.sampleClass == HER_SAMPLE_CLASS_UNKNOWN &&
+                        next.privacyStatus == HER_PRIVACY_UNKNOWN &&
+                        next.reviewStatus == HER_SAMPLE_REVIEW_CANDIDATE &&
+                        next.provenanceStatus == HER_PROVENANCE_UNKNOWN &&
+                        next.reviewedAt == null && next.reviewedBy == null && next.reviewBasis == null &&
+                        next.provenanceEvidenceId == null && next.scopeId.isBlank()
+                    ) {
+                        "new samples with security classification must use createManualCharacterSample"
                     }
                     next.copy(
                         characterInstanceId = characterInstanceId,
