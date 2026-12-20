@@ -97,7 +97,9 @@ class PrologueHerQuarantineManagerTest {
     }
 
     private fun quarantinedLocalMessage(): HerState {
-        val state = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val state = PrologueHerIdentityBootstrap.ensureLocalIdentity(
+            HerState(settings = HerSettings(qq = HerQQConfig(ownerOpenId = "qq-owner")))
+        )
         val channel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
         val scope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
         val message = HerChatMessage(

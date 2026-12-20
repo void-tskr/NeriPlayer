@@ -12,7 +12,7 @@ class PrologueHerMigrationAuditStoreTest {
     val temp = TemporaryFolder()
 
     private val cipher = SimpleCipher()
-    private val journal = File(temp.root, "migration.enc")
+    private val journal get() = File(temp.root, "migration.enc")
     private val store by lazy { PrologueHerMigrationAuditStore(journal, cipher = cipher) }
 
     @Test
