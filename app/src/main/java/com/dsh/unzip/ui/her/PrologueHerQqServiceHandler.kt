@@ -1,5 +1,11 @@
 package com.dsh.unzip.ui.her
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
 /**
  * Service-side ingress adapter. It is deliberately free of Android APIs so the
  * exact receipt/seq admission and queue handoff used by the foreground service
@@ -114,5 +120,41 @@ internal fun groupRateKeysToRemove(
         key.startsWith("group_last_") ->
             now - (values[key] ?: 0L) > HER_QQ_GROUP_LAST_TTL_MS
         else -> false
+    }
+}
+
+/**
+ * Single-task scheduler for durability scans. Every reschedule replaces (or
+ * keeps) the one pending job, so Retry-After and SENDING deadlines never create
+ * an unbounded number of scan tasks.
+ */
+internal class PrologueHerReliabilityScheduler(
+    private val scope: CoroutineScope,
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val action: suspend () -> Unit
+) {
+    @Volatile private var job: Job? = null
+    @Volatile private var dueAt: Long = Long.MAX_VALUE
+
+    fun schedule(delayMs: Long) {
+        if (!scope.isActive) return
+        val wait = delayMs.coerceAtLeast(500L)
+        val target = nowMs() + wait
+        val existing = job
+        if (existing?.isActive == true && dueAt <= target) return
+        existing?.cancel()
+        dueAt = target
+        job = scope.launch {
+            delay(wait)
+            dueAt = Long.MAX_VALUE
+            job = null
+            action()
+        }
+    }
+
+    fun cancel() {
+        job?.cancel()
+        job = null
+        dueAt = Long.MAX_VALUE
     }
 }

@@ -48,8 +48,6 @@ class PrologueHerService : Service() {
     private val groupBuffers = mutableMapOf<String, MutableList<HerChatMessage>>()
     private val groupStates = mutableMapOf<String, HerDynamicState>()
     @Volatile private var connectionStatus: String = "stopped"
-    @Volatile private var reliabilityScanJob: Job? = null
-    @Volatile private var reliabilityScanDueAt: Long = Long.MAX_VALUE
     private val queuedInbox = ConcurrentHashMap.newKeySet<String>()
     private val queuedOutbox = ConcurrentHashMap.newKeySet<String>()
 
@@ -66,6 +64,10 @@ class PrologueHerService : Service() {
         worker = { key, work -> processQqWork(key, work) },
         onFailure = { _, work, error -> markQqWorkFailed(work, error) }
     )
+
+    private val reliabilityScheduler = PrologueHerReliabilityScheduler(scope) {
+        scanQqReliability()
+    }
 
     private val prefs by lazy { getSharedPreferences("prologue_her_service", Context.MODE_PRIVATE) }
 
@@ -824,25 +826,17 @@ class PrologueHerService : Service() {
     }
 
     private fun scheduleReliabilityScan(delayMs: Long) {
-        if (!scope.isActive) return
-        val target = System.currentTimeMillis() + delayMs.coerceAtLeast(500L)
-        val existing = reliabilityScanJob
-        if (existing?.isActive == true && reliabilityScanDueAt <= target) return
-        existing?.cancel()
-        reliabilityScanDueAt = target
-        reliabilityScanJob = scope.launch {
-            delay(delayMs.coerceAtLeast(500L))
-            reliabilityScanDueAt = Long.MAX_VALUE
-            reliabilityScanJob = null
-            scanQqReliability()
-        }
+        reliabilityScheduler.schedule(delayMs)
     }
 
     private suspend fun deliverQqOutbox(id: String): QqSendResult? {
         val access = localAccess() ?: return null
         val claim = coordinator.claimQqOutbox(access, id)
+        if (!claim.committed) {
+            scheduleReliabilityScan(5_000L)
+            return null
+        }
         val record = claim.record ?: return null
-        if (!claim.committed) return null
         val client = qqClients.current
         val result = if (client == null) {
             QqSendResult(QqSendOutcome.RETRYABLE, detail = "QQ client unavailable")
@@ -956,9 +950,7 @@ class PrologueHerService : Service() {
         if (delay != null) {
             scheduleReliabilityScan(delay)
         } else {
-            reliabilityScanJob?.cancel()
-            reliabilityScanJob = null
-            reliabilityScanDueAt = Long.MAX_VALUE
+            reliabilityScheduler.cancel()
         }
     }
 
