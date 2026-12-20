@@ -120,6 +120,13 @@ internal class PrologueHerStateRepository(
                     cause = it
                 )
             }
+            runCatching { migrationAuditStore.reconcile(normalized).getOrThrow() }.getOrElse {
+                return HerStateReadResult.MigrationFailed(
+                    from = decoded.schemaVersion,
+                    to = HER_SCHEMA_VERSION,
+                    cause = it
+                )
+            }
             return HerStateReadResult.Success(normalized)
         }
 

@@ -43,6 +43,43 @@ internal class PrologueHerQuarantineManager(
         )
     }
 
+    suspend fun exportRecoveryTarget(
+        access: HerAccessContext,
+        originalType: String,
+        originalId: String,
+        migrationId: String? = null,
+        exclusionId: String? = null
+    ): String? {
+        if (!authorized(access, HER_ADMIN_QUARANTINE_REVIEW)) return null
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return null
+        val record = state.quarantine.firstOrNull {
+            it.originalType == originalType && it.originalId == originalId && it.originalJson.isNotBlank()
+        }
+        val json = when (originalType) {
+            "message" -> state.messages.firstOrNull { it.id == originalId }?.let { gson.toJson(it) }
+            "memory" -> state.memories.firstOrNull { it.id == originalId }?.let { gson.toJson(it) }
+            "event" -> state.events.firstOrNull { it.id == originalId }?.let { gson.toJson(it) }
+            "diary" -> state.diaries.firstOrNull { it.id == originalId }?.let { gson.toJson(it) }
+            "reflection" -> state.reflections.firstOrNull { it.id == originalId }?.let { gson.toJson(it) }
+            "selfVersion" -> state.selfVersions.firstOrNull { it.id == originalId }?.let { gson.toJson(it) }
+            "sample" -> state.dialogueSamples.firstOrNull { it.id == originalId }?.let { gson.toJson(it) }
+            "quarantine" -> record?.originalJson
+            else -> null
+        } ?: record?.originalJson ?: return null
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        return gson.toJson(
+            HerRecoveryTargetExport(
+                originalType = originalType,
+                originalId = originalId,
+                originalJson = json,
+                originalJsonSha256 = sha256Hex(bytes),
+                originalJsonBytes = bytes.size.toLong(),
+                migrationId = migrationId,
+                exclusionId = exclusionId
+            )
+        )
+    }
+
     suspend fun restore(
         access: HerAccessContext,
         quarantineId: String,

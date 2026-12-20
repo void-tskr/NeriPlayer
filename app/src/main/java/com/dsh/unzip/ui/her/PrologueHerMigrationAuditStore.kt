@@ -103,6 +103,49 @@ internal class PrologueHerMigrationAuditStore(
         write(journal.copy(exclusions = entries))
     }
 
+    fun reconcile(state: HerState): Result<HerMigrationAudit?> = runCatching {
+        val journal = read().getOrThrow()
+        val current = journal.current
+        val stateMigrationId = state.lastMigrationId
+        if (current == null) {
+            if (stateMigrationId != null) {
+                error("migration current missing for committed state $stateMigrationId")
+            }
+            return@runCatching null
+        }
+        if (stateMigrationId == null) {
+            if (current.status == HER_MIGRATION_STATUS_STARTED) return@runCatching current
+            error("state has no committed migration for journal ${current.id}")
+        }
+        if (stateMigrationId != current.id) error("migration journal/state id mismatch")
+        if (current.status == HER_MIGRATION_STATUS_STARTED) {
+            val committed = current.copy(status = HER_MIGRATION_STATUS_STATE_COMMITTED)
+            write(journal.copy(current = committed))
+            return@runCatching committed
+        }
+        if (current.status == HER_MIGRATION_STATUS_STATE_COMMITTED) {
+            val history = readHistory(current.id).getOrThrow()
+            if (history.status == HER_MIGRATION_STATUS_COMPLETED) {
+                val completed = current.copy(status = HER_MIGRATION_STATUS_COMPLETED)
+                write(
+                    journal.copy(
+                        current = completed,
+                        history = journal.history.filterNot { it.id == completed.id } + completed
+                    )
+                )
+                return@runCatching completed
+            }
+            return@runCatching current
+        }
+        if (current.status == HER_MIGRATION_STATUS_COMPLETED) {
+            val history = readHistory(current.id).getOrThrow()
+            if (history.status != HER_MIGRATION_STATUS_COMPLETED) {
+                error("completed migration lacks sealed history")
+            }
+        }
+        current
+    }
+
     fun historyFile(migrationId: String): File = File(historyDir, "$migrationId.enc")
 
     fun readHistory(migrationId: String): Result<HerMigrationAudit> = runCatching {

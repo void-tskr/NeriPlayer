@@ -137,3 +137,19 @@ internal data class HerPreparedStateWrite(
     val plainSha256: String,
     val encryptedBytes: ByteArray
 )
+
+internal const val HER_RECOVERY_EXPORT_FORMAT = "prologue-her-recovery-target"
+internal const val HER_RECOVERY_EXPORT_VERSION = 1
+
+internal data class HerRecoveryTargetExport(
+    val format: String = HER_RECOVERY_EXPORT_FORMAT,
+    val exportVersion: Int = HER_RECOVERY_EXPORT_VERSION,
+    val exportedAt: Long = System.currentTimeMillis(),
+    val originalType: String,
+    val originalId: String,
+    val originalJson: String,
+    val originalJsonSha256: String,
+    val originalJsonBytes: Long,
+    val migrationId: String? = null,
+    val exclusionId: String? = null
+)

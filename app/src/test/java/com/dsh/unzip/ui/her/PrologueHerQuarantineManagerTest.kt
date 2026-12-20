@@ -60,6 +60,24 @@ class PrologueHerQuarantineManagerTest {
     }
 
     @Test
+    fun `owner exports a recovery target with byte digest`() = runTest {
+        val state = quarantinedLocalMessage()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val manager = PrologueHerQuarantineManager(coordinator)
+        val record = state.quarantine.single()
+
+        val exported = manager.exportRecoveryTarget(
+            localAccess(coordinator),
+            record.originalType,
+            record.originalId
+        )
+
+        assertTrue(exported != null)
+        assertTrue(exported!!.contains("待恢复"))
+        assertTrue(exported.contains(record.originalJsonSha256))
+    }
+
+    @Test
     fun `access without review capability cannot list quarantine`() = runTest {
         val state = quarantinedLocalMessage()
         val coordinator = PrologueHerStateCoordinator(FakeStorage(state))

@@ -42,6 +42,32 @@ class PrologueHerMigrationAuditStoreTest {
         assertEquals(1, store.read().getOrThrow().history.count { it.id == id })
     }
 
+    @Test
+    fun `reconcile recovers started current from committed State and history`() {
+        val id = "mig-reconcile"
+        val started = store.begin(id, 3, 4, null, 10L).getOrThrow()
+        val state = HerState(
+            lastMigrationId = id,
+            migrationAudits = listOf(
+                started.copy(status = HER_MIGRATION_STATUS_STATE_COMMITTED)
+            )
+        )
+        assertEquals(HER_MIGRATION_STATUS_STATE_COMMITTED, store.reconcile(state).getOrThrow()?.status)
+        store.complete(started).getOrThrow()
+        assertEquals(HER_MIGRATION_STATUS_COMPLETED, store.reconcile(state).getOrThrow()?.status)
+    }
+
+    @Test
+    fun `current missing cannot be inferred from state marker`() {
+        val state = HerState(lastMigrationId = "mig-missing")
+        assertTrue(store.reconcile(state).isFailure)
+    }
+
+    @Test
+    fun `state without migration is not completed`() {
+        assertEquals(null, store.reconcile(HerState()).getOrThrow())
+    }
+
     private class SimpleCipher : PrologueHerCipher {
         override fun encrypt(plain: ByteArray): ByteArray = plain.reversedArray()
         override fun decrypt(blob: ByteArray): ByteArray = blob.reversedArray()
