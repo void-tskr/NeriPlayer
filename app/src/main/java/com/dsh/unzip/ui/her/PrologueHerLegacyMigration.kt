@@ -326,6 +326,7 @@ internal object PrologueHerLegacyMigration {
                     reason = chain.reason ?: "reflection_source_not_private",
                     originalScopeId = reflection.scopeId.takeIf { it.isNotBlank() },
                     sourceChannelId = reflection.sourceChannelIds.firstOrNull(),
+                    sourceConversationId = null,
                     sourceMessageIds = reflection.sourceMemoryIds + reflection.sourceEventIds,
                     provenance = HER_PROVENANCE_QUARANTINED
                 )
@@ -350,6 +351,8 @@ internal object PrologueHerLegacyMigration {
                     preview = self.content,
                     reason = chain.reason ?: "self_source_not_private",
                     originalScopeId = self.scopeId.takeIf { it.isNotBlank() },
+                    sourceChannelId = null,
+                    sourceConversationId = null,
                     sourceMessageIds = self.sourceMemoryIds + self.sourceEventIds,
                     provenance = HER_PROVENANCE_QUARANTINED
                 )
