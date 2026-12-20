@@ -67,6 +67,8 @@ internal data class HerMigrationAudit(
     val completedAt: Long? = null,
     val counts: String = "",
     val quarantineCount: Int = 0,
+    val exclusionIds: List<String> = emptyList(),
+    val excludedTargetSetSha256: String? = null,
     val error: String? = null
 )
 
@@ -79,8 +81,33 @@ internal data class HerMigrationExclusionAudit(
     val exportVerification: String,
     val ownerConfirmedAt: Long,
     val reason: String,
-    val status: String = HER_MIGRATION_EXCLUSION_PREPARED
+    val targetRecordKeys: List<String> = listOf("$originalType:$originalId"),
+    val targetSetSha256: String = exclusionTargetSetSha256(targetRecordKeys),
+    val status: String = HER_MIGRATION_EXCLUSION_PREPARED,
+    val updatedAt: Long = ownerConfirmedAt
 )
+
+internal data class HerMigrationExclusionEvent(
+    val sequence: Int,
+    val state: String,
+    val at: Long,
+    val targetCheck: String? = null,
+    val evidence: String = ""
+)
+
+internal data class HerMigrationExclusionLog(
+    val formatVersion: Int = 1,
+    val audit: HerMigrationExclusionAudit,
+    val events: List<HerMigrationExclusionEvent> = emptyList()
+)
+
+internal const val HER_EXCLUSION_TARGET_NOT_APPLIED = "NOT_APPLIED"
+internal const val HER_EXCLUSION_TARGET_FULLY_APPLIED = "FULLY_APPLIED"
+internal const val HER_EXCLUSION_TARGET_PARTIALLY_APPLIED = "PARTIALLY_APPLIED"
+internal const val HER_EXCLUSION_TARGET_UNVERIFIABLE = "UNVERIFIABLE"
+
+internal fun exclusionTargetSetSha256(keys: List<String>): String =
+    sha256Hex(keys.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted().joinToString("\n").toByteArray(Charsets.UTF_8))
 
 internal const val HER_MIGRATION_EXCLUSION_PREPARED = "PREPARED"
 internal const val HER_MIGRATION_EXCLUSION_EXECUTING = "EXECUTING"

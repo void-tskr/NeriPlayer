@@ -97,6 +97,12 @@ internal class PrologueHerMigrationAuditStore(
         completed
     }
 
+    fun upsertExclusion(audit: HerMigrationExclusionAudit): Result<Unit> = runCatching {
+        val journal = read().getOrThrow()
+        val entries = journal.exclusions.filterNot { it.exclusionId == audit.exclusionId } + audit
+        write(journal.copy(exclusions = entries))
+    }
+
     fun historyFile(migrationId: String): File = File(historyDir, "$migrationId.enc")
 
     fun readHistory(migrationId: String): Result<HerMigrationAudit> = runCatching {
@@ -118,4 +124,154 @@ internal class PrologueHerMigrationAuditStore(
         val plain = gson.toJson(journal).toByteArray(Charsets.UTF_8)
         PrologueHerAtomicFile.writeBlocking(journalFile, cipher.encrypt(plain))
     }
+}
+
+internal class PrologueHerExclusionAuditStore(
+    private val exclusionDir: File,
+    private val journalStore: PrologueHerMigrationAuditStore,
+    private val cipher: PrologueHerCipher,
+    private val gson: Gson = GsonBuilder().disableHtmlEscaping().create()
+) {
+    fun read(exclusionId: String): Result<HerMigrationExclusionLog> = runCatching {
+        val file = file(exclusionId)
+        if (!file.isFile) error("exclusion audit not found")
+        val plain = cipher.decrypt(file.readBytes()).toString(Charsets.UTF_8)
+        gson.fromJson(plain, HerMigrationExclusionLog::class.java)
+            ?: error("exclusion audit did not map")
+    }
+
+    fun prepare(audit: HerMigrationExclusionAudit): Result<HerMigrationExclusionLog> = runCatching {
+        require(audit.targetRecordKeys.isNotEmpty()) { "exclusion target set is empty" }
+        require(audit.targetSetSha256 == exclusionTargetSetSha256(audit.targetRecordKeys)) {
+            "exclusion target set digest mismatch"
+        }
+        if (file(audit.exclusionId).isFile) {
+            val existing = read(audit.exclusionId).getOrThrow()
+            require(existing.audit.targetRecordKeys == audit.targetRecordKeys &&
+                existing.audit.targetSetSha256 == audit.targetSetSha256 &&
+                existing.audit.migrationId == audit.migrationId &&
+                existing.audit.originalType == audit.originalType &&
+                existing.audit.originalId == audit.originalId &&
+                existing.audit.exportFileSha256 == audit.exportFileSha256 &&
+                existing.audit.exportVerification == audit.exportVerification &&
+                existing.audit.ownerConfirmedAt == audit.ownerConfirmedAt &&
+                existing.audit.reason == audit.reason
+            ) { "exclusion already exists with different audit facts" }
+            return@runCatching existing
+        }
+        val log = HerMigrationExclusionLog(
+            audit = audit.copy(
+                status = HER_MIGRATION_EXCLUSION_PREPARED,
+                updatedAt = System.currentTimeMillis()
+            ),
+            events = listOf(
+                HerMigrationExclusionEvent(
+                    sequence = 1,
+                    state = HER_MIGRATION_EXCLUSION_PREPARED,
+                    at = System.currentTimeMillis(),
+                    evidence = "audit sealed"
+                )
+            )
+        )
+        writeAndIndex(log)
+        log
+    }
+
+    fun begin(exclusionId: String): Result<HerMigrationExclusionLog> = transition(
+        exclusionId = exclusionId,
+        allowedFrom = setOf(
+            HER_MIGRATION_EXCLUSION_PREPARED,
+            HER_MIGRATION_EXCLUSION_FAILED
+        ),
+        to = HER_MIGRATION_EXCLUSION_EXECUTING,
+        targetCheck = null,
+        evidence = "execution started"
+    )
+
+    fun complete(
+        exclusionId: String,
+        targetCheck: String,
+        evidence: String
+    ): Result<HerMigrationExclusionLog> = transition(
+        exclusionId = exclusionId,
+        allowedFrom = setOf(
+            HER_MIGRATION_EXCLUSION_EXECUTING,
+            HER_MIGRATION_EXCLUSION_UNKNOWN
+        ),
+        to = HER_MIGRATION_EXCLUSION_COMPLETED,
+        targetCheck = targetCheck,
+        evidence = evidence
+    )
+
+    fun fail(
+        exclusionId: String,
+        targetCheck: String,
+        evidence: String
+    ): Result<HerMigrationExclusionLog> = transition(
+        exclusionId = exclusionId,
+        allowedFrom = setOf(
+            HER_MIGRATION_EXCLUSION_PREPARED,
+            HER_MIGRATION_EXCLUSION_EXECUTING,
+            HER_MIGRATION_EXCLUSION_UNKNOWN
+        ),
+        to = HER_MIGRATION_EXCLUSION_FAILED,
+        targetCheck = targetCheck,
+        evidence = evidence
+    )
+
+    fun markUnknown(exclusionId: String, evidence: String): Result<HerMigrationExclusionLog> = transition(
+        exclusionId = exclusionId,
+        allowedFrom = setOf(HER_MIGRATION_EXCLUSION_EXECUTING),
+        to = HER_MIGRATION_EXCLUSION_UNKNOWN,
+        targetCheck = HER_EXCLUSION_TARGET_UNVERIFIABLE,
+        evidence = evidence
+    )
+
+    private fun transition(
+        exclusionId: String,
+        allowedFrom: Set<String>,
+        to: String,
+        targetCheck: String?,
+        evidence: String
+    ): Result<HerMigrationExclusionLog> = runCatching {
+        val current = read(exclusionId).getOrThrow()
+        check(current.audit.status in allowedFrom) {
+            "illegal exclusion transition ${current.audit.status} -> $to"
+        }
+        if (to == HER_MIGRATION_EXCLUSION_COMPLETED) {
+            check(targetCheck == HER_EXCLUSION_TARGET_FULLY_APPLIED) {
+                "COMPLETED requires FULLY_APPLIED target check"
+            }
+        }
+        if (to == HER_MIGRATION_EXCLUSION_FAILED) {
+            check(targetCheck == HER_EXCLUSION_TARGET_NOT_APPLIED) {
+                "FAILED requires NOT_APPLIED target check"
+            }
+        }
+        val now = System.currentTimeMillis()
+        val nextAudit = current.audit.copy(status = to, updatedAt = now)
+        val next = current.copy(
+            audit = nextAudit,
+            events = current.events + HerMigrationExclusionEvent(
+                sequence = (current.events.maxOfOrNull { it.sequence } ?: 0) + 1,
+                state = to,
+                at = now,
+                targetCheck = targetCheck,
+                evidence = evidence.take(1_000)
+            )
+        )
+        writeAndIndex(next)
+        next
+    }
+
+    private fun writeAndIndex(log: HerMigrationExclusionLog) {
+        val file = file(log.audit.exclusionId)
+        val plain = gson.toJson(log).toByteArray(Charsets.UTF_8)
+        PrologueHerAtomicFile.writeBlocking(file, cipher.encrypt(plain))
+        val readback = read(log.audit.exclusionId).getOrThrow()
+        check(readback.audit.exclusionId == log.audit.exclusionId) { "exclusion readback mismatch" }
+        journalStore.upsertExclusion(readback.audit).getOrThrow()
+    }
+
+    private fun file(id: String): File = File(exclusionDir, "$id.enc")
 }
