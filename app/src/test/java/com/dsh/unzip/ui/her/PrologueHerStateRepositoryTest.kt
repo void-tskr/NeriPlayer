@@ -101,6 +101,8 @@ class PrologueHerStateRepositoryTest {
         assertTrue(result.migrated)
         assertEquals(HER_SCHEMA_VERSION, result.state.schemaVersion)
         assertTrue(backupDir.listFiles().orEmpty().any { it.name.startsWith("state-migrate-") })
+        assertTrue(File(temp.root, "migration.enc").isFile)
+        assertTrue(File(temp.root, "migration-history").listFiles().orEmpty().isNotEmpty())
     }
 
     @Test

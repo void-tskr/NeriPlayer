@@ -179,7 +179,12 @@ internal object PrologueHerStore {
                         if (entry.name == "her.json" && !entry.isDirectory) {
                             val bytes = zip.readBytes()
                             if (bytes.size > 32 * 1024 * 1024) error("her.json too large")
-                            state = PrologueHerMigration.parseState(String(bytes, Charsets.UTF_8))
+                            val text = String(bytes, Charsets.UTF_8)
+                            val root = com.google.gson.JsonParser.parseString(text).takeIf { it.isJsonObject }?.asJsonObject
+                            if (root?.get("format")?.takeIf { it.isJsonPrimitive }?.asString == HER_EXPORT_FORMAT) {
+                                error("Stage 3A export DTO import requires Stage 3B import trust handling")
+                            }
+                            state = PrologueHerMigration.parseState(text)
                         }
                         zip.closeEntry()
                         entry = zip.nextEntry

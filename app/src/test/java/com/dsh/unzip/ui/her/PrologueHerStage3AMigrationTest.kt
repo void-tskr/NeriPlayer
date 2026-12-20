@@ -89,7 +89,7 @@ class PrologueHerStage3AMigrationTest {
         val migrated = PrologueHerLegacyMigration.migrate(base, migrationId = "mig-rev", now = 100L)
         assertEquals(base.stateRevision + 1, migrated.stateRevision)
         assertEquals(base.identity.globalEpoch + 1, migrated.identity.globalEpoch)
-        assertTrue(migrated.identity.bindings.any { it.bindingStatus == HER_BINDING_LEGACY_PENDING_VERIFICATION })
+        assertTrue(migrated.identity.bindings.any { it.bindingStatus == HER_BINDING_LEGACY_PENDING })
     }
 
     @Test

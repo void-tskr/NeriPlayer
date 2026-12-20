@@ -126,7 +126,7 @@ class PrologueHerQuarantineManagerTest {
         return state.copy(quarantine = listOf(record))
     }
 
-    private class FakeStorage(initial: HerState) : HerStateStorage {
+    private class FakeStorage(private val initial: HerState) : HerStateStorage {
         var savedState: HerState? = null
 
         override suspend fun load(): HerStateReadResult =

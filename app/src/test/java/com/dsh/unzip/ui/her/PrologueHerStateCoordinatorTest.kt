@@ -151,6 +151,22 @@ class PrologueHerStateCoordinatorTest {
     }
 
     @Test
+    fun `replace rejects a different character instance`() = runTest {
+        val storage = FakeStorage(bootstrap(4))
+        val coordinator = PrologueHerStateCoordinator(storage)
+
+        val result = coordinator.replace(
+            access = localAccess(coordinator),
+            reason = "import",
+            newState = HerState(characterInstanceId = "other-character", persona = HerPersona(name = "替换"))
+        )
+
+        assertTrue(result is HerStateCommitResult.PermissionDenied)
+        assertEquals(null, storage.savedState)
+        assertEquals(4L, coordinator.currentRevision())
+    }
+
+    @Test
     fun `missing store is writable with bootstrapped local identity`() = runTest {
         val storage = FakeStorage(loadResult = HerStateReadResult.NotFound)
         val coordinator = PrologueHerStateCoordinator(storage)
