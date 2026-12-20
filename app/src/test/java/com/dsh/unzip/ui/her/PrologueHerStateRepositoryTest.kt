@@ -168,6 +168,40 @@ class PrologueHerStateRepositoryTest {
     }
 
     @Test
+    fun `schema4 with stage3a marker runs only sample security migration`() = runTest {
+        writeState(
+            HerState(
+                schemaVersion = HER_STAGE3A_SCHEMA_VERSION,
+                legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION,
+                dialogueSamples = listOf(
+                    HerDialogueSample(
+                        id = "old-approved",
+                        reviewStatus = HER_SAMPLE_REVIEW_APPROVED,
+                        provenanceStatus = HER_PROVENANCE_VERIFIED
+                    )
+                )
+            )
+        )
+
+        val result = repo.load() as HerStateReadResult.Success
+
+        assertTrue(result.migrated)
+        assertEquals(HER_STAGE3B_SCHEMA_VERSION, result.state.schemaVersion)
+        val sample = result.state.dialogueSamples.single()
+        assertEquals(HER_SAMPLE_CLASS_UNKNOWN, sample.sampleClass)
+        assertEquals(HER_SAMPLE_REVIEW_CANDIDATE, sample.reviewStatus)
+        assertEquals(HER_PROVENANCE_UNKNOWN, sample.provenanceStatus)
+        assertTrue(result.state.sampleEvidence.isEmpty())
+        val journal = PrologueHerMigrationAuditStore(
+            File(temp.root, "migration.enc"), cipher = cipher
+        ).read().getOrThrow()
+        assertEquals(HER_MIGRATION_KIND_SAMPLE_SECURITY, journal.current?.kind)
+        assertEquals(HER_STAGE3A_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_STAGE3B_SCHEMA_VERSION, journal.current?.toSchema)
+    }
+
+    @Test
+    fun `migration backs up before writing`() = runTest {    @Test
     fun `migration backs up before writing`() = runTest {
         writeState(HerState(schemaVersion = 1))
 

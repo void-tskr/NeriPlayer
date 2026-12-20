@@ -184,7 +184,7 @@ internal object PrologueHerStore {
                             if (root?.get("format")?.takeIf { it.isJsonPrimitive }?.asString == HER_EXPORT_FORMAT) {
                                 error("Stage 3A export DTO import requires Stage 3B import trust handling")
                             }
-                            state = PrologueHerMigration.parseState(text)
+                            state = normalizeImportedState(PrologueHerMigration.parseState(text))
                         }
                         zip.closeEntry()
                         entry = zip.nextEntry

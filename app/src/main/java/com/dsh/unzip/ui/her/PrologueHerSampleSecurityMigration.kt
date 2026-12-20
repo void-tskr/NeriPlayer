@@ -60,3 +60,23 @@ internal object PrologueHerSampleSecurityMigration {
         )
     }
 }
+
+internal fun normalizeImportedState(state: HerState): HerState =
+    state.copy(
+        schemaVersion = HER_STAGE3B_SCHEMA_VERSION,
+        dialogueSamples = state.dialogueSamples.map { sample ->
+            sample.copy(
+                sampleClass = HER_SAMPLE_CLASS_UNKNOWN,
+                privacyStatus = HER_PRIVACY_UNKNOWN,
+                reviewStatus = HER_SAMPLE_REVIEW_CANDIDATE,
+                reviewedAt = null,
+                reviewedBy = null,
+                reviewBasis = null,
+                provenanceStatus = HER_PROVENANCE_UNKNOWN,
+                provenanceEvidenceId = null,
+                scopeId = "",
+                characterInstanceId = state.characterInstanceId.takeIf { it.isNotBlank() }
+            )
+        },
+        sampleEvidence = emptyList()
+    )
