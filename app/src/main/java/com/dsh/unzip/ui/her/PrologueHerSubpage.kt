@@ -764,7 +764,11 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "本地来源：${HerProvenanceLabels[sample.provenanceStatus] ?: sample.provenanceStatus}",
+                        "本地来源：${
+                            HerProvenanceLabels[
+                                samplePolicy.effectiveProvenanceStatus(controller.state, sample)
+                            ] ?: sample.provenanceStatus
+                        }",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1496,6 +1500,28 @@ private fun HerDataPage(
                     fontSize = 11.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                activeQuarantine.minOfOrNull { it.createdAt }?.let { oldest ->
+                    Text(
+                        "最旧隔离记录：${formatHerTime(oldest)}",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (activeQuarantine.isNotEmpty()) {
+                    val reasons = activeQuarantine
+                        .groupingBy { it.reason }
+                        .eachCount()
+                        .entries
+                        .sortedByDescending { it.value }
+                        .take(3)
+                        .joinToString(" · ") { "${it.key}×${it.value}" }
+                    Text(
+                        "主要原因：$reasons",
+                        fontSize = 11.5.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             val history = report.history
                 .filter { it.id != report.current?.id }
