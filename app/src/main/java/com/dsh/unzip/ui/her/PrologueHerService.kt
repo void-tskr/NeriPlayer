@@ -16,11 +16,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -655,7 +657,9 @@ class PrologueHerService : Service() {
         )
         val admission = coordinator.acceptQqInbound(access, receipt, message.seq)
         if (!admission.committed) return false
-        if (admission.accepted) enqueueInbox(receipt)
+        if (admission.accepted && receipt.content.length <= HER_QQ_INBOX_CONTENT_MAX_CHARS) {
+            enqueueInbox(receipt)
+        }
         return true
     }
 
@@ -675,7 +679,9 @@ class PrologueHerService : Service() {
         )
         val admission = coordinator.acceptQqInbound(access, receipt, message.seq)
         if (!admission.committed) return false
-        if (admission.accepted) enqueueInbox(receipt)
+        if (admission.accepted && receipt.content.length <= HER_QQ_INBOX_CONTENT_MAX_CHARS) {
+            enqueueInbox(receipt)
+        }
         return true
     }
 
@@ -732,21 +738,41 @@ class PrologueHerService : Service() {
         when (work) {
             is QqWork.Private -> {
                 try {
-                    handleIncoming(work.message)
+                    withTimeout(HER_QQ_PROCESSING_TIMEOUT_MS) {
+                        handleIncoming(work.message)
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    markQqInboxFailure(work.message.eventId, "private processing timeout")
                 } finally {
                     queuedInbox.remove(work.message.eventId)
                 }
             }
             is QqWork.Group -> {
                 try {
-                    handleGroupIncoming(work.message)
+                    withTimeout(HER_QQ_PROCESSING_TIMEOUT_MS) {
+                        handleGroupIncoming(work.message)
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    markQqInboxFailure(work.message.eventId, "group processing timeout")
                 } finally {
                     queuedInbox.remove(work.message.eventId)
                 }
             }
             is QqWork.Outbox -> {
                 try {
-                    deliverQqOutbox(work.id)
+                    withTimeout(HER_QQ_DELIVERY_TIMEOUT_MS) {
+                        deliverQqOutbox(work.id)
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    val access = localAccess()
+                    if (access != null) {
+                        coordinator.completeQqOutbox(
+                            access = access,
+                            id = work.id,
+                            status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
+                            error = "delivery timeout"
+                        )
+                    }
                 } finally {
                     queuedOutbox.remove(work.id)
                 }
@@ -778,6 +804,7 @@ class PrologueHerService : Service() {
         val access = localAccess() ?: return
         val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
         val receipt = state.qqInbox.firstOrNull { it.eventId == eventId } ?: return
+        if (receipt.status == HER_QQ_INBOX_STATUS_COMPLETED) return
         val status = if (permanent || receipt.attempts >= HER_QQ_INBOX_MAX_ATTEMPTS) {
             HER_QQ_INBOX_STATUS_FAILED
         } else {

@@ -393,10 +393,16 @@ internal class PrologueHerStateCoordinator(
                     "QQ inbox capacity exceeded"
                 }
                 accepted = true
+                val oversized = receipt.content.length > HER_QQ_INBOX_CONTENT_MAX_CHARS
                 next = candidate.copy(
                     qqInbox = candidate.qqInbox + receipt.copy(
                         seq = seq,
-                        status = HER_QQ_INBOX_STATUS_RECEIVED,
+                        status = if (oversized) HER_QQ_INBOX_STATUS_FAILED
+                        else HER_QQ_INBOX_STATUS_RECEIVED,
+                        content = if (oversized) "" else receipt.content,
+                        images = if (oversized) emptyList() else receipt.images,
+                        error = if (oversized) "inbound content exceeds ${HER_QQ_INBOX_CONTENT_MAX_CHARS} chars"
+                        else receipt.error,
                         updatedAt = now
                     )
                 )
@@ -544,6 +550,9 @@ internal class PrologueHerStateCoordinator(
         access = access,
         reason = "qq.reply.outbox"
     ) { state, currentAccess ->
+        check(outbox.content.length <= HER_QQ_OUTBOX_CONTENT_MAX_CHARS) {
+            "QQ outbox content exceeds limit"
+        }
         val baseState = extraTransform(state, currentAccess)
         val receipt = baseState.qqInbox.firstOrNull { it.eventId == eventId }
         val nextState = if (baseState.qqOutbox.any { it.idempotencyKey == outbox.idempotencyKey }) {
@@ -585,6 +594,9 @@ internal class PrologueHerStateCoordinator(
         reason = "qq.group.reply.outbox",
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state ->
+        check(outbox.content.length <= HER_QQ_OUTBOX_CONTENT_MAX_CHARS) {
+            "QQ outbox content exceeds limit"
+        }
         val now = System.currentTimeMillis()
         val nextOutbox = if (state.qqOutbox.any { it.idempotencyKey == outbox.idempotencyKey }) {
             state.qqOutbox
@@ -618,6 +630,9 @@ internal class PrologueHerStateCoordinator(
         access = access,
         reason = "qq.proactive.outbox"
     ) { state, currentAccess ->
+        check(outbox.content.length <= HER_QQ_OUTBOX_CONTENT_MAX_CHARS) {
+            "QQ outbox content exceeds limit"
+        }
         if (state.qqOutbox.any { it.idempotencyKey == outbox.idempotencyKey }) {
             return@updateWithAccess state
         }

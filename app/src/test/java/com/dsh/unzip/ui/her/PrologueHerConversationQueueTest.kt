@@ -61,6 +61,30 @@ class PrologueHerConversationQueueTest {
     }
 
     @Test
+    fun `worker failure is reported and the next item in the same conversation still runs`() = runTest {
+        val failures = mutableListOf<String>()
+        val processed = mutableListOf<String>()
+        val queue = PrologueHerConversationQueue<String>(
+            scope = this,
+            maxConversations = 2,
+            capacityPerConversation = 2,
+            worker = { _, item ->
+                if (item == "first") error("injected failure")
+                processed += item
+            },
+            onFailure = { _, item, _ -> failures += item }
+        )
+
+        assertTrue(queue.submit("a", "first"))
+        assertTrue(queue.submit("a", "second"))
+        runCurrent()
+
+        assertEquals(listOf("first"), failures)
+        assertEquals(listOf("second"), processed)
+        queue.close()
+    }
+
+    @Test
     fun `max conversation cap rejects a new key until an idle slot exists`() = runTest {
         val gate = CompletableDeferred<Unit>()
         val queue = PrologueHerConversationQueue<String>(

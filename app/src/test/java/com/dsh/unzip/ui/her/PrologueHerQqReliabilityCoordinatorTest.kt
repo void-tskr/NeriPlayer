@@ -129,6 +129,23 @@ class PrologueHerQqReliabilityCoordinatorTest {
     }
 
     @Test
+    fun `oversized inbound is acknowledged but never queued`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        val huge = "x".repeat(HER_QQ_INBOX_CONTENT_MAX_CHARS + 1)
+        val receipt = receipt("event-huge", "msg-huge", seq = 15L).copy(content = huge)
+
+        val admission = coordinator.acceptQqInbound(access, receipt, 15L)
+
+        assertTrue(admission.committed)
+        assertTrue(admission.accepted)
+        val stored = snapshot(coordinator).qqInbox.single()
+        assertEquals(HER_QQ_INBOX_STATUS_FAILED, stored.status)
+        assertEquals("", stored.content)
+        assertTrue(stored.error.orEmpty().contains("exceeds"))
+    }
+
+    @Test
     fun `retryable delivery receives backoff and is not immediately reclaimed`() = runTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val access = localAccess(coordinator)
