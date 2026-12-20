@@ -1183,7 +1183,7 @@ internal class PrologueHerController(context: Context) {
         val access = localAccess() ?: return if (auto) null else "本地业主读取权限不可用"
         val current = state
         val promptInput = PrologueHerScopePrompt.extractionInput(current, access, auto, query)
-        val inputMessages = promptInput.inputMessages
+        val transcriptMessages = promptInput.transcriptMessages
         val scopedMemories = promptInput.scopedMemories
         val scopedEvents = promptInput.scopedEvents
         val transcript = promptInput.transcript
@@ -1215,7 +1215,7 @@ internal class PrologueHerController(context: Context) {
             val rawIds = array?.mapNotNull { element ->
                 if (element.isJsonPrimitive) element.asString else null
             } ?: emptyList()
-            return PrologueHerExtractionSources.resolve(rawIds, inputMessages)
+            return PrologueHerExtractionSources.resolve(rawIds, transcriptMessages)
         }
         val existingTexts = scopedMemories.map { it.content }.toMutableSet()
         val additions = ArrayList<HerMemory>()

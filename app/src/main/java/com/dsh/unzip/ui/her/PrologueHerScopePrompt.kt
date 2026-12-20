@@ -18,7 +18,11 @@ internal data class HerSelfPromptInput(
 )
 
 internal data class HerExtractionPromptInput(
-    val inputMessages: List<HerChatMessage>,
+    /**
+     * Exactly the messages whose complete lines are present in [transcript].
+     * This is the only candidate set accepted for sourceMessageIds verification.
+     */
+    val transcriptMessages: List<HerChatMessage>,
     val scopedMemories: List<HerMemory>,
     val scopedEvents: List<HerEvent>,
     val transcript: String,
@@ -78,18 +82,29 @@ internal object PrologueHerScopePrompt {
         auto: Boolean,
         query: String
     ): HerExtractionPromptInput {
-        val inputMessages = state.scopedMessages(access)
+        val scopedMessages = state.scopedMessages(access)
         val scopedMemories = state.scopedMemories(access)
         val scopedEvents = state.scopedEvents(access)
-        val transcript = inputMessages.takeLast(if (auto) 16 else 24)
-            .joinToString("\n") {
-                "[${it.id}] " +
-                    (if (it.role == "user") "用户" else "她") + "：" + it.content
-            }.take(8_000)
+        fun lineFor(message: HerChatMessage): String =
+            "[${message.id}] " +
+                (if (message.role == "user") "用户" else "她") + "：" + message.content
+        val latestCandidates = scopedMessages.takeLast(if (auto) 16 else 24)
+        val selectedReversed = ArrayList<Pair<HerChatMessage, String>>()
+        var transcriptLength = 0
+        for (message in latestCandidates.asReversed()) {
+            val line = lineFor(message)
+            val separatorLength = if (selectedReversed.isEmpty()) 0 else 1
+            if (transcriptLength + separatorLength + line.length > 8_000) break
+            selectedReversed += message to line
+            transcriptLength += separatorLength + line.length
+        }
+        val selected = selectedReversed.asReversed()
+        val transcriptMessages = selected.map { it.first }
+        val transcript = selected.joinToString("\n") { it.second }
         val existing = scopedMemories.takeLast(20).joinToString("\n") { "- ${it.content}" }
         val events = scopedEvents.takeLast(10).joinToString("\n") { "- ${it.summary}" }
         return HerExtractionPromptInput(
-            inputMessages = inputMessages,
+            transcriptMessages = transcriptMessages,
             scopedMemories = scopedMemories,
             scopedEvents = scopedEvents,
             transcript = transcript,

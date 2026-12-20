@@ -288,14 +288,14 @@ class PrologueHerScopeReadTest {
         val state = contextState()
         val local = localAccess(PrologueHerStateCoordinator(FakeStorage(state)), state)
         val extraction = PrologueHerScopePrompt.extractionInput(state, local, auto = false, query = "")
-        val localMessages = state.scopedMessages(local)
-        val lastId = localMessages.last().id
+        val candidates = extraction.transcriptMessages
+        val lastId = candidates.last().id
 
-        val absent = PrologueHerExtractionSources.resolve(emptyList(), localMessages)
-        val unknown = PrologueHerExtractionSources.resolve(listOf("missing-id"), localMessages)
+        val absent = PrologueHerExtractionSources.resolve(emptyList(), candidates)
+        val unknown = PrologueHerExtractionSources.resolve(listOf("missing-id"), candidates)
         val verified = PrologueHerExtractionSources.resolve(
             listOf("local-message", "missing-id"),
-            localMessages
+            candidates
         )
 
         assertTrue(absent.messageIds.isEmpty())
@@ -307,6 +307,72 @@ class PrologueHerScopeReadTest {
         assertEquals("local-message", verified.primaryMessageId)
         assertTrue("[local-message]" in extraction.transcript)
         assertFalse(lastId in absent.messageIds)
+    }
+
+    @Test
+    fun `source IDs outside the 24-message transcript window are rejected`() = runTest {
+        val state = extractionState(count = 25, contentLength = 8)
+        val local = localAccess(PrologueHerStateCoordinator(FakeStorage(state)), state)
+        val extraction = PrologueHerScopePrompt.extractionInput(state, local, auto = false, query = "")
+        val ids = extraction.transcriptMessages.map { it.id }
+
+        assertEquals(24, ids.size)
+        assertFalse("m0" in ids)
+        assertTrue("m1" in ids)
+        assertTrue("m24" in ids)
+        assertTrue(PrologueHerExtractionSources.resolve(listOf("m0"), extraction.transcriptMessages)
+            .messageIds.isEmpty())
+        val accepted = PrologueHerExtractionSources.resolve(
+            listOf("m1", "m24", "m1", "missing-id"),
+            extraction.transcriptMessages
+        )
+        assertEquals(listOf("m1", "m24"), accepted.messageIds)
+        assertTrue(accepted.messageIds.size > 1)
+    }
+
+    @Test
+    fun `truncated transcript only accepts messages fully present in prompt`() = runTest {
+        val state = extractionState(count = 20, contentLength = 900)
+        val local = localAccess(PrologueHerStateCoordinator(FakeStorage(state)), state)
+        val extraction = PrologueHerScopePrompt.extractionInput(state, local, auto = false, query = "")
+
+        assertTrue(extraction.transcript.length <= 8_000)
+        assertTrue(extraction.transcriptMessages.isNotEmpty())
+        assertTrue(extraction.transcriptMessages.size < 20)
+        extraction.transcriptMessages.forEach { message ->
+            assertEquals(900, message.content.length)
+            assertTrue("[${message.id}]" in extraction.transcript)
+        }
+        val older = state.scopedMessages(local).first().id
+        assertTrue(PrologueHerExtractionSources.resolve(
+            listOf(older),
+            extraction.transcriptMessages
+        ).messageIds.isEmpty())
+        val recent = extraction.transcriptMessages.last().id
+        assertEquals(
+            listOf(recent),
+            PrologueHerExtractionSources.resolve(
+                listOf(recent),
+                extraction.transcriptMessages
+            ).messageIds
+        )
+    }
+
+    private fun extractionState(count: Int, contentLength: Int): HerState {
+        val state = bootstrap()
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        return state.copy(
+            messages = (0 until count).map { index ->
+                HerChatMessage(
+                    id = "m$index",
+                    content = "x".repeat(contentLength),
+                    scopeId = privateScope.id,
+                    channelId = localChannel.id,
+                    conversationId = localChannel.id
+                )
+            }
+        )
     }
 
     @Test
