@@ -273,4 +273,30 @@ class PrologueHerStage3BSampleSecurityTest {
             return Result.success(Unit)
         }
     }
+
+    @Test
+    fun `normalizing imported state drops durable qq transport tombstones`() {
+        val normalized = normalizeImportedState(
+            HerState(
+                qqInbox = listOf(
+                    HerQqInboxReceipt(
+                        eventId = "e", msgId = "m", kind = HER_QQ_KIND_PRIVATE,
+                        conversationKey = "private:o", senderOpenId = "o", content = "x"
+                    )
+                ),
+                qqOutbox = listOf(
+                    HerQqOutboxRecord(
+                        idempotencyKey = "k", targetKind = HER_QQ_KIND_PRIVATE,
+                        targetId = "o", content = "x"
+                    )
+                ),
+                qqGatewaySession = HerQqGatewaySession("s", "wss://r", 3L)
+            )
+        )
+
+        assertTrue(normalized.qqInbox.isEmpty())
+        assertTrue(normalized.qqOutbox.isEmpty())
+        assertEquals(null, normalized.qqGatewaySession)
+        assertEquals(HER_SCHEMA_VERSION, normalized.schemaVersion)
+    }
 }

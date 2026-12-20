@@ -645,44 +645,16 @@ class PrologueHerService : Service() {
 
     private suspend fun acceptIncoming(message: QqIncomingMessage): Boolean {
         val access = localAccess() ?: return false
-        val receipt = HerQqInboxReceipt(
-            eventId = message.eventId.ifBlank { message.msgId },
-            msgId = message.msgId,
-            kind = HER_QQ_KIND_PRIVATE,
-            conversationKey = "private:${message.openId}",
-            senderOpenId = message.openId,
-            content = message.content,
-            images = message.images,
-            seq = message.seq
-        )
-        val admission = coordinator.acceptQqInbound(access, receipt, message.seq)
-        if (!admission.committed) return false
-        if (admission.accepted && receipt.content.length <= HER_QQ_INBOX_CONTENT_MAX_CHARS) {
+        return admitQqPrivateIncoming(coordinator, access, message) { receipt ->
             enqueueInbox(receipt)
         }
-        return true
     }
 
     private suspend fun acceptGroupIncoming(message: QqGroupIncomingMessage): Boolean {
         val access = localAccess() ?: return false
-        val receipt = HerQqInboxReceipt(
-            eventId = message.eventId.ifBlank { message.msgId },
-            msgId = message.msgId,
-            kind = HER_QQ_KIND_GROUP,
-            conversationKey = "group:${message.groupOpenId}",
-            senderOpenId = message.memberOpenId,
-            groupOpenId = message.groupOpenId,
-            content = message.content,
-            images = message.images,
-            atMe = message.atMe,
-            seq = message.seq
-        )
-        val admission = coordinator.acceptQqInbound(access, receipt, message.seq)
-        if (!admission.committed) return false
-        if (admission.accepted && receipt.content.length <= HER_QQ_INBOX_CONTENT_MAX_CHARS) {
+        return admitQqGroupIncoming(coordinator, access, message) { receipt ->
             enqueueInbox(receipt)
         }
-        return true
     }
 
     private suspend fun enqueueInbox(receipt: HerQqInboxReceipt): Boolean {

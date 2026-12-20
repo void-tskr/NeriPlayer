@@ -476,8 +476,12 @@ internal class PrologueHerStateCoordinator(
             } else receipt.attempts,
             updatedAt = now,
             error = error,
-            content = if (status == HER_QQ_INBOX_STATUS_COMPLETED) "" else receipt.content,
-            images = if (status == HER_QQ_INBOX_STATUS_COMPLETED) emptyList() else receipt.images
+            content = if (status == HER_QQ_INBOX_STATUS_COMPLETED ||
+                status == HER_QQ_INBOX_STATUS_FAILED
+            ) "" else receipt.content,
+            images = if (status == HER_QQ_INBOX_STATUS_COMPLETED ||
+                status == HER_QQ_INBOX_STATUS_FAILED
+            ) emptyList() else receipt.images
         )
         trimQqReliability(
             state.copy(
