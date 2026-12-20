@@ -72,9 +72,9 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
-    private fun load() {
+    private fun load(force: Boolean = false) {
         scope.launch {
-            val result = coordinator.load()
+            val result = if (force) coordinator.reload() else coordinator.load()
             val readable = result is HerStateReadResult.Success || result is HerStateReadResult.NotFound
             state = when (result) {
                 is HerStateReadResult.Success -> result.state
@@ -279,8 +279,9 @@ internal class PrologueHerController(context: Context) {
     }
 
     fun reload() {
+        if (streaming || busyLabel != null) return
         error = null
-        load()
+        load(force = true)
     }
 
     fun restoreQuarantine(quarantineId: String, targetScopeId: String, reason: String) {

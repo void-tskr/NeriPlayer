@@ -45,6 +45,14 @@ internal class PrologueHerStateCoordinator(
         loadLocked()
     }
 
+    /** Force a fresh read; used by the Owner after fixing a failed migration externally. */
+    suspend fun reload(): HerStateReadResult = mutex.withLock {
+        loaded = false
+        loadResult = null
+        state = null
+        loadLocked()
+    }
+
     suspend fun snapshot(): HerStateReadResult = mutex.withLock {
         val result = loadLocked()
         if (result is HerStateReadResult.NotFound) {

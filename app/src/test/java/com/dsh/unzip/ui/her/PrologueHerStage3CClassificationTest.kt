@@ -122,6 +122,37 @@ class PrologueHerStage3CClassificationTest {
     }
 
     @Test
+    fun `coordinator reload retries after a failed migration read`() = runTest {
+        val expected = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        var calls = 0
+        val storage = object : HerStateStorage {
+            override suspend fun load(): HerStateReadResult {
+                calls++
+                return if (calls == 1) {
+                    HerStateReadResult.MigrationFailed(
+                        from = 3,
+                        to = HER_SCHEMA_VERSION,
+                        cause = IllegalStateException("failed once")
+                    )
+                } else {
+                    HerStateReadResult.Success(expected)
+                }
+            }
+
+            override suspend fun save(state: HerState): Result<Unit> = Result.success(Unit)
+            override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
+        }
+        val coordinator = PrologueHerStateCoordinator(storage)
+
+        assertTrue(coordinator.load() is HerStateReadResult.MigrationFailed)
+        val reloaded = coordinator.reload()
+
+        assertTrue(reloaded is HerStateReadResult.Success)
+        assertEquals(expected.characterInstanceId, (reloaded as HerStateReadResult.Success).state.characterInstanceId)
+        assertEquals(2, calls)
+    }
+
+    @Test
     fun `quarantine UI never offers private scope for legacy qq records`() {
         val state = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
         val group = HerScope(
