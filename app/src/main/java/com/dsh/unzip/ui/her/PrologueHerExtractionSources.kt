@@ -4,7 +4,8 @@ internal data class HerExtractionSource(
     val messageIds: List<String> = emptyList(),
     val primaryMessageId: String? = null,
     val channelId: String = "",
-    val conversationId: String = ""
+    val conversationId: String = "",
+    val sources: List<HerSourceMessageRef> = emptyList()
 )
 
 /**
@@ -29,7 +30,14 @@ internal object PrologueHerExtractionSources {
             messageIds = valid,
             primaryMessageId = valid.singleOrNull(),
             channelId = channelIds.singleOrNull().orEmpty(),
-            conversationId = conversationIds.singleOrNull().orEmpty()
+            conversationId = conversationIds.singleOrNull().orEmpty(),
+            sources = sources.map {
+                HerSourceMessageRef(
+                    messageId = it.id,
+                    channelId = it.channelId,
+                    conversationId = it.conversationId
+                )
+            }
         )
     }
 }

@@ -77,6 +77,73 @@ class PrologueHerExportDtoTest {
     }
 
     @Test
+    fun `export v4 preserves memory revision history while downgrading imported sources`() = runTest {
+        val base = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val private = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val memory = HerMemory(
+            id = "exported-memory",
+            content = "当前内容",
+            scopeId = private.id,
+            sourceMessageIds = listOf("external-source"),
+            provenanceStatus = HER_PROVENANCE_APPROXIMATE,
+            userConfirmed = true
+        )
+        val state = base.copy(
+            memories = listOf(memory),
+            memoryRevisions = listOf(
+                memory.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, 1L, "create"),
+                memory.copy(content = "旧内容").toMemoryRevision(HER_MEMORY_REVISION_ACTION_UPDATE, 2L, "update")
+            )
+        )
+        val zip = java.io.ByteArrayOutputStream()
+        assertTrue(PrologueHerStore.exportZip(null, state, zip))
+        val imported = PrologueHerStore.importZip(
+            null,
+            java.io.ByteArrayInputStream(zip.toByteArray())
+        ) ?: error("import failed")
+
+        assertEquals(HER_SCHEMA_VERSION, imported.schemaVersion)
+        val importedMemory = imported.memories.single()
+        assertEquals("exported-memory", importedMemory.id)
+        assertEquals("当前内容", importedMemory.content)
+        assertTrue(importedMemory.userConfirmed)
+        assertEquals(HER_PROVENANCE_UNAVAILABLE, importedMemory.provenanceStatus)
+        assertEquals(listOf("external-source"), importedMemory.sourceMessageIds)
+        assertEquals(2, imported.memoryRevisions.size)
+        assertEquals(listOf("create", "update"), imported.memoryRevisions.map { it.action })
+        assertTrue(imported.memoryRevisions.all { it.provenanceStatus == HER_PROVENANCE_UNAVAILABLE })
+        assertTrue(imported.memoryExtractionCursors.isEmpty())
+    }
+
+    @Test
+    fun `old export without memory revisions gets an import baseline and no verified source`() = runTest {
+        val file = HerExportFile(
+            exportVersion = 3,
+            data = HerExportData(
+                memories = listOf(
+                    HerExportMemory(
+                        kind = "fact",
+                        content = "旧导出记忆",
+                        importance = 3,
+                        occurredAt = null,
+                        confidence = 1f,
+                        userConfirmed = true,
+                        createdAt = 1L,
+                        updatedAt = 2L
+                    )
+                )
+            )
+        )
+        val imported = PrologueHerExportMapper.fromExport(file)
+        val memory = imported.memories.single()
+        assertEquals(HER_PROVENANCE_UNKNOWN, memory.provenanceStatus)
+        assertEquals(1, imported.memoryRevisions.size)
+        assertEquals(HER_MEMORY_REVISION_ACTION_IMPORT_BASELINE, imported.memoryRevisions.single().action)
+        assertEquals(memory.id, imported.memoryRevisions.single().memoryId)
+        assertEquals("旧导出记忆", imported.memoryRevisions.single().content)
+    }
+
+    @Test
     fun `export allowlist excludes identity permissions scopes and quarantine`() {
         val state = PrologueHerIdentityBootstrap.ensureLocalIdentity(
             HerState(

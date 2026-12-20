@@ -2,10 +2,23 @@ package com.dsh.unzip.ui.her
 
 import java.util.UUID
 
-internal const val HER_SCHEMA_VERSION = 6
+internal const val HER_SCHEMA_VERSION = 7
 internal const val HER_STAGE3A_SCHEMA_VERSION = 4
 internal const val HER_STAGE3B_SCHEMA_VERSION = 5
 internal const val HER_PHASE4_SCHEMA_VERSION = 6
+internal const val HER_PHASE5_SCHEMA_VERSION = 7
+internal const val HER_MEMORY_EXTRACTION_MESSAGE_THRESHOLD = 6
+internal const val HER_MEMORY_MAX_RECORDS = 500
+internal const val HER_EVENT_MAX_RECORDS = 500
+internal const val HER_MEMORY_REVISION_MAX_RECORDS = 2_000
+internal const val HER_MEMORY_REVISION_MAX_PER_MEMORY = 100
+internal const val HER_MEMORY_REVISION_TRIM_AUDIT_MAX = 100
+internal const val HER_MEMORY_REVISION_ACTION_CREATE = "create"
+internal const val HER_MEMORY_REVISION_ACTION_UPDATE = "update"
+internal const val HER_MEMORY_REVISION_ACTION_CONFIRM = "confirm"
+internal const val HER_MEMORY_REVISION_ACTION_REVOKE = "revoke"
+internal const val HER_MEMORY_REVISION_ACTION_MIGRATION_BASELINE = "migration_baseline"
+internal const val HER_MEMORY_REVISION_ACTION_IMPORT_BASELINE = "import_baseline"
 internal const val HER_CHAT_MAX_HISTORY = 60
 internal const val HER_CHAT_CONTEXT_TURNS = 40
 
@@ -30,6 +43,12 @@ internal data class HerExample(
     val tags: List<String> = emptyList(),
     val starred: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+internal data class HerSourceMessageRef(
+    val messageId: String,
+    val channelId: String = "",
+    val conversationId: String = ""
 )
 
 internal data class HerChatMessage(
@@ -63,19 +82,59 @@ internal data class HerMemory(
     val sourceChannelId: String = "",
     val sourceConversationId: String = "",
     val sourceMessageIds: List<String> = emptyList(),
+    val sources: List<HerSourceMessageRef> = emptyList(),
     val extractedAt: Long? = null,
     val provenanceStatus: String = HER_PROVENANCE_UNKNOWN,
     val confidence: Float = 1f,
     val userConfirmed: Boolean = false,
     val supersededBy: String? = null,
+    val revokedAt: Long? = null,
     val lastUsedAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+internal data class HerMemoryRevision(
+    val id: String = newHerId("memrev"),
+    val memoryId: String,
+    val scopeId: String = "",
+    val action: String = HER_MEMORY_REVISION_ACTION_CREATE,
+    val content: String = "",
+    val kind: String = "fact",
+    val importance: Int = 3,
+    val sourceMessageId: String? = null,
+    val sourceMessageIds: List<String> = emptyList(),
+    val sourceChannelId: String = "",
+    val sourceConversationId: String = "",
+    val sources: List<HerSourceMessageRef> = emptyList(),
+    val occurredAt: Long? = null,
+    val extractedAt: Long? = null,
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN,
+    val confidence: Float = 1f,
+    val userConfirmed: Boolean = false,
+    val supersededBy: String? = null,
+    val revokedAt: Long? = null,
+    val reason: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+internal data class HerMemoryExtractionCursor(
+    val scopeId: String,
+    val lastExtractedMessageAt: Long = 0L,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+internal data class HerMemoryRevisionTrimAudit(
+    val id: String = newHerId("memtrim"),
+    val removedCount: Int,
+    val remainingCount: Int,
+    val reason: String = "revision_cap",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 internal data class HerEvent(
     val id: String = newHerId("evt"),
-    val occurredAt: Long = System.currentTimeMillis(),
+    val occurredAt: Long? = null,
     val summary: String = "",
     val importance: Int = 3,
     val sourceMessageId: String? = null,
@@ -85,6 +144,7 @@ internal data class HerEvent(
     val sourceChannelId: String = "",
     val sourceConversationId: String = "",
     val sourceMessageIds: List<String> = emptyList(),
+    val sources: List<HerSourceMessageRef> = emptyList(),
     val extractedAt: Long? = null,
     val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
 )
@@ -143,6 +203,7 @@ internal data class HerDiary(
     val updatedAt: Long = System.currentTimeMillis(),
     val scopeId: String = "",
     val sourceMessageIds: List<String> = emptyList(),
+    val sources: List<HerSourceMessageRef> = emptyList(),
     val sourceChannelId: String = "",
     val sourceConversationId: String = "",
     val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
@@ -156,6 +217,8 @@ internal data class HerSelfVersion(
     val scopeId: String = "",
     val sourceMemoryIds: List<String> = emptyList(),
     val sourceEventIds: List<String> = emptyList(),
+    val sourceDiaryId: String? = null,
+    val sourceMessageIds: List<String> = emptyList(),
     val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
 )
 
@@ -287,6 +350,9 @@ internal data class HerState(
     val examples: List<HerExample> = emptyList(),
     val messages: List<HerChatMessage> = emptyList(),
     val memories: List<HerMemory> = emptyList(),
+    val memoryRevisions: List<HerMemoryRevision> = emptyList(),
+    val memoryExtractionCursors: List<HerMemoryExtractionCursor> = emptyList(),
+    val memoryRevisionTrimAudits: List<HerMemoryRevisionTrimAudit> = emptyList(),
     val diaries: List<HerDiary> = emptyList(),
     val selfVersions: List<HerSelfVersion> = emptyList(),
     val settings: HerSettings = HerSettings(),
@@ -400,6 +466,7 @@ internal val HerProvenanceLabels = linkedMapOf(
     HER_PROVENANCE_VERIFIED to "本地证据有效",
     HER_PROVENANCE_APPROXIMATE to "来源近似",
     HER_PROVENANCE_LEGACY_QQ_UNVERIFIED to "旧 QQ 未验证",
+    HER_PROVENANCE_UNAVAILABLE to "来源不可用",
     HER_PROVENANCE_QUARANTINED to "已隔离"
 )
 

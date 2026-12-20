@@ -136,7 +136,7 @@ class PrologueHerStateRepositoryTest {
         assertTrue(result.migrated)
         val journal = auditStore.read().getOrThrow()
         assertEquals(HER_MIGRATION_STATUS_COMPLETED, journal.current?.status)
-        assertEquals(HER_MIGRATION_KIND_QQ_RELIABILITY, journal.current?.kind)
+        assertEquals(HER_MIGRATION_KIND_MEMORY_COGNITION, journal.current?.kind)
         assertTrue(journal.history.any {
             it.id == "started-id" && it.toSchema == HER_STAGE3A_SCHEMA_VERSION
         })
@@ -201,9 +201,9 @@ class PrologueHerStateRepositoryTest {
                 it.toSchema == HER_STAGE3B_SCHEMA_VERSION &&
                 it.fromLegacyVersion == 1 && it.toLegacyVersion == 1
         })
-        assertEquals(HER_MIGRATION_KIND_QQ_RELIABILITY, journal.current?.kind)
-        assertEquals(HER_STAGE3B_SCHEMA_VERSION, journal.current?.fromSchema)
-        assertEquals(HER_PHASE4_SCHEMA_VERSION, journal.current?.toSchema)
+        assertEquals(HER_MIGRATION_KIND_MEMORY_COGNITION, journal.current?.kind)
+        assertEquals(HER_PHASE4_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_PHASE5_SCHEMA_VERSION, journal.current?.toSchema)
         assertEquals(1, journal.current?.fromLegacyVersion)
         assertEquals(1, journal.current?.toLegacyVersion)
     }
@@ -246,9 +246,9 @@ class PrologueHerStateRepositoryTest {
         val journal = PrologueHerMigrationAuditStore(
             File(temp.root, "migration.enc"), cipher = cipher
         ).read().getOrThrow()
-        assertEquals(HER_MIGRATION_KIND_QQ_RELIABILITY, journal.current?.kind)
-        assertEquals(HER_STAGE3B_SCHEMA_VERSION, journal.current?.fromSchema)
-        assertEquals(HER_PHASE4_SCHEMA_VERSION, journal.current?.toSchema)
+        assertEquals(HER_MIGRATION_KIND_MEMORY_COGNITION, journal.current?.kind)
+        assertEquals(HER_PHASE4_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_PHASE5_SCHEMA_VERSION, journal.current?.toSchema)
         assertEquals(1, journal.current?.fromLegacyVersion)
         assertEquals(1, journal.current?.toLegacyVersion)
     }
@@ -268,6 +268,123 @@ class PrologueHerStateRepositoryTest {
 
         assertTrue(result is HerStateReadResult.MigrationFailed)
         assertArrayEquals(before, stateFile.readBytes())
+    }
+
+    @Test
+    fun `schema6 runs phase5 migration with baseline revisions and preserves data`() = runTest {
+        writeState(
+            HerState(
+                schemaVersion = HER_PHASE4_SCHEMA_VERSION,
+                legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION,
+                messages = listOf(
+                    HerChatMessage(
+                        id = "m1",
+                        content = "源消息",
+                        scopeId = "private-scope",
+                        channelId = "local-channel",
+                        conversationId = "local-channel"
+                    )
+                ),
+                memories = listOf(
+                    HerMemory(
+                        id = "old-with-source",
+                        content = "有来源旧记忆",
+                        scopeId = "private-scope",
+                        sourceMessageIds = listOf("m1"),
+                        provenanceStatus = HER_PROVENANCE_APPROXIMATE
+                    ),
+                    HerMemory(
+                        id = "old-no-source",
+                        content = "无来源旧记忆",
+                        scopeId = "private-scope",
+                        provenanceStatus = HER_PROVENANCE_UNKNOWN
+                    )
+                )
+            )
+        )
+
+        val result = repo.load() as HerStateReadResult.Success
+
+        assertTrue(result.migrated)
+        assertEquals(HER_SCHEMA_VERSION, result.state.schemaVersion)
+        assertEquals(2, result.state.memories.size)
+        assertEquals(listOf("m1"), result.state.memories.first { it.id == "old-with-source" }.sourceMessageIds)
+        assertTrue(result.state.memories.first { it.id == "old-no-source" }.sourceMessageIds.isEmpty())
+        assertEquals(2, result.state.memoryRevisions.size)
+        assertTrue(result.state.memoryRevisions.all {
+            it.action == HER_MEMORY_REVISION_ACTION_MIGRATION_BASELINE
+        })
+        assertEquals("有来源旧记忆", result.state.memoryRevisions.first { it.memoryId == "old-with-source" }.content)
+        assertEquals("无来源旧记忆", result.state.memoryRevisions.first { it.memoryId == "old-no-source" }.content)
+        assertTrue(result.state.memoryExtractionCursors.isEmpty())
+        val journal = PrologueHerMigrationAuditStore(
+            File(temp.root, "migration.enc"), cipher = cipher
+        ).read().getOrThrow()
+        assertEquals(HER_MIGRATION_KIND_MEMORY_COGNITION, journal.current?.kind)
+        assertEquals(HER_PHASE4_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_PHASE5_SCHEMA_VERSION, journal.current?.toSchema)
+        assertEquals(1, journal.current?.fromLegacyVersion)
+        assertEquals(1, journal.current?.toLegacyVersion)
+        assertFalse(journal.history.any {
+            it.kind == HER_MIGRATION_KIND_LEGACY ||
+                it.kind == HER_MIGRATION_KIND_SAMPLE_SECURITY ||
+                it.kind == HER_MIGRATION_KIND_QQ_RELIABILITY
+        })
+    }
+
+    @Test
+    fun `phase5 backup failure leaves schema6 state untouched`() = runTest {
+        writeState(
+            HerState(
+                schemaVersion = HER_PHASE4_SCHEMA_VERSION,
+                legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION,
+                memories = listOf(HerMemory(id = "m", content = "old"))
+            )
+        )
+        backupDir.writeText("not a directory")
+        val before = stateFile.readBytes()
+
+        val result = repo.load()
+
+        assertTrue(result is HerStateReadResult.MigrationFailed)
+        assertArrayEquals(before, stateFile.readBytes())
+    }
+
+    @Test
+    fun `phase5 write failure leaves schema6 state and records failed audit`() = runTest {
+        writeState(
+            HerState(
+                schemaVersion = HER_PHASE4_SCHEMA_VERSION,
+                legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION,
+                memories = listOf(HerMemory(id = "m", content = "old"))
+            )
+        )
+        val auditStore = PrologueHerMigrationAuditStore(
+            File(temp.root, "migration.enc"), cipher = cipher
+        )
+        var writes = 0
+        val repository = PrologueHerStateRepository(
+            stateFile = stateFile,
+            backupDir = backupDir,
+            cipher = cipher,
+            writer = { file, bytes ->
+                writes++
+                if (writes == 2) error("injected phase5 state write failure")
+                PrologueHerAtomicFile.writeBlocking(file, bytes)
+            },
+            migrationAuditStore = auditStore
+        )
+        val before = stateFile.readBytes()
+
+        val result = repository.load()
+
+        assertTrue(result is HerStateReadResult.MigrationFailed)
+        assertArrayEquals(before, stateFile.readBytes())
+        val current = auditStore.read().getOrThrow().current!!
+        assertEquals(HER_MIGRATION_STATUS_FAILED, current.status)
+        assertEquals(HER_MIGRATION_KIND_MEMORY_COGNITION, current.kind)
+        assertEquals(HER_PHASE4_SCHEMA_VERSION, current.fromSchema)
+        assertEquals(HER_PHASE5_SCHEMA_VERSION, current.toSchema)
     }
 
     @Test
@@ -316,7 +433,7 @@ class PrologueHerStateRepositoryTest {
         assertTrue(result.migrated)
         val journal = auditStore.read().getOrThrow()
         val current = journal.current!!
-        assertEquals(HER_MIGRATION_KIND_QQ_RELIABILITY, current.kind)
+        assertEquals(HER_MIGRATION_KIND_MEMORY_COGNITION, current.kind)
         assertEquals(HER_MIGRATION_STATUS_COMPLETED, current.status)
         assertTrue(journal.history.any { it.id == "stage3b-started" })
         assertEquals(1, current.fromLegacyVersion)
@@ -398,7 +515,7 @@ class PrologueHerStateRepositoryTest {
                 it.fromSchema == HER_STAGE3B_SCHEMA_VERSION &&
                 it.toSchema == HER_PHASE4_SCHEMA_VERSION
         })
-        assertEquals(HER_MIGRATION_KIND_QQ_RELIABILITY, journal.current?.kind)
+        assertEquals(HER_MIGRATION_KIND_MEMORY_COGNITION, journal.current?.kind)
     }
 
     @Test

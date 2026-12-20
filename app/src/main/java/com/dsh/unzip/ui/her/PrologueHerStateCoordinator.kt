@@ -921,6 +921,417 @@ internal class PrologueHerStateCoordinator(
         return samples.firstNotNullOfOrNull { samplePolicy.validateForStorage(state, it) }
     }
 
+    suspend fun addMemory(
+        access: HerAccessContext,
+        content: String,
+        kind: String,
+        importance: Int,
+        confirmed: Boolean,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "memory.add",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        val text = content.trim()
+        check(text.isNotBlank()) { "memory content is blank" }
+        check(state.memories.size < HER_MEMORY_MAX_RECORDS) { "memory capacity exceeded" }
+        val memory = HerMemory(
+            kind = normalizeMemoryKind(kind),
+            content = text.take(300),
+            importance = importance.coerceIn(1, 5),
+            scopeId = scopeId,
+            provenanceStatus = HER_PROVENANCE_UNKNOWN,
+            userConfirmed = confirmed,
+            createdAt = now,
+            updatedAt = now
+        )
+        val (revisions, audits) = appendMemoryRevision(
+            state.memoryRevisions,
+            state.memoryRevisionTrimAudits,
+            memory.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, now, "user add"),
+            now
+        )
+        state.copy(
+            memories = state.memories + memory,
+            memoryRevisions = revisions,
+            memoryRevisionTrimAudits = audits
+        )
+    }
+
+    suspend fun updateMemory(
+        access: HerAccessContext,
+        id: String,
+        content: String,
+        kind: String,
+        importance: Int,
+        confirmed: Boolean,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "memory.update",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        val old = state.memories.firstOrNull { it.id == id && it.scopeId == scopeId }
+            ?: error("memory not found")
+        check(old.revokedAt == null) { "memory is revoked" }
+        val text = content.trim()
+        check(text.isNotBlank()) { "memory content is blank" }
+        val newKind = normalizeMemoryKind(kind)
+        val newImportance = importance.coerceIn(1, 5)
+        val contentChanged = text != old.content || newKind != old.kind || newImportance != old.importance
+        if (!contentChanged && old.userConfirmed == confirmed) return@updateWithAccess state
+        val updated = old.copy(
+            content = text.take(300),
+            kind = newKind,
+            importance = newImportance,
+            userConfirmed = confirmed,
+            provenanceStatus = if (contentChanged) {
+                if (old.sourceMessageIds.isNotEmpty()) HER_PROVENANCE_APPROXIMATE
+                else HER_PROVENANCE_UNKNOWN
+            } else old.provenanceStatus,
+            updatedAt = now
+        )
+        val action = if (contentChanged) {
+            HER_MEMORY_REVISION_ACTION_UPDATE
+        } else HER_MEMORY_REVISION_ACTION_CONFIRM
+        val (revisions, audits) = appendMemoryRevision(
+            state.memoryRevisions,
+            state.memoryRevisionTrimAudits,
+            updated.toMemoryRevision(action, now, "user edit"),
+            now
+        )
+        state.copy(
+            memories = state.memories.map { if (it.id == id) updated else it },
+            memoryRevisions = revisions,
+            memoryRevisionTrimAudits = audits
+        )
+    }
+
+    suspend fun confirmMemory(
+        access: HerAccessContext,
+        id: String,
+        confirmed: Boolean = true,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "memory.confirm",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        val old = state.memories.firstOrNull { it.id == id && it.scopeId == scopeId }
+            ?: error("memory not found")
+        check(old.revokedAt == null) { "memory is revoked" }
+        if (old.userConfirmed == confirmed) return@updateWithAccess state
+        val updated = old.copy(userConfirmed = confirmed, updatedAt = now)
+        val (revisions, audits) = appendMemoryRevision(
+            state.memoryRevisions,
+            state.memoryRevisionTrimAudits,
+            updated.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CONFIRM, now, "user confirm"),
+            now
+        )
+        state.copy(
+            memories = state.memories.map { if (it.id == id) updated else it },
+            memoryRevisions = revisions,
+            memoryRevisionTrimAudits = audits
+        )
+    }
+
+    suspend fun revokeMemory(
+        access: HerAccessContext,
+        id: String,
+        reason: String,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "memory.revoke",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        val old = state.memories.firstOrNull { it.id == id && it.scopeId == scopeId }
+            ?: error("memory not found")
+        if (old.revokedAt != null) return@updateWithAccess state
+        val updated = old.copy(revokedAt = now, updatedAt = now)
+        val (revisions, audits) = appendMemoryRevision(
+            state.memoryRevisions,
+            state.memoryRevisionTrimAudits,
+            updated.toMemoryRevision(HER_MEMORY_REVISION_ACTION_REVOKE, now, reason),
+            now
+        )
+        state.copy(
+            memories = state.memories.map { if (it.id == id) updated else it },
+            memoryRevisions = revisions,
+            memoryRevisionTrimAudits = audits
+        )
+    }
+
+    suspend fun recordMemoryExtraction(
+        access: HerAccessContext,
+        memories: List<HerMemory>,
+        events: List<HerEvent>,
+        cursorAt: Long?,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "memory.extract",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        val existingMemoryTexts = state.memories.mapTo(HashSet()) { it.content.trim() }
+        val existingEventTexts = state.events.mapTo(HashSet()) { it.summary.trim() }
+        var nextMemories = state.memories
+        var nextEvents = state.events
+        var nextRevisions = state.memoryRevisions
+        var nextAudits = state.memoryRevisionTrimAudits
+        var memorySlots = (HER_MEMORY_MAX_RECORDS - state.memories.size).coerceAtLeast(0)
+        var eventSlots = (HER_EVENT_MAX_RECORDS - state.events.size).coerceAtLeast(0)
+        for (draft in memories) {
+            if (memorySlots <= 0) break
+            val content = draft.content.trim()
+            if (content.isBlank() || content in existingMemoryTexts) continue
+            val rawIds = (draft.sourceMessageIds + listOfNotNull(draft.sourceMessageId)).distinct()
+            val source = state.resolveCommitSources(access, rawIds, scopeId)
+            val memoryId = if (draft.id.isNotBlank() && state.memories.none { it.id == draft.id }) {
+                draft.id
+            } else newHerId("mem")
+            val memory = draft.copy(
+                id = memoryId,
+                kind = normalizeMemoryKind(draft.kind),
+                content = content.take(300),
+                importance = draft.importance.coerceIn(1, 5),
+                sourceMessageId = source.primaryMessageId,
+                occurredAt = draft.occurredAt,
+                scopeId = scopeId,
+                sourceChannelId = source.channelId,
+                sourceConversationId = source.conversationId,
+                sourceMessageIds = source.messageIds,
+                sources = source.sources,
+                extractedAt = draft.extractedAt ?: now,
+                provenanceStatus = if (source.messageIds.isNotEmpty()) {
+                    HER_PROVENANCE_APPROXIMATE
+                } else HER_PROVENANCE_UNKNOWN,
+                confidence = draft.confidence.coerceIn(0f, 1f),
+                userConfirmed = false,
+                supersededBy = null,
+                revokedAt = null,
+                createdAt = now,
+                updatedAt = now
+            )
+            existingMemoryTexts += content
+            nextMemories = nextMemories + memory
+            val (revisions, audits) = appendMemoryRevision(
+                nextRevisions,
+                nextAudits,
+                memory.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, now, "extract"),
+                now
+            )
+            nextRevisions = revisions
+            nextAudits = audits
+            memorySlots--
+        }
+        for (draft in events) {
+            if (eventSlots <= 0) break
+            val summary = draft.summary.trim()
+            if (summary.isBlank() || summary in existingEventTexts) continue
+            val rawIds = (draft.sourceMessageIds + listOfNotNull(draft.sourceMessageId)).distinct()
+            val source = state.resolveCommitSources(access, rawIds, scopeId)
+            val eventId = if (draft.id.isNotBlank() && state.events.none { it.id == draft.id }) {
+                draft.id
+            } else newHerId("evt")
+            val event = draft.copy(
+                id = eventId,
+                occurredAt = draft.occurredAt,
+                summary = summary.take(300),
+                importance = draft.importance.coerceIn(1, 5),
+                sourceMessageId = source.primaryMessageId,
+                scopeId = scopeId,
+                sourceChannelId = source.channelId,
+                sourceConversationId = source.conversationId,
+                sourceMessageIds = source.messageIds,
+                sources = source.sources,
+                extractedAt = draft.extractedAt ?: now,
+                provenanceStatus = if (source.messageIds.isNotEmpty()) {
+                    HER_PROVENANCE_APPROXIMATE
+                } else HER_PROVENANCE_UNKNOWN,
+                createdAt = now,
+                updatedAt = now
+            )
+            existingEventTexts += summary
+            nextEvents = nextEvents + event
+            eventSlots--
+        }
+        val nextCursors = if (cursorAt != null) {
+            val previous = state.memoryExtractionCursors
+                .firstOrNull { it.scopeId == scopeId }?.lastExtractedMessageAt ?: 0L
+            state.memoryExtractionCursors.filterNot { it.scopeId == scopeId } +
+                HerMemoryExtractionCursor(
+                    scopeId = scopeId,
+                    lastExtractedMessageAt = maxOf(previous, cursorAt),
+                    updatedAt = now
+                )
+        } else state.memoryExtractionCursors
+        state.copy(
+            memories = nextMemories,
+            events = nextEvents,
+            memoryRevisions = nextRevisions,
+            memoryRevisionTrimAudits = nextAudits,
+            memoryExtractionCursors = nextCursors
+        )
+    }
+
+    suspend fun upsertDiary(
+        access: HerAccessContext,
+        day: String,
+        content: String,
+        sourceMessageIds: List<String>,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "diary.upsert",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        val text = content.trim()
+        check(text.isNotBlank()) { "diary content is blank" }
+        val resolved = state.resolveCommitSources(access, sourceMessageIds, scopeId)
+        val existing = state.diaries.firstOrNull { it.date == day && it.scopeId == scopeId }
+        val oldDetails = existing?.sources.orEmpty().ifEmpty {
+            existing?.sourceMessageIds.orEmpty().map {
+                HerSourceMessageRef(
+                    messageId = it,
+                    channelId = existing?.sourceChannelId.orEmpty(),
+                    conversationId = existing?.sourceConversationId.orEmpty()
+                )
+            }
+        }
+        val mergedSources = (oldDetails + resolved.sources).distinctBy { it.messageId }
+        val mergedIds = (existing?.sourceMessageIds.orEmpty() + resolved.messageIds).distinct()
+        val channelIds = mergedSources.map { it.channelId }.filter { it.isNotBlank() }.distinct()
+        val conversationIds = mergedSources.map { it.conversationId }.filter { it.isNotBlank() }.distinct()
+        val channelId = when {
+            channelIds.size == 1 -> channelIds.single()
+            channelIds.isEmpty() -> existing?.sourceChannelId.orEmpty()
+            else -> ""
+        }
+        val conversationId = when {
+            conversationIds.size == 1 -> conversationIds.single()
+            conversationIds.isEmpty() -> existing?.sourceConversationId.orEmpty()
+            else -> ""
+        }
+        val diary = HerDiary(
+            id = existing?.id ?: newHerId("diary"),
+            date = day,
+            content = text,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+            scopeId = scopeId,
+            sourceMessageIds = mergedIds,
+            sources = mergedSources,
+            sourceChannelId = channelId,
+            sourceConversationId = conversationId,
+            provenanceStatus = if (mergedIds.isNotEmpty()) {
+                HER_PROVENANCE_APPROXIMATE
+            } else HER_PROVENANCE_UNKNOWN
+        )
+        state.copy(
+            diaries = (state.diaries.filterNot { it.date == day && it.scopeId == scopeId } + diary)
+                .sortedByDescending { it.date }
+        )
+    }
+
+    suspend fun recordSelfVersion(
+        access: HerAccessContext,
+        content: String,
+        note: String,
+        sourceMemoryIds: List<String>,
+        sourceEventIds: List<String>,
+        sourceDiaryId: String?,
+        sourceMessageIds: List<String>,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "self.apply",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        val text = content.trim()
+        check(text.isNotBlank()) { "self content is blank" }
+        val validMemories = sourceMemoryIds.filter { id ->
+            state.memories.any {
+                it.id == id && it.scopeId == scopeId &&
+                    it.revokedAt == null && it.supersededBy.isNullOrBlank()
+            }
+        }.distinct()
+        val validEvents = sourceEventIds.filter { id ->
+            state.events.any { it.id == id && it.scopeId == scopeId }
+        }.distinct()
+        val validMessages = state.resolveCommitSources(access, sourceMessageIds, scopeId).messageIds
+        val validDiaryId = sourceDiaryId?.takeIf { id ->
+            state.diaries.any { it.id == id && it.scopeId == scopeId }
+        }
+        val hasEvidence = validMemories.isNotEmpty() || validEvents.isNotEmpty() ||
+            validMessages.isNotEmpty() || validDiaryId != null
+        val selfVersion = HerSelfVersion(
+            content = text,
+            note = note.trim(),
+            createdAt = now,
+            scopeId = scopeId,
+            sourceMemoryIds = validMemories,
+            sourceEventIds = validEvents,
+            sourceDiaryId = validDiaryId,
+            sourceMessageIds = validMessages,
+            provenanceStatus = if (hasEvidence) HER_PROVENANCE_APPROXIMATE else HER_PROVENANCE_UNKNOWN
+        )
+        state.copy(selfVersions = state.selfVersions + selfVersion)
+    }
+
+    suspend fun recordReflection(
+        access: HerAccessContext,
+        periodStart: Long,
+        periodEnd: Long,
+        content: String,
+        sourceMemoryIds: List<String>,
+        sourceEventIds: List<String>,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "reflection.write",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        val text = content.trim()
+        check(text.isNotBlank()) { "reflection content is blank" }
+        val validMemories = state.memories.filter {
+            it.id in sourceMemoryIds && it.scopeId == scopeId &&
+                it.revokedAt == null && it.supersededBy.isNullOrBlank()
+        }
+        val validEvents = state.events.filter {
+            it.id in sourceEventIds && it.scopeId == scopeId
+        }
+        if (validMemories.isEmpty() && validEvents.isEmpty()) return@updateWithAccess state
+        val channelIds = (
+            validMemories.flatMap { memory ->
+                listOf(memory.sourceChannelId) + memory.sources.map { it.channelId }
+            } + validEvents.flatMap { event ->
+                listOf(event.sourceChannelId) + event.sources.map { it.channelId }
+            }
+            ).filter { it.isNotBlank() }.distinct()
+        val reflection = HerReflection(
+            periodStart = periodStart,
+            periodEnd = periodEnd,
+            content = text,
+            sourceMemoryIds = validMemories.map { it.id },
+            sourceEventIds = validEvents.map { it.id },
+            createdAt = now,
+            scopeId = scopeId,
+            sourceChannelIds = channelIds,
+            provenanceStatus = HER_PROVENANCE_APPROXIMATE
+        )
+        state.copy(reflections = (state.reflections + reflection).takeLast(30))
+    }
+
     suspend fun updateQuarantine(
         access: HerAccessContext,
         reason: String,
@@ -939,6 +1350,7 @@ internal class PrologueHerStateCoordinator(
         access: HerAccessContext,
         expectedRevision: Long? = null,
         reason: String,
+        requiredScopeType: String? = null,
         transform: (HerState, HerAccessContext) -> HerState
     ): HerStateCommitResult = mutex.withLock {
         val read = loadLocked()
@@ -975,6 +1387,14 @@ internal class PrologueHerStateCoordinator(
         ) {
             return@withLock HerStateCommitResult.PermissionDenied("target scope has no write grant")
         }
+        if (requiredScopeType != null) {
+            val targetType = current.identity.scopes.firstOrNull { it.id == targetScopeId }?.type
+            if (targetType != requiredScopeType) {
+                return@withLock HerStateCommitResult.PermissionDenied(
+                    "target scope must be $requiredScopeType"
+                )
+            }
+        }
         if (expectedRevision != null && expectedRevision != current.stateRevision) {
             return@withLock HerStateCommitResult.Conflict(current.stateRevision)
         }
@@ -983,7 +1403,8 @@ internal class PrologueHerStateCoordinator(
         } catch (error: Throwable) {
             return@withLock HerStateCommitResult.TransformFailed(error)
         }
-        val normalized = fillNewRecordScopes(transformed, current, authorized)
+        val filled = fillNewRecordScopes(transformed, current, authorized)
+        val normalized = filled.markUnavailableCognitionSources(targetScopeId)
         validateOrdinaryScopeWrite(
             current = current,
             transformed = normalized,
@@ -1174,6 +1595,8 @@ private fun validateOrdinaryScopeWrite(
         validateScopedList("diaries", current.diaries, transformed.diaries, { it.id }, { it.scopeId }, authorizedScopeId),
         validateScopedList("reflections", current.reflections, transformed.reflections, { it.id }, { it.scopeId }, authorizedScopeId),
         validateScopedList("selfVersions", current.selfVersions, transformed.selfVersions, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("memoryRevisions", current.memoryRevisions, transformed.memoryRevisions, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("memoryExtractionCursors", current.memoryExtractionCursors, transformed.memoryExtractionCursors, { it.scopeId }, { it.scopeId }, authorizedScopeId),
         validateScopedList("dialogueSamples", current.dialogueSamples, transformed.dialogueSamples, { it.id }, { it.scopeId }, authorizedScopeId),
         validateScopedList("evaluationSamples", current.evaluationSamples, transformed.evaluationSamples, { it.id }, { it.scopeId }, authorizedScopeId)
     )
@@ -1227,6 +1650,7 @@ internal class PrologueHerStoreStateStorage(
 
 internal object PrologueHerRuntime {
     @Volatile private var coordinator: PrologueHerStateCoordinator? = null
+    @Volatile private var memoryManager: PrologueHerMemoryManager? = null
 
     fun coordinator(context: Context): PrologueHerStateCoordinator {
         coordinator?.let { return it }
@@ -1235,6 +1659,14 @@ internal object PrologueHerRuntime {
             coordinator ?: PrologueHerStateCoordinator(
                 PrologueHerStoreStateStorage(appContext)
             ).also { coordinator = it }
+        }
+    }
+
+    fun memoryManager(context: Context): PrologueHerMemoryManager {
+        memoryManager?.let { return it }
+        val sharedCoordinator = coordinator(context)
+        return synchronized(this) {
+            memoryManager ?: PrologueHerMemoryManager(sharedCoordinator).also { memoryManager = it }
         }
     }
 }

@@ -50,7 +50,7 @@ internal object PrologueHerRetrieval {
 
         val memories = state.readableMemories(access)
             .asSequence()
-            .filter { it.content.isNotBlank() && it.supersededBy.isNullOrBlank() }
+            .filter { it.content.isNotBlank() && it.supersededBy.isNullOrBlank() && it.revokedAt == null }
             .mapNotNull { memory ->
                 val keyword = keywordScore(query, memory.content)
                 val vector = if (vectorOk) {
@@ -85,7 +85,8 @@ internal object PrologueHerRetrieval {
                     )?.let { PrologueHerVector.cosine(queryVector!!, it) } ?: 0f
                 } else 0f
                 val semantic = if (vectorOk && vector != 0f) vector * 1.6f else 0f
-                val ageDays = ((now - event.occurredAt) / 86_400_000.0).coerceAtLeast(0.0)
+                val eventAt = event.occurredAt ?: event.extractedAt ?: event.updatedAt
+                val ageDays = ((now - eventAt) / 86_400_000.0).coerceAtLeast(0.0)
                 val recency = 1.0 / (1.0 + ageDays / 30.0)
                 val score = keyword * 1.4f + semantic + event.importance * 0.12f + recency * 0.25f
                 if (score <= 0f) null else event to score.toFloat()

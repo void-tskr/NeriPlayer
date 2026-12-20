@@ -39,6 +39,7 @@ class PrologueHerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val coordinator by lazy { PrologueHerRuntime.coordinator(this) }
     private val scopeResolver by lazy { PrologueHerScopeResolver(coordinator) }
+    private val memoryManager by lazy { PrologueHerRuntime.memoryManager(this) }
     private val qqClients = PrologueHerQqClientManager<PrologueQQClient>()
     private val reloadMutex = Mutex()
     private var loopJob: Job? = null
@@ -282,7 +283,8 @@ class PrologueHerService : Service() {
                 query = query,
                 history = history,
                 dynamic = state.dynamicState,
-                recall = recall
+                recall = recall,
+                access = access
             )
             val decision = decisionCall.decision
             addPhase(
@@ -616,6 +618,13 @@ class PrologueHerService : Service() {
                     if (delivery != null) {
                         it.deliveryStatus = delivery.outcome.name
                         it.deliveryError = delivery.detail
+                    }
+                }
+                // Memory formation is asynchronous and never holds the message worker.
+                scope.launch {
+                    runCatching {
+                        memoryManager.extract(access, secrets.apiKey)
+                        memoryManager.maybeGenerateReflection(access, secrets.apiKey)
                     }
                 }
             } else {
@@ -1137,7 +1146,8 @@ class PrologueHerService : Service() {
                             query = content,
                             history = history,
                             dynamic = groupDynamic,
-                            recall = HerRecall()
+                            recall = HerRecall(),
+                            access = null
                         )
                         val decision = decisionCall.decision
                         groupPhase(
@@ -1394,42 +1404,41 @@ class PrologueHerService : Service() {
         val now = java.time.ZonedDateTime.now()
         if (now.hour < 22) return
         val today = now.toLocalDate().toString()
+        val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
         val access = (scopeResolver.resolve(
-            state.characterInstanceId,
+            latest.characterInstanceId,
             HER_CHANNEL_LOCAL,
             HER_LOCAL_EXTERNAL_ID
         ) as? HerScopeResolution.Granted)?.access ?: return
-        if (state.diaries.any { it.date == today && it.scopeId == access.scopeId }) return
-        if (prefs.getString(KEY_DIARY_ATTEMPT, null) == today) return
-        if (!PrologueHerAi.isConfigured(state) || !state.settings.qq.enabled && !state.settings.cloud.enabled) return
-        prefs.edit().putString(KEY_DIARY_ATTEMPT, today).apply()
-        val promptInput = PrologueHerScopePrompt.diaryInput(state, access, today)
+        if (latest.diaries.any { it.date == today && it.scopeId == access.scopeId }) return
+        val lastDate = prefs.getString(KEY_DIARY_ATTEMPT_DATE, null)
+        val attempts = if (lastDate == today) prefs.getInt(KEY_DIARY_ATTEMPT_COUNT, 0) else 0
+        if (!PrologueHerDiaryAttemptPolicy.canAttempt(lastDate, attempts, today)) return
+        if (!PrologueHerAi.isConfigured(latest) || !latest.settings.qq.enabled && !latest.settings.cloud.enabled) return
+        val promptInput = PrologueHerScopePrompt.diaryInput(latest, access, today)
         if (promptInput.transcript.isBlank()) return
+        val nextAttempts = PrologueHerDiaryAttemptPolicy.nextAttempts(lastDate, attempts, today)
+        prefs.edit()
+            .putString(KEY_DIARY_ATTEMPT_DATE, today)
+            .putInt(KEY_DIARY_ATTEMPT_COUNT, nextAttempts)
+            .apply()
         val transcript = promptInput.transcript
-        val system = "你是${state.persona.name.ifBlank { "她" }}。请以她的第一人称写一篇简短自然的日记，只输出正文，不要标题和 Markdown。"
+        val system = "你是${latest.persona.name.ifBlank { "她" }}。请以她的第一人称写一篇简短自然的日记，只输出正文，不要标题和 Markdown。"
         val prompt = "日期：$today\n今天的聊天：\n$transcript\n\n请写今天的日记，约 150-300 字。"
         try {
-            val content = PrologueHerAi.complete(state, secrets.apiKey, system, prompt, maxTokens = 900)
+            val content = PrologueHerAi.complete(latest, secrets.apiKey, system, prompt, maxTokens = 900)
             if (content.isNotBlank()) {
-                coordinator.updateWithAccess(
+                memoryManager.upsertDiary(
                     access = access,
-                    reason = "autoDiary"
-                ) { current, currentAccess ->
-                    current.copy(
-                        diaries = (current.diaries.filterNot {
-                            it.date == today && it.scopeId == currentAccess.scopeId
-                        } + HerDiary(
-                            date = today,
-                            content = content,
-                            scopeId = currentAccess.scopeId ?: ""
-                        )).sortedByDescending { it.date }
-                    )
-                }
+                    day = today,
+                    content = content,
+                    sourceMessageIds = promptInput.messages.map { it.id }
+                )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            // 日记失败不打扰；下一次不重复尝试，等用户手动写。
+            // Bounded retry: attempts remain below MAX_ATTEMPTS_PER_DAY; the next periodic task retries.
         }
     }
 
@@ -1636,7 +1645,8 @@ class PrologueHerService : Service() {
         private const val KEY_PROACTIVE_DATE = "proactive_date"
         private const val KEY_PROACTIVE_COUNT = "proactive_count"
         private const val KEY_LAST_PROACTIVE = "last_proactive"
-        private const val KEY_DIARY_ATTEMPT = "diary_attempt"
+        private const val KEY_DIARY_ATTEMPT_DATE = "diary_attempt_date"
+        private const val KEY_DIARY_ATTEMPT_COUNT = "diary_attempt_count"
 
         fun start(context: Context) {
             runCatching {

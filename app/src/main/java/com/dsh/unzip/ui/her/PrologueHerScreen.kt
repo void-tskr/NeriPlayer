@@ -870,7 +870,10 @@ private fun HerMemoryTab(controller: PrologueHerController) {
     var kind by rememberSaveable { mutableStateOf("all") }
     var memoryDialog by remember { mutableStateOf<HerMemory?>(null) }
     val busy = controller.busyLabel != null || controller.streaming
-    val filtered = state.memories
+    val activeMemories = state.memories.filter {
+        it.revokedAt == null && it.supersededBy.isNullOrBlank()
+    }
+    val filtered = activeMemories
         .filter { kind == "all" || it.kind == kind }
         .filter {
             query.isBlank() || it.content.contains(query, ignoreCase = true)
@@ -887,7 +890,7 @@ private fun HerMemoryTab(controller: PrologueHerController) {
                 Column(Modifier.weight(1f)) {
                     Text("她记得的", style = MaterialTheme.typography.headlineSmall, color = colors.onSurface)
                     Text(
-                        "${state.memories.size} 件事",
+                        "${activeMemories.size} 件事",
                         fontSize = 11.5.sp,
                         color = colors.onSurfaceVariant
                     )
@@ -936,13 +939,13 @@ private fun HerMemoryTab(controller: PrologueHerController) {
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        if (state.memories.isEmpty()) "她还没记住什么" else "没有找到相关记忆",
+                        if (activeMemories.isEmpty()) "她还没记住什么" else "没有找到相关记忆",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.onSurface
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        if (state.memories.isEmpty()) "聊几句，或者点“整理记忆”" else "换个关键词或筛选条件",
+                        if (activeMemories.isEmpty()) "聊几句，或者点“整理记忆”" else "换个关键词或筛选条件",
                         fontSize = 13.sp,
                         color = colors.onSurfaceVariant
                     )
@@ -958,10 +961,10 @@ private fun HerMemoryTab(controller: PrologueHerController) {
     memoryDialog?.let { editing ->
         HerMemoryDialog(
             memory = editing,
-            isNew = state.memories.none { it.id == editing.id },
+            isNew = activeMemories.none { it.id == editing.id },
             onDismiss = { memoryDialog = null },
             onSave = { content, dialogKind, importance, confirmed ->
-                if (state.memories.none { it.id == editing.id }) {
+                if (activeMemories.none { it.id == editing.id }) {
                     controller.addMemory(content, dialogKind, importance, confirmed)
                 } else {
                     controller.updateMemory(editing.id, content, dialogKind, importance, confirmed)

@@ -35,7 +35,7 @@ internal object PrologueHerProactive {
             .filter {
                 it.userConfirmed &&
                     it.content.isNotBlank() &&
-                    it.supersededBy.isNullOrBlank()
+                    it.supersededBy.isNullOrBlank() && it.revokedAt == null
             }
             .sortedWith(
                 compareByDescending<HerMemory> { it.importance }

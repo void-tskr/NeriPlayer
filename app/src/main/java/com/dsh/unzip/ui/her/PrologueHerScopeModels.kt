@@ -27,6 +27,7 @@ internal const val HER_PROVENANCE_LEGACY_QQ_UNVERIFIED = "legacy_qq_unverified"
 internal const val HER_PROVENANCE_APPROXIMATE = "approximate"
 internal const val HER_PROVENANCE_UNKNOWN = "unknown"
 internal const val HER_PROVENANCE_QUARANTINED = "quarantined"
+internal const val HER_PROVENANCE_UNAVAILABLE = "source_unavailable"
 
 internal const val HER_SAMPLE_CLASS_CHARACTER = "character"
 internal const val HER_SAMPLE_CLASS_PRIVATE = "private"

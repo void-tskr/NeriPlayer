@@ -29,8 +29,8 @@ internal class PrologueHerController(context: Context) {
     private val quarantineManager = PrologueHerQuarantineManager(coordinator)
     private val migrationAuditStore = PrologueHerStore.migrationAuditStore(appContext)
     private val backgroundMutex = Mutex()
+    private val memoryManager by lazy { PrologueHerRuntime.memoryManager(appContext) }
     private var streamJob: Job? = null
-    private var turnsSinceExtraction = 0
 
     var state by mutableStateOf(HerState())
         private set
@@ -42,8 +42,10 @@ internal class PrologueHerController(context: Context) {
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    var pendingSelfContent by mutableStateOf<String?>(null)
+    var pendingSelf by mutableStateOf<HerPendingSelf?>(null)
         private set
+    val pendingSelfContent: String?
+        get() = pendingSelf?.content
     var migrationReport by mutableStateOf(HerMigrationJournalFile())
         private set
 
@@ -619,20 +621,25 @@ internal class PrologueHerController(context: Context) {
         confirmed: Boolean = true
     ) {
         if (content.isBlank()) return
-        update { current ->
-            current.copy(
-                memories = current.memories + HerMemory(
-                    kind = normalizeMemoryKind(kind),
-                    content = content.trim(),
-                    importance = importance.coerceIn(1, 5),
-                    userConfirmed = confirmed
-                )
-            )
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
+                return@launch
+            }
+            handleCommitResult(memoryManager.addMemory(access, content, kind, importance, confirmed))
         }
     }
 
     fun deleteMemory(id: String) {
-        update { current -> current.copy(memories = current.memories.filterNot { it.id == id }) }
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
+                return@launch
+            }
+            handleCommitResult(memoryManager.revokeMemory(access, id, "user deleted"))
+        }
     }
 
     fun updateMemory(
@@ -642,41 +649,33 @@ internal class PrologueHerController(context: Context) {
         importance: Int,
         confirmed: Boolean = true
     ) {
-        update { current ->
-            current.copy(
-                memories = current.memories.map {
-                    if (it.id == id) {
-                        it.copy(
-                            content = content.trim(),
-                            kind = normalizeMemoryKind(kind),
-                            importance = importance.coerceIn(1, 5),
-                            userConfirmed = confirmed,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                    } else it
-                }
-            )
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
+                return@launch
+            }
+            handleCommitResult(memoryManager.updateMemory(access, id, content, kind, importance, confirmed))
         }
     }
 
     fun applyPendingSelf(note: String = "") {
-        val content = pendingSelfContent?.trim().orEmpty()
-        if (content.isBlank()) return
+        val pending = pendingSelf ?: return
+        if (pending.content.isBlank()) return
         scope.launch {
-            val result = commitState("applyPendingSelf") { current ->
-                current.copy(
-                    selfVersions = current.selfVersions + HerSelfVersion(
-                        content = content,
-                        note = note.trim()
-                    )
-                )
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
+                return@launch
             }
-            if (result is HerStateCommitResult.Committed) pendingSelfContent = null
+            val result = memoryManager.recordSelfVersion(access, pending, note)
+            handleCommitResult(result)
+            if (result is HerStateCommitResult.Committed) pendingSelf = null
         }
     }
 
     fun discardPendingSelf() {
-        pendingSelfContent = null
+        pendingSelf = null
     }
 
     // ---------- 正常聊天：1 次 Query Embedding + 2 次 LLM ----------
@@ -789,7 +788,8 @@ internal class PrologueHerController(context: Context) {
                     query = trimmed,
                     history = history,
                     dynamic = baseState.dynamicState,
-                    recall = recall
+                    recall = recall,
+                    access = access
                 )
                 val decision = decisionCall.decision
                 addPhase(
@@ -1089,25 +1089,13 @@ internal class PrologueHerController(context: Context) {
     }
 
     private fun launchBackgroundAfterReply(query: String) {
-        val snapshot = state
-        turnsSinceExtraction++
-        if (turnsSinceExtraction >= 6) {
-            turnsSinceExtraction = 0
-            scope.launch {
-                backgroundMutex.withLock {
-                    runCatching { extractInternal(auto = true, query = query) }
-                }
+        scope.launch {
+            val access = localAccess() ?: return@launch
+            backgroundMutex.withLock {
+                runCatching { memoryManager.extract(access, apiKey) }
+                runCatching { memoryManager.maybeGenerateReflection(access, apiKey) }
             }
-        }
-        val lastReflection = snapshot.reflections.lastOrNull()?.createdAt ?: 0L
-        if (System.currentTimeMillis() - lastReflection > 7 * 86_400_000L &&
-            snapshot.memories.size + snapshot.events.size >= 10
-        ) {
-            scope.launch {
-                backgroundMutex.withLock {
-                    runCatching { generateReflectionInternal(snapshot) }
-                }
-            }
+            refreshFromDisk()
         }
     }
 
@@ -1200,35 +1188,26 @@ internal class PrologueHerController(context: Context) {
             try {
                 val access = localAccess()
                     ?: throw IllegalStateException("本地业主读取权限不可用")
-                val current = state
+                val current = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                    ?: throw IllegalStateException("读取状态失败")
                 val day = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
                 val promptInput = PrologueHerScopePrompt.diaryInput(current, access, day)
                 val transcript = promptInput.transcript
+                if (transcript.isBlank()) {
+                    error = "今天还没有可写日记的聊天"
+                    return@launch
+                }
                 val system = "你是${current.persona.name.ifBlank { "她" }}。请以她的第一人称写一篇简短、自然、带一点私心的日记。只写日记正文，不要标题、不要 Markdown、不要解释。"
                 val prompt = "日期：$day\n今天的聊天：\n$transcript\n\n请写今天的日记，约 150-300 字。"
                 val content = PrologueHerAi.complete(current, apiKey, system, prompt)
                 if (content.isNotBlank()) {
-                    commitState("generateDiary") { s ->
-                        val localScope = s.localPrivateScopeId()
-                        val existing = s.diaries.firstOrNull {
-                            it.date == day && it.scopeId == localScope
-                        }
-                        val diary = HerDiary(
-                            id = existing?.id ?: newHerId("diary"),
-                            date = day,
-                            content = content,
-                            createdAt = existing?.createdAt ?: System.currentTimeMillis(),
-                            updatedAt = System.currentTimeMillis(),
-                            scopeId = access.scopeId ?: ""
-                        )
-                        s.copy(
-                            diaries = (
-                                s.diaries.filterNot {
-                                    it.date == day && it.scopeId == localScope
-                                } + diary
-                                ).sortedByDescending { it.date }
-                        )
-                    }
+                    val result = memoryManager.upsertDiary(
+                        access = access,
+                        day = day,
+                        content = content,
+                        sourceMessageIds = promptInput.messages.map { it.id }
+                    )
+                    handleCommitResult(result)
                 } else error = "日记没有生成出内容"
             } catch (e: CancellationException) {
                 throw e
@@ -1251,23 +1230,33 @@ internal class PrologueHerController(context: Context) {
             try {
                 val access = localAccess()
                     ?: throw IllegalStateException("本地业主读取权限不可用")
-                val current = state
+                val current = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                    ?: throw IllegalStateException("读取状态失败")
                 val promptInput = PrologueHerScopePrompt.selfInput(current, access)
                 val existing = promptInput.existing
                 val diary = promptInput.diary
                 val memoryLines = promptInput.memoryLines
+                val eventLines = promptInput.eventLines
                 val transcript = promptInput.transcript
                 val system = "你在帮${current.persona.name.ifBlank { "她" }}整理一段“她眼中的自己”。第一人称，简短，像人会有的自我认识，避免空泛的 AI 自夸；只输出正文。"
                 val prompt = buildString {
                     append("旧的自述：\n").append(existing.ifBlank { "（暂无）" }).append("\n\n")
                     if (diary.isNotBlank()) append("最近的日记：\n").append(diary).append("\n\n")
                     if (memoryLines.isNotBlank()) append("她记得的事：\n").append(memoryLines).append("\n\n")
+                    if (eventLines.isNotBlank()) append("她经历的事：\n").append(eventLines).append("\n\n")
                     if (transcript.isNotBlank()) append("最近聊天：\n").append(transcript).append("\n\n")
                     append("请写一段新的自述，120-260 字。")
                 }
                 val content = PrologueHerAi.complete(current, apiKey, system, prompt)
-                if (content.isNotBlank()) pendingSelfContent = content
-                else error = "自述没有生成出内容"
+                if (content.isNotBlank()) {
+                    pendingSelf = HerPendingSelf(
+                        content = content,
+                        sourceMemoryIds = promptInput.sourceMemoryIds,
+                        sourceEventIds = promptInput.sourceEventIds,
+                        sourceDiaryId = promptInput.sourceDiaryId,
+                        sourceMessageIds = promptInput.sourceMessageIds
+                    )
+                } else error = "自述没有生成出内容"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1289,8 +1278,10 @@ internal class PrologueHerController(context: Context) {
         error = null
         scope.launch {
             try {
-                val message = extractInternal(auto = false, query = "")
-                if (message != null) error = message
+                val access = localAccess() ?: throw IllegalStateException("本地业主读取权限不可用")
+                val outcome = memoryManager.extract(access, apiKey, force = true)
+                (coordinator.snapshot() as? HerStateReadResult.Success)?.let { state = it.state }
+                if (outcome.message != null) error = outcome.message
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1298,149 +1289,6 @@ internal class PrologueHerController(context: Context) {
             } finally {
                 busyLabel = null
             }
-        }
-    }
-
-    /**
-     * 返回 null 表示有新增；返回字符串表示没有新增时的提示。
-     */
-    private suspend fun extractInternal(auto: Boolean, query: String): String? {
-        val access = localAccess() ?: return if (auto) null else "本地业主读取权限不可用"
-        val current = state
-        val promptInput = PrologueHerScopePrompt.extractionInput(current, access, auto, query)
-        val transcriptMessages = promptInput.transcriptMessages
-        val scopedMemories = promptInput.scopedMemories
-        val scopedEvents = promptInput.scopedEvents
-        val transcript = promptInput.transcript
-        if (transcript.isBlank()) return if (auto) null else "没有可整理的对话"
-        val existing = promptInput.existing
-        val events = promptInput.events
-        val system = "你负责从对话中提取长期记忆和经历事件。只输出一个 JSON 对象，不要 Markdown，不要解释。格式：" +
-            "{\"memories\":[{\"kind\":\"fact|preference|event|relationship|promise|intention\",\"content\":\"一句中文事实\",\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]," +
-            "\"events\":[{\"summary\":\"一件发生过的事\",\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]}。" +
-            "输入消息以 [消息ID] 开头。sourceMessageIds 只能填写本次输入中出现的 ID；无法确定来源就留空数组，不要猜测。" +
-            "只提取对以后聊天有用、由用户亲口说或双方明确约定的事；不要编造。没有就返回空数组。"
-        val prompt = buildString {
-            append("已有记忆（不要重复）：\n").append(existing.ifBlank { "（无）" }).append("\n\n")
-            append("已有事件（不要重复）：\n").append(events.ifBlank { "（无）" }).append("\n\n")
-            append("最近的对话：\n").append(transcript).append("\n\n")
-            if (query.isNotBlank()) append("最新消息：").append(query).append("\n")
-            append("请输出 JSON。")
-        }
-        val raw = PrologueHerAi.complete(current, apiKey, system, prompt, maxTokens = 1100)
-        val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-        val obj = runCatching { JsonParser.parseString(cleaned).asJsonObject }.getOrNull()
-            ?: return if (auto) null else "整理失败：返回格式不正确"
-        val memoryArray = obj.getAsJsonArray("memories") ?: com.google.gson.JsonArray()
-        val eventArray = obj.getAsJsonArray("events") ?: com.google.gson.JsonArray()
-        fun extractionSource(item: com.google.gson.JsonObject): HerExtractionSource {
-            val array = item.get("sourceMessageIds")
-                ?.takeIf { it.isJsonArray }
-                ?.asJsonArray
-            val rawIds = array?.mapNotNull { element ->
-                if (element.isJsonPrimitive) element.asString else null
-            } ?: emptyList()
-            return PrologueHerExtractionSources.resolve(rawIds, transcriptMessages)
-        }
-        val existingTexts = scopedMemories.map { it.content }.toMutableSet()
-        val additions = ArrayList<HerMemory>()
-        for (element in memoryArray) {
-            if (!element.isJsonObject) continue
-            val item = element.asJsonObject
-            val content = item.get("content")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
-            if (content.isBlank() || content in existingTexts) continue
-            existingTexts += content
-            val source = extractionSource(item)
-            additions += HerMemory(
-                kind = item.get("kind")?.takeIf { !it.isJsonNull }?.asString
-                    ?.let(::normalizeMemoryKind) ?: "fact",
-                content = content.take(300),
-                importance = item.get("importance")?.takeIf { !it.isJsonNull }?.asInt?.coerceIn(1, 5) ?: 3,
-                sourceMessageId = source.primaryMessageId,
-                occurredAt = System.currentTimeMillis(),
-                scopeId = access.scopeId ?: "",
-                sourceChannelId = source.channelId,
-                sourceConversationId = source.conversationId,
-                sourceMessageIds = source.messageIds,
-                confidence = 0.8f,
-                userConfirmed = false
-            )
-            if (additions.size >= 12) break
-        }
-        val existingEventTexts = scopedEvents.map { it.summary }.toMutableSet()
-        val eventAdditions = ArrayList<HerEvent>()
-        for (element in eventArray) {
-            if (!element.isJsonObject) continue
-            val item = element.asJsonObject
-            val summary = item.get("summary")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
-            if (summary.isBlank() || summary in existingEventTexts) continue
-            existingEventTexts += summary
-            val source = extractionSource(item)
-            eventAdditions += HerEvent(
-                occurredAt = System.currentTimeMillis(),
-                summary = summary.take(300),
-                importance = item.get("importance")?.takeIf { !it.isJsonNull }?.asInt?.coerceIn(1, 5) ?: 3,
-                sourceMessageId = source.primaryMessageId,
-                scopeId = access.scopeId ?: "",
-                sourceChannelId = source.channelId,
-                sourceConversationId = source.conversationId,
-                sourceMessageIds = source.messageIds
-            )
-            if (eventAdditions.size >= 8) break
-        }
-        if (additions.isEmpty() && eventAdditions.isEmpty()) {
-            return if (auto) null else "没有整理出新的记忆"
-        }
-        val committed = commitState("extractMemories") { s ->
-            s.copy(
-                memories = (s.memories + additions).takeLast(500),
-                events = (s.events + eventAdditions).takeLast(500)
-            )
-        }
-        if (committed is HerStateCommitResult.Committed) {
-            runCatching { backfillVectors(committed.state) }
-        }
-        return null
-    }
-
-    private suspend fun generateReflectionInternal(snapshot: HerState) {
-        if (!PrologueHerAi.isConfigured(snapshot)) return
-        val access = localAccess() ?: return
-        val now = System.currentTimeMillis()
-        val promptInput = PrologueHerScopePrompt.reflectionInput(snapshot, access, now)
-        val periodStart = promptInput.periodStart
-        if (now - periodStart < 3 * 86_400_000L) return
-        val memories = promptInput.memories
-        val events = promptInput.events
-        if (memories.size + events.size < 10) return
-        val name = snapshot.persona.name.ifBlank { "她" }
-        val system = "你在帮$name 整理最近一段时间的自我反思。第一人称，简短，不空泛、不编造；只输出正文。"
-        val prompt = buildString {
-            append("周期：").append(periodStart).append(" → ").append(now).append("\n")
-            append("最近的记忆：\n")
-            memories.forEach { append("- ").append(it.content).append("\n") }
-            append("最近的事件：\n")
-            events.forEach { append("- ").append(it.summary).append("\n") }
-            append("请写一段 100-220 字的周期反思。")
-        }
-        val content = runCatching {
-            PrologueHerAi.complete(snapshot, apiKey, system, prompt, maxTokens = 500)
-        }.getOrNull()?.trim().orEmpty()
-        if (content.isBlank()) return
-        val reflection = HerReflection(
-            periodStart = periodStart,
-            periodEnd = now,
-            content = content,
-            sourceMemoryIds = memories.map { it.id },
-            sourceEventIds = events.map { it.id },
-            sourceChannelIds = (memories.map { it.sourceChannelId } +
-                events.map { it.sourceChannelId })
-                .filter { it.isNotBlank() }
-                .distinct(),
-            scopeId = access.scopeId ?: ""
-        )
-        commitState("generateReflection") { s ->
-            s.copy(reflections = (s.reflections + reflection).takeLast(30))
         }
     }
 

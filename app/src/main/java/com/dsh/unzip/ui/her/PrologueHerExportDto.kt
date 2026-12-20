@@ -1,7 +1,7 @@
 package com.dsh.unzip.ui.her
 
 internal const val HER_EXPORT_FORMAT = "prologue-her-export"
-internal const val HER_EXPORT_VERSION = 3
+internal const val HER_EXPORT_VERSION = 4
 
 internal data class HerExportFile(
     val format: String = HER_EXPORT_FORMAT,
@@ -16,6 +16,7 @@ internal data class HerExportData(
     val persona: HerPersona = HerPersona(),
     val messages: List<HerExportMessage> = emptyList(),
     val memories: List<HerExportMemory> = emptyList(),
+    val memoryRevisions: List<HerExportMemoryRevision>? = null,
     val events: List<HerExportEvent> = emptyList(),
     val diaries: List<HerExportDiary> = emptyList(),
     val reflections: List<HerExportReflection> = emptyList(),
@@ -34,18 +35,42 @@ internal data class HerExportMessage(
 )
 
 internal data class HerExportMemory(
+    val id: String? = null,
     val kind: String,
     val content: String,
     val importance: Int,
-    val occurredAt: Long,
+    val occurredAt: Long? = null,
     val confidence: Float,
     val userConfirmed: Boolean,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val sourceMessageIds: List<String>? = null,
+    val extractedAt: Long? = null,
+    val revokedAt: Long? = null,
+    val supersededBy: String? = null
+)
+
+internal data class HerExportMemoryRevision(
+    val id: String? = null,
+    val memoryId: String,
+    val action: String = HER_MEMORY_REVISION_ACTION_CREATE,
+    val content: String = "",
+    val kind: String = "fact",
+    val importance: Int = 3,
+    val sourceMessageIds: List<String>? = null,
+    val occurredAt: Long? = null,
+    val extractedAt: Long? = null,
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN,
+    val confidence: Float = 1f,
+    val userConfirmed: Boolean = false,
+    val revokedAt: Long? = null,
+    val supersededBy: String? = null,
+    val reason: String = "",
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 internal data class HerExportEvent(
-    val occurredAt: Long,
+    val occurredAt: Long? = null,
     val summary: String,
     val importance: Int,
     val createdAt: Long,
@@ -114,16 +139,43 @@ internal object PrologueHerExportMapper {
                 },
                 memories = state.memories.map {
                     HerExportMemory(
+                        id = it.id,
                         kind = it.kind,
                         content = it.content,
                         importance = it.importance,
-                        occurredAt = it.occurredAt ?: it.createdAt,
+                        occurredAt = it.occurredAt,
                         confidence = it.confidence,
                         userConfirmed = it.userConfirmed,
                         createdAt = it.createdAt,
-                        updatedAt = it.updatedAt
+                        updatedAt = it.updatedAt,
+                        sourceMessageIds = it.sourceMessageIds,
+                        extractedAt = it.extractedAt,
+                        revokedAt = it.revokedAt,
+                        supersededBy = it.supersededBy
                     )
                 },
+                memoryRevisions = state.memoryRevisions
+                    .filter { revision -> state.memories.any { it.id == revision.memoryId } }
+                    .map { revision ->
+                        HerExportMemoryRevision(
+                            id = revision.id,
+                            memoryId = revision.memoryId,
+                            action = revision.action,
+                            content = revision.content,
+                            kind = revision.kind,
+                            importance = revision.importance,
+                            sourceMessageIds = revision.sourceMessageIds,
+                            occurredAt = revision.occurredAt,
+                            extractedAt = revision.extractedAt,
+                            provenanceStatus = revision.provenanceStatus,
+                            confidence = revision.confidence,
+                            userConfirmed = revision.userConfirmed,
+                            revokedAt = revision.revokedAt,
+                            supersededBy = revision.supersededBy,
+                            reason = revision.reason,
+                            createdAt = revision.createdAt
+                        )
+                    },
                 events = state.events.map {
                     HerExportEvent(
                         occurredAt = it.occurredAt,
@@ -215,6 +267,75 @@ internal object PrologueHerExportMapper {
             characterInstanceId = seed.characterInstanceId,
             scopeId = ""
         )
+        val importedMemoryIds = LinkedHashMap<String, String>()
+        val usedMemoryIds = HashSet<String>()
+        val importedMemories = file.data.memories.map { value ->
+            val requestedId = value.id?.trim().orEmpty()
+            val memoryId = if (requestedId.isNotBlank() && requestedId !in usedMemoryIds) {
+                requestedId
+            } else newHerId("mem")
+            if (requestedId.isNotBlank() && requestedId !in importedMemoryIds) {
+                importedMemoryIds[requestedId] = memoryId
+            }
+            usedMemoryIds += memoryId
+            val sourceIds = value.sourceMessageIds.orEmpty()
+            HerMemory(
+                id = memoryId,
+                kind = normalizeMemoryKind(value.kind),
+                content = value.content,
+                importance = value.importance.coerceIn(1, 5),
+                occurredAt = value.occurredAt,
+                scopeId = privateScope.id,
+                sourceMessageIds = sourceIds,
+                extractedAt = value.extractedAt,
+                confidence = value.confidence.coerceIn(0f, 1f),
+                userConfirmed = value.userConfirmed,
+                supersededBy = value.supersededBy?.let { importedMemoryIds[it] ?: it },
+                revokedAt = value.revokedAt,
+                createdAt = value.createdAt,
+                updatedAt = value.updatedAt,
+                provenanceStatus = if (sourceIds.isNotEmpty()) {
+                    HER_PROVENANCE_UNAVAILABLE
+                } else HER_PROVENANCE_UNKNOWN
+            )
+        }
+        val usedRevisionIds = HashSet<String>()
+        val importedRevisions = file.data.memoryRevisions.orEmpty().mapNotNull { value ->
+            val memoryId = importedMemoryIds[value.memoryId] ?: return@mapNotNull null
+            val revisionId = value.id?.trim()?.takeIf { it.isNotBlank() && it !in usedRevisionIds }
+                ?: newHerId("memrev")
+            usedRevisionIds += revisionId
+            val sourceIds = value.sourceMessageIds.orEmpty()
+            HerMemoryRevision(
+                id = revisionId,
+                memoryId = memoryId,
+                scopeId = privateScope.id,
+                action = value.action.ifBlank { HER_MEMORY_REVISION_ACTION_UPDATE },
+                content = value.content,
+                kind = normalizeMemoryKind(value.kind),
+                importance = value.importance.coerceIn(1, 5),
+                sourceMessageIds = sourceIds,
+                occurredAt = value.occurredAt,
+                extractedAt = value.extractedAt,
+                provenanceStatus = if (sourceIds.isNotEmpty()) {
+                    HER_PROVENANCE_UNAVAILABLE
+                } else HER_PROVENANCE_UNKNOWN,
+                confidence = value.confidence.coerceIn(0f, 1f),
+                userConfirmed = value.userConfirmed,
+                supersededBy = value.supersededBy?.let { importedMemoryIds[it] ?: it },
+                revokedAt = value.revokedAt,
+                reason = value.reason,
+                createdAt = value.createdAt
+            )
+        }.toMutableList()
+        val memoriesWithRevisions = importedRevisions.mapTo(HashSet()) { it.memoryId }
+        importedMemories.filter { it.id !in memoriesWithRevisions }.forEach { memory ->
+            importedRevisions += memory.toMemoryRevision(
+                HER_MEMORY_REVISION_ACTION_IMPORT_BASELINE,
+                System.currentTimeMillis(),
+                "import baseline"
+            )
+        }
         val imported = seed.copy(
             messages = file.data.messages.map { message ->
                 HerChatMessage(
@@ -229,20 +350,8 @@ internal object PrologueHerExportMapper {
                     provenanceStatus = HER_PROVENANCE_UNKNOWN
                 )
             },
-            memories = file.data.memories.map { value ->
-                HerMemory(
-                    kind = value.kind,
-                    content = value.content,
-                    importance = value.importance,
-                    occurredAt = value.occurredAt,
-                    confidence = value.confidence,
-                    userConfirmed = value.userConfirmed,
-                    createdAt = value.createdAt,
-                    updatedAt = value.updatedAt,
-                    scopeId = privateScope.id,
-                    provenanceStatus = HER_PROVENANCE_UNKNOWN
-                )
-            },
+            memories = importedMemories,
+            memoryRevisions = importedRevisions,
             events = file.data.events.map { value ->
                 HerEvent(
                     occurredAt = value.occurredAt,

@@ -61,9 +61,46 @@ internal object PrologueHerSampleSecurityMigration {
     }
 }
 
+private fun importedSourceProvenance(hasSource: Boolean): String =
+    if (hasSource) HER_PROVENANCE_UNAVAILABLE else HER_PROVENANCE_UNKNOWN
+
 internal fun normalizeImportedState(state: HerState): HerState =
     state.copy(
         schemaVersion = HER_SCHEMA_VERSION,
+        memories = state.memories.map { memory ->
+            val hasSource = memory.sourceMessageIds.isNotEmpty() ||
+                !memory.sourceMessageId.isNullOrBlank()
+            memory.copy(provenanceStatus = importedSourceProvenance(hasSource))
+        },
+        events = state.events.map { event ->
+            val hasSource = event.sourceMessageIds.isNotEmpty() ||
+                !event.sourceMessageId.isNullOrBlank()
+            event.copy(provenanceStatus = importedSourceProvenance(hasSource))
+        },
+        diaries = state.diaries.map { diary ->
+            diary.copy(
+                provenanceStatus = importedSourceProvenance(diary.sourceMessageIds.isNotEmpty())
+            )
+        },
+        selfVersions = state.selfVersions.map { self ->
+            val hasSource = self.sourceMemoryIds.isNotEmpty() ||
+                self.sourceEventIds.isNotEmpty() ||
+                self.sourceMessageIds.isNotEmpty() ||
+                self.sourceDiaryId != null
+            self.copy(provenanceStatus = importedSourceProvenance(hasSource))
+        },
+        reflections = state.reflections.map { reflection ->
+            val hasSource = reflection.sourceMemoryIds.isNotEmpty() ||
+                reflection.sourceEventIds.isNotEmpty()
+            reflection.copy(provenanceStatus = importedSourceProvenance(hasSource))
+        },
+        memoryRevisions = state.memoryRevisions.map { revision ->
+            val hasSource = revision.sourceMessageIds.isNotEmpty() ||
+                !revision.sourceMessageId.isNullOrBlank()
+            revision.copy(provenanceStatus = importedSourceProvenance(hasSource))
+        },
+        memoryExtractionCursors = emptyList(),
+        memoryRevisionTrimAudits = emptyList(),
         dialogueSamples = state.dialogueSamples.map { sample ->
             sample.copy(
                 source = HER_SAMPLE_SOURCE_IMPORT,

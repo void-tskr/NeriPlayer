@@ -21,7 +21,7 @@ internal object PrologueHerVectorBackfill {
                 (it.targetType != "sample" || it.id in eligibleSampleIds)
         }.toMutableList()
         val missing = ArrayList<Missing>()
-        state.memories.filter { it.content.isNotBlank() && it.supersededBy.isNullOrBlank() }
+        state.memories.filter { it.content.isNotBlank() && it.supersededBy.isNullOrBlank() && it.revokedAt == null }
             .forEach { memory ->
                 val hash = PrologueHerVector.memoryHash(memory)
                 if (PrologueHerVector.vectorFor(current, "memory", memory.id, hash) == null) {

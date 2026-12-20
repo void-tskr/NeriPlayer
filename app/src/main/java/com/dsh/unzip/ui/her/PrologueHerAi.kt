@@ -23,7 +23,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-internal const val HER_PROMPT_VERSION = "p1.4.3"
+internal const val HER_PROMPT_VERSION = "p1.5.0"
 internal const val HER_DECISION_TIMEOUT_MS = 20_000L
 
 internal data class HerPromptMessage(
@@ -53,7 +53,11 @@ internal object PrologueHerAi {
     internal fun requiresEmbedding(state: HerState): Boolean =
         state.settings.cloud.embeddingEnabled && state.settings.cloud.embeddingModel.isNotBlank()
 
-    private fun personaHeader(state: HerState, now: java.time.ZonedDateTime): String {
+    private fun personaHeader(
+        state: HerState,
+        now: java.time.ZonedDateTime,
+        includePrivateRelationship: Boolean
+    ): String {
         val persona = state.persona
         val name = persona.name.ifBlank { "她" }
         val formatter = DateTimeFormatter.ofPattern("yyyy年M月d日 EEEE HH:mm", Locale.CHINA)
@@ -63,13 +67,22 @@ internal object PrologueHerAi {
         if (persona.personality.isNotBlank()) sb.append("性格：").append(persona.personality).append("\n")
         if (persona.style.isNotBlank()) sb.append("说话方式：").append(persona.style).append("\n")
         if (persona.boundaries.isNotBlank()) sb.append("边界：").append(persona.boundaries).append("\n")
-        if (persona.relationship.isNotBlank()) sb.append("你和用户的关系：").append(persona.relationship).append("\n")
+        if (persona.relationshipPrinciples.isNotBlank()) {
+            sb.append("通用关系原则：").append(persona.relationshipPrinciples).append("\n")
+        }
+        if (includePrivateRelationship && persona.relationship.isNotBlank()) {
+            sb.append("你和用户的关系：").append(persona.relationship).append("\n")
+        }
         sb.append("现在是 ").append(now.format(formatter)).append("。\n")
         return sb.toString()
     }
 
     /** 决策层只看短人格摘要，正式回复仍用完整人格。 */
-    private fun decisionPersonaHeader(state: HerState, now: java.time.ZonedDateTime): String {
+    private fun decisionPersonaHeader(
+        state: HerState,
+        now: java.time.ZonedDateTime,
+        includePrivateRelationship: Boolean
+    ): String {
         val persona = state.persona
         val name = persona.name.ifBlank { "她" }
         val formatter = DateTimeFormatter.ofPattern("yyyy年M月d日 EEEE HH:mm", Locale.CHINA)
@@ -79,7 +92,12 @@ internal object PrologueHerAi {
         if (persona.personality.isNotBlank()) sb.append("性格：").append(persona.personality.take(180)).append("\n")
         if (persona.style.isNotBlank()) sb.append("说话方式：").append(persona.style.take(160)).append("\n")
         if (persona.boundaries.isNotBlank()) sb.append("边界：").append(persona.boundaries.take(120)).append("\n")
-        if (persona.relationship.isNotBlank()) sb.append("关系：").append(persona.relationship.take(120)).append("\n")
+        if (persona.relationshipPrinciples.isNotBlank()) {
+            sb.append("通用关系原则：").append(persona.relationshipPrinciples.take(120)).append("\n")
+        }
+        if (includePrivateRelationship && persona.relationship.isNotBlank()) {
+            sb.append("关系：").append(persona.relationship.take(120)).append("\n")
+        }
         sb.append("现在是 ").append(now.format(formatter)).append("。\n")
         return sb.toString()
     }
@@ -104,7 +122,10 @@ internal object PrologueHerAi {
                 (if (it.role == "user") "用户" else "她") + "：" + it.content
             }.take(8_000)
 
-    private fun dynamicLine(dynamic: HerDynamicState): String {
+    private fun dynamicLine(
+        dynamic: HerDynamicState,
+        includePrivateRelationship: Boolean
+    ): String {
         val mood = HerMoodLabels[dynamic.mood.name] ?: dynamic.mood.name
         val interaction = dynamic.interaction
         val relationship = dynamic.relationship
@@ -121,14 +142,16 @@ internal object PrologueHerAi {
                 append("；玩笑冷却中")
             }
             append("\n")
-            if (relationship.familiarity == 0 && relationship.trust == 0 && relationship.closeness == 0) {
-                // 人设里可能已经写明“关系亲近”，但长期关系数值还没开始累计。
-                // 这里明确是初始状态，避免模型把 0 理解成关系疏远。
-                append("长期关系：尚未累计数值（初始状态）；当前关系以人格设定中的描述为准，不要因为数值为 0 就刻意疏远。\n")
-            } else {
-                append("长期关系：熟悉度 ").append(relationship.familiarity)
-                    .append("，信任 ").append(relationship.trust)
-                    .append("，亲近 ").append(relationship.closeness).append("\n")
+            if (includePrivateRelationship) {
+                if (relationship.familiarity == 0 && relationship.trust == 0 && relationship.closeness == 0) {
+                    // 人设里可能已经写明“关系亲近”，但长期关系数值还没开始累计。
+                    // 这里明确是初始状态，避免模型把 0 理解成关系疏远。
+                    append("长期关系：尚未累计数值（初始状态）；当前关系以人格设定中的描述为准，不要因为数值为 0 就刻意疏远。\n")
+                } else {
+                    append("长期关系：熟悉度 ").append(relationship.familiarity)
+                        .append("，信任 ").append(relationship.trust)
+                        .append("，亲近 ").append(relationship.closeness).append("\n")
+                }
             }
         }
     }
@@ -141,9 +164,11 @@ internal object PrologueHerAi {
         query: String,
         history: List<HerChatMessage>,
         dynamic: HerDynamicState,
-        recall: HerRecall
+        recall: HerRecall,
+        access: HerAccessContext? = null
     ): List<HerPromptMessage> {
         val now = java.time.ZonedDateTime.now()
+        val includePrivateRelationship = state.isPrivateAccess(access)
         val name = state.persona.name.ifBlank { "她" }
         val system = buildString {
             append("你是").append(name).append("的回应决策器。分析当前情绪、长期关系、记忆和最近对话，")
@@ -159,9 +184,9 @@ internal object PrologueHerAi {
             append("posture 用中文短词；长期关系值（familiarity/trust/closeness）不能由你修改。")
         }
         val prompt = buildString {
-            append(decisionPersonaHeader(state, now))
+            append(decisionPersonaHeader(state, now, includePrivateRelationship))
             append(gapLine(history))
-            append(dynamicLine(dynamic))
+            append(dynamicLine(dynamic, includePrivateRelationship))
             if (recall.memories.isNotEmpty()) {
                 append("可能用得上的记忆：\n")
                 recall.memories.forEach { append("- ").append(it.content).append("\n") }
@@ -198,8 +223,9 @@ internal object PrologueHerAi {
         query: String,
         history: List<HerChatMessage>,
         dynamic: HerDynamicState,
-        recall: HerRecall
-    ): HerDecision = decideDetailed(state, apiKey, query, history, dynamic, recall).decision
+        recall: HerRecall,
+        access: HerAccessContext? = null
+    ): HerDecision = decideDetailed(state, apiKey, query, history, dynamic, recall, access).decision
 
     /** 带请求/原始输出/异常/耗时的决策调用；决策解析逻辑不变。 */
     internal suspend fun decideDetailed(
@@ -208,7 +234,8 @@ internal object PrologueHerAi {
         query: String,
         history: List<HerChatMessage>,
         dynamic: HerDynamicState,
-        recall: HerRecall
+        recall: HerRecall,
+        access: HerAccessContext? = null
     ): HerDecisionCall {
         val started = System.nanoTime()
         fun elapsed() = (System.nanoTime() - started) / 1_000_000L
@@ -219,7 +246,7 @@ internal object PrologueHerAi {
                 durationMs = elapsed()
             )
         }
-        val messages = buildDecisionMessages(state, query, history, dynamic, recall)
+        val messages = buildDecisionMessages(state, query, history, dynamic, recall, access)
         val decisionModel = state.settings.cloud.decisionModel.trim()
             .ifBlank { state.settings.cloud.model }
         var raw: String? = null
@@ -293,10 +320,11 @@ internal object PrologueHerAi {
         val now = java.time.ZonedDateTime.now()
         val persona = state.persona
         val name = persona.name.ifBlank { "她" }
+        val includePrivateRelationship = state.isPrivateAccess(access)
         val sb = StringBuilder()
-        sb.append(personaHeader(state, now))
+        sb.append(personaHeader(state, now, includePrivateRelationship))
         sb.append(gapLine(history))
-        sb.append(dynamicLine(dynamic))
+        sb.append(dynamicLine(dynamic, includePrivateRelationship))
         sb.append("这一轮的决定：场景=").append(decision.scenario)
             .append("，行为=").append(decision.behavior)
             .append("，姿态=").append(decision.posture)
@@ -318,6 +346,13 @@ internal object PrologueHerAi {
         if (recall.events.isNotEmpty()) {
             sb.append("你们之间发生过这些事（只作参考，别编造细节）：\n")
             recall.events.forEach { sb.append("- ").append(it.summary).append("\n") }
+        }
+        val cognition = PrologueHerScopePrompt.longTermCognition(state, access)
+        if (!cognition.isEmpty) {
+            sb.append("以下是她自己的日记、自述和反思，只作为她自己的认知和语气参考，不代表用户已经确认的客观事实，不要当作已核实事实复述：\n")
+            cognition.diary?.let { sb.append("她的日记：").append(it).append("\n") }
+            cognition.self?.let { sb.append("她的自述：").append(it).append("\n") }
+            cognition.reflection?.let { sb.append("她的反思：").append(it).append("\n") }
         }
         if (injectedSamples.isNotEmpty()) {
             sb.append("以下是说话示例，只用来参考口吻，不是真实发生过的历史：\n")

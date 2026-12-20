@@ -138,7 +138,7 @@ internal object PrologueHerMigration {
         kind = normalizeMemoryKind(memory.kind),
         content = memory.content.trim(),
         importance = memory.importance.coerceIn(1, 5),
-        occurredAt = memory.occurredAt ?: memory.createdAt,
+        occurredAt = memory.occurredAt,
         confidence = if (memory.confidence.isNaN() || memory.confidence <= 0f) {
             1f
         } else {

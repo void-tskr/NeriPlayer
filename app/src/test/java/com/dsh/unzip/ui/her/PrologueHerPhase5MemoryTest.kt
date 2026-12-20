@@ -1,0 +1,607 @@
+package com.dsh.unzip.ui.her
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PrologueHerPhase5MemoryTest {
+    @Test
+    fun `local private extraction writes sources times and revisions`() = runTest {
+        val state = bootstrap()
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val messages = (1..6).map { index ->
+            HerChatMessage(
+                id = "m$index",
+                role = if (index % 2 == 0) "assistant" else "user",
+                content = "message-$index",
+                createdAt = index * 1_000L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        }
+        addMessages(coordinator, access, messages)
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            """{"memories":[{"kind":"fact","content":"用户喜欢猫","importance":4,"sourceMessageIds":["m1","m2"]}],"events":[{"summary":"用户提到搬家","importance":3,"sourceMessageIds":["m3"]}]}"""
+        }
+
+        val outcome = manager.extract(access, "key", force = true, now = 50_000L)
+
+        assertTrue(outcome.committed)
+        assertEquals(1, outcome.addedMemories)
+        assertEquals(1, outcome.addedEvents)
+        val stored = snapshot(coordinator)
+        val memory = stored.memories.single()
+        assertEquals("用户喜欢猫", memory.content)
+        assertEquals(listOf("m1", "m2"), memory.sourceMessageIds)
+        assertEquals(listOf("m1", "m2"), memory.sources.map { it.messageId })
+        assertEquals(localChannel.id, memory.sourceChannelId)
+        assertEquals(localChannel.id, memory.sourceConversationId)
+        assertEquals(50_000L, memory.extractedAt)
+        assertNull(memory.occurredAt)
+        assertEquals(HER_PROVENANCE_APPROXIMATE, memory.provenanceStatus)
+        assertFalse(memory.userConfirmed)
+        val event = stored.events.single()
+        assertEquals(50_000L, event.extractedAt)
+        assertNull(event.occurredAt)
+        assertEquals(listOf("m3"), event.sourceMessageIds)
+        assertEquals(1, stored.memoryRevisions.count { it.memoryId == memory.id })
+        assertEquals(HER_MEMORY_REVISION_ACTION_CREATE, stored.memoryRevisions.single().action)
+        assertEquals(6_000L, stored.memoryExtractionCursors.single().lastExtractedMessageAt)
+        assertEquals(privateScope.id, stored.memoryExtractionCursors.single().scopeId)
+    }
+
+    @Test
+    fun `auto extraction waits for six new messages and persists cursor`() = runTest {
+        val state = bootstrap()
+        val storage = FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        addMessages(coordinator, access, (1..5).map { index ->
+            HerChatMessage(
+                id = "m$index",
+                content = "message-$index",
+                createdAt = index * 1_000L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        })
+        var calls = 0
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            calls++
+            """{"memories":[{"content":"新记忆","importance":3,"sourceMessageIds":["m5"]}],"events":[]}"""
+        }
+
+        val skipped = manager.extract(access, "key", force = false)
+        assertTrue(skipped.skipped)
+        assertEquals(0, calls)
+        addMessages(coordinator, access, listOf(
+            HerChatMessage(
+                id = "m6",
+                content = "message-6",
+                createdAt = 6_000L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        ))
+
+        val committed = manager.extract(access, "key", force = false)
+        assertTrue(committed.committed)
+        assertEquals(1, calls)
+        assertEquals(6_000L, snapshot(coordinator).memoryExtractionCursors.single().lastExtractedMessageAt)
+        // A fresh coordinator over the same storage sees the persisted cursor.
+        val restarted = PrologueHerStateCoordinator(FakeStorage(storage.persistedState))
+        val restartedAccess = localAccess(restarted, storage.persistedState)
+        val restartedManager = PrologueHerMemoryManager(restarted) { _, _, _, _, _ ->
+            error("must not extract when cursor has no new messages")
+        }
+        assertTrue(restartedManager.extract(restartedAccess, "key", force = false).skipped)
+    }
+
+    @Test
+    fun `failed extraction does not advance cursor while empty success does`() = runTest {
+        val state = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        addMessages(coordinator, access, (1..6).map { index ->
+            HerChatMessage(
+                id = "m$index",
+                content = "message-$index",
+                createdAt = index * 1_000L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        })
+        val failing = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            error("network failed")
+        }
+
+        val failed = failing.extract(access, "key", force = true)
+        assertFalse(failed.committed)
+        assertTrue(snapshot(coordinator).memoryExtractionCursors.isEmpty())
+        assertTrue(snapshot(coordinator).memories.isEmpty())
+
+        val empty = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            """{"memories":[],"events":[]}"""
+        }
+        val emptyOutcome = empty.extract(access, "key", force = true)
+        assertTrue(emptyOutcome.committed)
+        assertEquals(0, emptyOutcome.addedMemories)
+        assertEquals(6_000L, snapshot(coordinator).memoryExtractionCursors.single().lastExtractedMessageAt)
+        assertTrue(snapshot(coordinator).memories.isEmpty())
+    }
+
+    @Test
+    fun `concurrent extraction is single flight and latest state dedupes`() = runTest {
+        val state = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        addMessages(coordinator, access, (1..6).map { index ->
+            HerChatMessage(
+                id = "m$index",
+                content = "message-$index",
+                createdAt = index * 1_000L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        })
+        var calls = 0
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            calls++
+            """{"memories":[{"content":"同一条","importance":3,"sourceMessageIds":["m1"]}],"events":[]}"""
+        }
+        val results = coroutineScope {
+            listOf(
+                async { manager.extract(access, "key", force = false) },
+                async { manager.extract(access, "key", force = false) }
+            ).awaitAll()
+        }
+
+        assertEquals(1, calls)
+        assertEquals(1, results.count { it.committed })
+        assertEquals(1, results.count { it.skipped })
+        assertEquals(1, snapshot(coordinator).memories.size)
+        assertEquals(1, snapshot(coordinator).memoryRevisions.size)
+
+        // Simulate a stale extraction whose duplicate was committed while the model ran.
+        var injected = false
+        val staleManager = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            if (!injected) {
+                injected = true
+                coordinator.addMemory(access, "已经存在", "fact", 3, false)
+            }
+            """{"memories":[{"content":"已经存在","importance":3,"sourceMessageIds":["m1"]}],"events":[]}"""
+        }
+        val stale = staleManager.extract(access, "key", force = true)
+        assertTrue(stale.committed)
+        assertEquals(0, stale.addedMemories)
+        assertEquals(1, snapshot(coordinator).memories.count { it.content == "已经存在" })
+    }
+
+    @Test
+    fun `qq private uses same private scope while group and other users cannot extract`() = runTest {
+        val state = addGroup(addVerifiedQq(bootstrap(), "owner-openid"), "group-openid")
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val qqChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_QQ_PRIVATE }
+        val qq = qqAccess(coordinator, state, "owner-openid")
+        val local = localAccess(coordinator, state)
+        addMessages(coordinator, local, listOf(
+            HerChatMessage(
+                id = "local-message",
+                content = "local",
+                createdAt = 1_000L,
+                scopeId = privateScope.id,
+                channelId = qqChannel.id,
+                conversationId = qqChannel.id
+            )
+        ))
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            """{"memories":[{"content":"QQ 私人记忆","importance":3,"sourceMessageIds":["local-message"]}],"events":[]}"""
+        }
+
+        val outcome = manager.extract(qq, "key", force = true)
+        assertTrue(outcome.committed)
+        val stored = snapshot(coordinator)
+        val memory = stored.memories.single()
+        assertEquals(privateScope.id, memory.scopeId)
+        assertEquals(qqChannel.id, memory.sourceChannelId)
+
+        val group = groupAccess(coordinator, state, "group-openid")
+        assertFalse(manager.extract(group, "key", force = true).committed)
+        val groupCommit = coordinator.recordMemoryExtraction(
+            group,
+            listOf(HerMemory(content = "不应写入", sourceMessageIds = listOf("group-message"))),
+            emptyList(),
+            cursorAt = 1_000L
+        )
+        assertTrue(groupCommit is HerStateCommitResult.PermissionDenied)
+        assertEquals(1, snapshot(coordinator).memories.size)
+
+        val unknown = PrologueHerScopeResolver(coordinator).resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_QQ_PRIVATE,
+            "other-user"
+        )
+        assertFalse(unknown is HerScopeResolution.Granted)
+    }
+
+    @Test
+    fun `multi source cross channel keeps source details and invalid ids are dropped`() = runTest {
+        val state = addVerifiedQq(bootstrap(), "owner-openid")
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val local = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val qqChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_QQ_PRIVATE }
+        addMessages(coordinator, local, listOf(
+            HerChatMessage(
+                id = "local-message",
+                content = "local",
+                createdAt = 1_000L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            ),
+            HerChatMessage(
+                id = "qq-message",
+                content = "qq",
+                createdAt = 2_000L,
+                scopeId = privateScope.id,
+                channelId = qqChannel.id,
+                conversationId = qqChannel.id
+            )
+        ))
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            """{"memories":[{"content":"跨渠道","importance":3,"sourceMessageIds":["local-message","qq-message","missing"]}],"events":[]}"""
+        }
+
+        val outcome = manager.extract(local, "key", force = true)
+        assertTrue(outcome.committed)
+        val memory = snapshot(coordinator).memories.single()
+        assertEquals(listOf("local-message", "qq-message"), memory.sourceMessageIds)
+        assertEquals("", memory.sourceChannelId)
+        assertEquals("", memory.sourceConversationId)
+        assertEquals(
+            listOf(localChannel.id, qqChannel.id),
+            memory.sources.map { it.channelId }
+        )
+
+        val onlyInvalid = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            """{"memories":[{"content":"无来源","importance":3,"sourceMessageIds":["missing"]}],"events":[]}"""
+        }
+        assertTrue(onlyInvalid.extract(local, "key", force = true).committed)
+        val noSource = snapshot(coordinator).memories.first { it.content == "无来源" }
+        assertTrue(noSource.sourceMessageIds.isEmpty())
+        assertEquals(HER_PROVENANCE_UNKNOWN, noSource.provenanceStatus)
+    }
+
+    @Test
+    fun `memory create confirm update revoke keep revision history and revoke is not recalled`() = runTest {
+        val state = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        val manager = PrologueHerMemoryManager(coordinator)
+
+        assertTrue(manager.addMemory(access, "原始记忆", "fact", 3, confirmed = false) is HerStateCommitResult.Committed)
+        val created = snapshot(coordinator)
+        val memoryId = created.memories.single().id
+        assertEquals(HER_MEMORY_REVISION_ACTION_CREATE, created.memoryRevisions.single().action)
+
+        assertTrue(manager.confirmMemory(access, memoryId, true) is HerStateCommitResult.Committed)
+        assertEquals(HER_MEMORY_REVISION_ACTION_CONFIRM, snapshot(coordinator).memoryRevisions.last().action)
+        assertTrue(snapshot(coordinator).memories.single().userConfirmed)
+
+        assertTrue(manager.updateMemory(access, memoryId, "纠正后的记忆", "fact", 4, true) is HerStateCommitResult.Committed)
+        val updated = snapshot(coordinator)
+        assertEquals("纠正后的记忆", updated.memories.single().content)
+        assertEquals(listOf(
+            HER_MEMORY_REVISION_ACTION_CREATE,
+            HER_MEMORY_REVISION_ACTION_CONFIRM,
+            HER_MEMORY_REVISION_ACTION_UPDATE
+        ), updated.memoryRevisions.map { it.action })
+        assertEquals("原始记忆", updated.memoryRevisions.first().content)
+
+        assertTrue(manager.revokeMemory(access, memoryId, "user deleted") is HerStateCommitResult.Committed)
+        val revoked = snapshot(coordinator)
+        assertEquals(1, revoked.memories.size)
+        assertNotNull(revoked.memories.single().revokedAt)
+        assertEquals(HER_MEMORY_REVISION_ACTION_REVOKE, revoked.memoryRevisions.last().action)
+        assertTrue(revoked.memoryRevisions.any { it.content == "纠正后的记忆" })
+
+        val recall = PrologueHerRetrieval.recall(revoked, access, "纠正后的记忆", queryVector = null)
+        assertTrue(recall.memories.none { it.id == memoryId })
+    }
+
+    @Test
+    fun `self version keeps only valid evidence and does not invent confirmed facts`() = runTest {
+        val state = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        addMessages(coordinator, access, listOf(
+            HerChatMessage(
+                id = "m1",
+                content = "source",
+                createdAt = 1_000L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        ))
+        assertTrue(coordinator.addMemory(access, "memory", "fact", 3, true) is HerStateCommitResult.Committed)
+        val memoryId = (coordinator.snapshot() as HerStateReadResult.Success).state.memories.single().id
+        val result = coordinator.recordSelfVersion(
+            access = access,
+            content = "新的自述",
+            note = "user confirmed",
+            sourceMemoryIds = listOf(memoryId, "missing-memory"),
+            sourceEventIds = listOf("missing-event"),
+            sourceDiaryId = "missing-diary",
+            sourceMessageIds = listOf("m1", "missing-message"),
+            now = 50L
+        )
+        assertTrue(result is HerStateCommitResult.Committed)
+        val self = (coordinator.snapshot() as HerStateReadResult.Success).state.selfVersions.single()
+        assertEquals(listOf(memoryId), self.sourceMemoryIds)
+        assertTrue(self.sourceEventIds.isEmpty())
+        assertNull(self.sourceDiaryId)
+        assertEquals(listOf("m1"), self.sourceMessageIds)
+        assertEquals(HER_PROVENANCE_APPROXIMATE, self.provenanceStatus)
+        assertEquals("user confirmed", self.note)
+    }
+
+    @Test
+    fun `revision cap trims oldest and records an audit`() {
+        val revisions = (1..5).map { index ->
+            HerMemoryRevision(
+                id = "rev$index",
+                memoryId = "mem",
+                content = "v$index",
+                createdAt = index.toLong()
+            )
+        }
+        val (trimmed, audits) = trimMemoryRevisions(
+            revisions = revisions,
+            audits = emptyList(),
+            now = 10L,
+            maxRecords = 10,
+            maxPerMemory = 2,
+            maxAudits = 10
+        )
+        assertEquals(listOf("rev4", "rev5"), trimmed.map { it.id })
+        assertEquals(3, audits.single().removedCount)
+        assertEquals(2, audits.single().remainingCount)
+    }
+
+    @Test
+    fun `missing source messages are marked unavailable without losing ids`() {
+        val state = bootstrap()
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val memory = HerMemory(
+            id = "m",
+            content = "memory",
+            scopeId = privateScope.id,
+            sourceMessageIds = listOf("gone"),
+            provenanceStatus = HER_PROVENANCE_APPROXIMATE
+        )
+        val withMemory = state.copy(memories = listOf(memory))
+        val marked = withMemory.markUnavailableCognitionSources()
+        assertEquals(listOf("gone"), marked.memories.single().sourceMessageIds)
+        assertEquals(HER_PROVENANCE_UNAVAILABLE, marked.memories.single().provenanceStatus)
+    }
+
+    @Test
+    fun `diary upsert merges same day sources and reflection validates sources`() = runTest {
+        val state = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        addMessages(coordinator, access, listOf(
+            HerChatMessage(
+                id = "m1",
+                content = "first",
+                createdAt = 1_000L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            ),
+            HerChatMessage(
+                id = "m2",
+                content = "second",
+                createdAt = 2_000L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        ))
+        val manager = PrologueHerMemoryManager(coordinator)
+        assertTrue(manager.upsertDiary(access, "2026-12-21", "第一版", listOf("m1"), now = 10L) is HerStateCommitResult.Committed)
+        assertTrue(manager.upsertDiary(access, "2026-12-21", "第二版", listOf("m2"), now = 20L) is HerStateCommitResult.Committed)
+        val diary = snapshot(coordinator).diaries.single()
+        assertEquals("第二版", diary.content)
+        assertEquals(listOf("m1", "m2"), diary.sourceMessageIds)
+        assertEquals(10L, diary.createdAt)
+        assertEquals(20L, diary.updatedAt)
+        assertEquals(listOf("m1", "m2"), diary.sources.map { it.messageId })
+
+        assertTrue(manager.addMemory(access, "可用于反思的记忆", "fact", 3, true) is HerStateCommitResult.Committed)
+        val memoryId = snapshot(coordinator).memories.single().id
+        val reflection = coordinator.recordReflection(
+            access = access,
+            periodStart = 1L,
+            periodEnd = 100L,
+            content = "反思内容",
+            sourceMemoryIds = listOf(memoryId, "missing-memory"),
+            sourceEventIds = listOf("missing-event"),
+            now = 100L
+        )
+        assertTrue(reflection is HerStateCommitResult.Committed)
+        val saved = snapshot(coordinator).reflections.single()
+        assertEquals(listOf(memoryId), saved.sourceMemoryIds)
+        assertTrue(saved.sourceEventIds.isEmpty())
+        assertEquals(HER_PROVENANCE_APPROXIMATE, saved.provenanceStatus)
+
+        val invalid = coordinator.recordReflection(
+            access = access,
+            periodStart = 1L,
+            periodEnd = 200L,
+            content = "不应保存",
+            sourceMemoryIds = listOf("missing-memory"),
+            sourceEventIds = listOf("missing-event"),
+            now = 200L
+        )
+        assertTrue(invalid is HerStateCommitResult.Committed)
+        assertEquals(1, snapshot(coordinator).reflections.size)
+    }
+
+    @Test
+    fun `diary retry policy allows only bounded attempts per day`() {
+        val today = "2026-12-21"
+        assertTrue(PrologueHerDiaryAttemptPolicy.canAttempt(null, 0, today))
+        assertTrue(PrologueHerDiaryAttemptPolicy.canAttempt(today, 2, today))
+        assertFalse(PrologueHerDiaryAttemptPolicy.canAttempt(today, 3, today))
+        assertTrue(PrologueHerDiaryAttemptPolicy.canAttempt("2026-12-20", 3, today))
+        assertEquals(1, PrologueHerDiaryAttemptPolicy.nextAttempts("2026-12-20", 3, today))
+        assertEquals(3, PrologueHerDiaryAttemptPolicy.nextAttempts(today, 2, today))
+    }
+
+    private suspend fun addMessages(
+        coordinator: PrologueHerStateCoordinator,
+        access: HerAccessContext,
+        messages: List<HerChatMessage>
+    ) {
+        val result = coordinator.updateWithAccess(access, reason = "test.seed") { state, _ ->
+            state.copy(messages = state.messages + messages)
+        }
+        assertTrue(result is HerStateCommitResult.Committed)
+    }
+
+    private suspend fun snapshot(coordinator: PrologueHerStateCoordinator): HerState =
+        (coordinator.snapshot() as HerStateReadResult.Success).state
+
+    private fun bootstrap(): HerState =
+        PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+
+    private fun addGroup(state: HerState, groupId: String): HerState {
+        val groupScope = HerScope(
+            type = HER_SCOPE_TYPE_GROUP,
+            characterInstanceId = state.characterInstanceId,
+            externalGroupId = groupId
+        )
+        val channel = HerChannel(
+            characterInstanceId = state.characterInstanceId,
+            channelType = HER_CHANNEL_QQ_GROUP,
+            externalAccountId = groupId
+        )
+        val binding = HerChannelBinding(
+            channelId = channel.id,
+            characterInstanceId = state.characterInstanceId,
+            scopeId = groupScope.id,
+            userId = null,
+            bindingStatus = HER_BINDING_ACTIVE,
+            verificationMethod = "group_whitelist",
+            verifiedAt = 1L,
+            verifiedBy = "local_owner",
+            permissionVersion = 1L
+        )
+        return state.copy(
+            identity = state.identity.copy(
+                scopes = state.identity.scopes + groupScope,
+                channels = state.identity.channels + channel,
+                bindings = state.identity.bindings + binding
+            )
+        )
+    }
+
+    private fun addVerifiedQq(state: HerState, openId: String): HerState {
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val channel = HerChannel(
+            characterInstanceId = state.characterInstanceId,
+            channelType = HER_CHANNEL_QQ_PRIVATE,
+            externalAccountId = openId
+        )
+        val binding = HerChannelBinding(
+            channelId = channel.id,
+            characterInstanceId = state.characterInstanceId,
+            scopeId = privateScope.id,
+            userId = state.identity.ownerUserId,
+            bindingStatus = HER_BINDING_ACTIVE,
+            verificationMethod = "pairing_code+local_owner_confirmation",
+            codeVerifiedAt = 1L,
+            verifiedAt = 1L,
+            verifiedBy = "local_owner",
+            permissionVersion = 1L
+        )
+        return state.copy(
+            identity = state.identity.copy(
+                channels = state.identity.channels + channel,
+                bindings = state.identity.bindings + binding
+            )
+        )
+    }
+
+    private suspend fun localAccess(
+        coordinator: PrologueHerStateCoordinator,
+        state: HerState
+    ): HerAccessContext = (PrologueHerScopeResolver(coordinator).resolve(
+        state.characterInstanceId,
+        HER_CHANNEL_LOCAL,
+        HER_LOCAL_EXTERNAL_ID
+    ) as HerScopeResolution.Granted).access
+
+    private suspend fun qqAccess(
+        coordinator: PrologueHerStateCoordinator,
+        state: HerState,
+        openId: String
+    ): HerAccessContext = (PrologueHerScopeResolver(coordinator).resolve(
+        state.characterInstanceId,
+        HER_CHANNEL_QQ_PRIVATE,
+        openId
+    ) as HerScopeResolution.Granted).access
+
+    private suspend fun groupAccess(
+        coordinator: PrologueHerStateCoordinator,
+        state: HerState,
+        groupId: String
+    ): HerAccessContext = (PrologueHerScopeResolver(coordinator).resolve(
+        state.characterInstanceId,
+        HER_CHANNEL_QQ_GROUP,
+        groupId
+    ) as HerScopeResolution.Granted).access
+
+    private class FakeStorage(initial: HerState) : HerStateStorage {
+        private var state = initial
+        var persistedState: HerState = initial
+        override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(state)
+        override suspend fun save(state: HerState): Result<Unit> {
+            this.persistedState = state
+            this.state = state
+            return Result.success(Unit)
+        }
+        override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
+    }
+}

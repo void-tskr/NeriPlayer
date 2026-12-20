@@ -17,6 +17,20 @@ internal fun HerAccessContext.canWriteScope(scopeId: String): Boolean =
 internal fun HerAccessContext.canManageOwner(): Boolean =
     HER_ADMIN_MANAGE in adminCapabilities
 
+/** True only when the resolved Access targets an authorized PRIVATE Scope. */
+internal fun HerState.isPrivateAccess(access: HerAccessContext?): Boolean {
+    if (access == null) return false
+    val scopeId = access.scopeId ?: return false
+    if (!access.canReadScope(scopeId)) return false
+    if (validateAccessInState(this, access) !is HerAccessValidation.Valid) return false
+    return identity.scopes.any {
+        it.id == scopeId &&
+            it.type == HER_SCOPE_TYPE_PRIVATE &&
+            it.characterInstanceId == characterInstanceId &&
+            it.ownerUserId == identity.ownerUserId
+    }
+}
+
 internal fun HerState.readableMemories(access: HerAccessContext): List<HerMemory> =
     memories.filter { access.canReadScope(it.scopeId) }
 

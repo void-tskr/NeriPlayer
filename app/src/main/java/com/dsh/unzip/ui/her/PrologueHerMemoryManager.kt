@@ -1,0 +1,495 @@
+package com.dsh.unzip.ui.her
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+internal typealias HerTextCompleter = suspend (HerState, String, String, String, Int) -> String
+
+internal data class HerMemoryExtractionOutcome(
+    val committed: Boolean = false,
+    val skipped: Boolean = false,
+    val addedMemories: Int = 0,
+    val addedEvents: Int = 0,
+    val message: String? = null
+)
+
+internal data class HerPendingSelf(
+    val content: String,
+    val sourceMemoryIds: List<String> = emptyList(),
+    val sourceEventIds: List<String> = emptyList(),
+    val sourceDiaryId: String? = null,
+    val sourceMessageIds: List<String> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+internal data class HerMemoryExtractionDraft(
+    val memories: List<HerMemory> = emptyList(),
+    val events: List<HerEvent> = emptyList()
+)
+
+internal object PrologueHerDiaryAttemptPolicy {
+    internal const val MAX_ATTEMPTS_PER_DAY = 3
+
+    fun canAttempt(lastDate: String?, attempts: Int, today: String): Boolean =
+        lastDate != today || attempts < MAX_ATTEMPTS_PER_DAY
+
+    fun nextAttempts(lastDate: String?, attempts: Int, today: String): Int =
+        if (lastDate == today) attempts + 1 else 1
+}
+
+/** Appends a revision and applies the bounded revision retention policy. */
+internal fun appendMemoryRevision(
+    revisions: List<HerMemoryRevision>,
+    audits: List<HerMemoryRevisionTrimAudit>,
+    revision: HerMemoryRevision,
+    now: Long
+): Pair<List<HerMemoryRevision>, List<HerMemoryRevisionTrimAudit>> =
+    trimMemoryRevisions(revisions + revision, audits, now)
+
+internal fun trimMemoryRevisions(
+    revisions: List<HerMemoryRevision>,
+    audits: List<HerMemoryRevisionTrimAudit>,
+    now: Long,
+    maxRecords: Int = HER_MEMORY_REVISION_MAX_RECORDS,
+    maxPerMemory: Int = HER_MEMORY_REVISION_MAX_PER_MEMORY,
+    maxAudits: Int = HER_MEMORY_REVISION_TRIM_AUDIT_MAX
+): Pair<List<HerMemoryRevision>, List<HerMemoryRevisionTrimAudit>> {
+    var next = revisions
+    var removed = 0
+    if (maxPerMemory > 0) {
+        val keepIds = next.groupBy { it.memoryId }
+            .flatMap { (_, list) -> list.takeLast(maxPerMemory) }
+            .mapTo(HashSet()) { it.id }
+        if (keepIds.size < next.size) {
+            removed += next.size - keepIds.size
+            next = next.filter { it.id in keepIds }
+        }
+    }
+    if (maxRecords > 0 && next.size > maxRecords) {
+        val keep = next.takeLast(maxRecords)
+        removed += next.size - keep.size
+        next = keep
+    }
+    var nextAudits = audits
+    if (removed > 0) {
+        nextAudits = (nextAudits + HerMemoryRevisionTrimAudit(
+            removedCount = removed,
+            remainingCount = next.size,
+            reason = "revision_cap",
+            createdAt = now
+        )).takeLast(maxAudits.coerceAtLeast(0))
+    }
+    return next to nextAudits
+}
+
+/** Expands existing legacy source fields into per-message refs without inventing IDs. */
+internal fun HerMemory.toMemoryRevision(
+    action: String,
+    now: Long,
+    reason: String = ""
+): HerMemoryRevision = HerMemoryRevision(
+    memoryId = id,
+    scopeId = scopeId,
+    action = action,
+    content = content,
+    kind = kind,
+    importance = importance,
+    sourceMessageId = sourceMessageId,
+    sourceMessageIds = sourceMessageIds,
+    sourceChannelId = sourceChannelId,
+    sourceConversationId = sourceConversationId,
+    sources = sources,
+    occurredAt = occurredAt,
+    extractedAt = extractedAt,
+    provenanceStatus = provenanceStatus,
+    confidence = confidence,
+    userConfirmed = userConfirmed,
+    supersededBy = supersededBy,
+    revokedAt = revokedAt,
+    reason = reason,
+    createdAt = now
+)
+
+/**
+ * Resolves model/import source IDs against the current State and Access. Unknown,
+ * cross-scope and unauthorized IDs are discarded; never falls back to another message.
+ */
+internal fun HerState.resolveCommitSources(
+    access: HerAccessContext,
+    rawIds: List<String>,
+    scopeId: String = access.scopeId.orEmpty()
+): HerExtractionSource {
+    if (scopeId.isBlank()) return HerExtractionSource()
+    val candidates = messages.filter {
+        it.scopeId == scopeId && access.canReadScope(it.scopeId)
+    }
+    return PrologueHerExtractionSources.resolve(rawIds, candidates)
+}
+
+/**
+ * Marks records whose referenced messages/memories/events are no longer present as
+ * source_unavailable while keeping the original IDs. Records without source IDs are
+ * left untouched. A null scope updates every scope (migration/import normalization).
+ */
+internal fun HerState.markUnavailableCognitionSources(scopeId: String? = null): HerState {
+    val messageIds = messages.mapTo(HashSet()) { it.id }
+    val memoryIds = memories.mapTo(HashSet()) { it.id }
+    val eventIds = events.mapTo(HashSet()) { it.id }
+    fun inScope(recordScopeId: String): Boolean =
+        scopeId == null || recordScopeId == scopeId
+
+    fun unavailable(current: String, requiredIds: List<String>, available: Set<String>): String {
+        if (requiredIds.isEmpty()) return current
+        if (current == HER_PROVENANCE_QUARANTINED) return current
+        return if (requiredIds.any { it !in available }) HER_PROVENANCE_UNAVAILABLE else current
+    }
+
+    val nextMemories = memories.map { memory ->
+        if (!inScope(memory.scopeId)) return@map memory
+        val required = (memory.sourceMessageIds + listOfNotNull(memory.sourceMessageId)).distinct()
+        val next = unavailable(memory.provenanceStatus, required, messageIds)
+        if (next == memory.provenanceStatus) memory else memory.copy(provenanceStatus = next)
+    }
+    val nextEvents = events.map { event ->
+        if (!inScope(event.scopeId)) return@map event
+        val required = (event.sourceMessageIds + listOfNotNull(event.sourceMessageId)).distinct()
+        val next = unavailable(event.provenanceStatus, required, messageIds)
+        if (next == event.provenanceStatus) event else event.copy(provenanceStatus = next)
+    }
+    val nextDiaries = diaries.map { diary ->
+        if (!inScope(diary.scopeId)) return@map diary
+        val next = unavailable(diary.provenanceStatus, diary.sourceMessageIds, messageIds)
+        if (next == diary.provenanceStatus) diary else diary.copy(provenanceStatus = next)
+    }
+    val nextSelfVersions = selfVersions.map { self ->
+        if (!inScope(self.scopeId)) return@map self
+        val missing = self.sourceMemoryIds.any { it !in memoryIds } ||
+            self.sourceEventIds.any { it !in eventIds } ||
+            self.sourceMessageIds.any { it !in messageIds }
+        val next = if (missing && self.provenanceStatus != HER_PROVENANCE_QUARANTINED) {
+            HER_PROVENANCE_UNAVAILABLE
+        } else self.provenanceStatus
+        if (next == self.provenanceStatus) self else self.copy(provenanceStatus = next)
+    }
+    val nextReflections = reflections.map { reflection ->
+        if (!inScope(reflection.scopeId)) return@map reflection
+        val missing = reflection.sourceMemoryIds.any { it !in memoryIds } ||
+            reflection.sourceEventIds.any { it !in eventIds }
+        val next = if (missing && reflection.provenanceStatus != HER_PROVENANCE_QUARANTINED) {
+            HER_PROVENANCE_UNAVAILABLE
+        } else reflection.provenanceStatus
+        if (next == reflection.provenanceStatus) reflection else reflection.copy(provenanceStatus = next)
+    }
+    val nextRevisions = memoryRevisions.map { revision ->
+        if (!inScope(revision.scopeId)) return@map revision
+        val required = (revision.sourceMessageIds + listOfNotNull(revision.sourceMessageId)).distinct()
+        val next = unavailable(revision.provenanceStatus, required, messageIds)
+        if (next == revision.provenanceStatus) revision else revision.copy(provenanceStatus = next)
+    }
+    if (nextMemories == memories && nextEvents == events && nextDiaries == diaries &&
+        nextSelfVersions == selfVersions && nextReflections == reflections &&
+        nextRevisions == memoryRevisions
+    ) return this
+    return copy(
+        memories = nextMemories,
+        events = nextEvents,
+        diaries = nextDiaries,
+        selfVersions = nextSelfVersions,
+        reflections = nextReflections,
+        memoryRevisions = nextRevisions
+    )
+}
+
+/**
+ * Unified private-scope memory formation for local and authorized QQ private chat.
+ * The network call never holds the StateCoordinator lock; the final commit revalidates
+ * sources, Scope, deduplication and cursor against the latest State.
+ */
+internal class PrologueHerMemoryManager(
+    private val coordinator: PrologueHerStateCoordinator,
+    private val complete: HerTextCompleter = { state, apiKey, system, prompt, maxTokens ->
+        PrologueHerAi.complete(state, apiKey, system, prompt, maxTokens = maxTokens)
+    }
+) {
+    private val extractionMutex = Mutex()
+    private val reflectionMutex = Mutex()
+
+    suspend fun extract(
+        access: HerAccessContext,
+        apiKey: String,
+        force: Boolean = false,
+        now: Long = System.currentTimeMillis()
+    ): HerMemoryExtractionOutcome = extractionMutex.withLock {
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+            ?: return@withLock HerMemoryExtractionOutcome(message = "状态不可用")
+        if (!state.isPrivateAccess(access)) {
+            return@withLock HerMemoryExtractionOutcome(message = "只有私人 Scope 可以形成记忆")
+        }
+        if (validateAccessInState(state, access) !is HerAccessValidation.Valid) {
+            return@withLock HerMemoryExtractionOutcome(message = "私人访问权限已失效")
+        }
+        val cursor = state.memoryExtractionCursors
+            .firstOrNull { it.scopeId == access.scopeId }
+            ?.lastExtractedMessageAt ?: 0L
+        if (!force) {
+            val newMessageCount = state.scopedMessages(access).count { it.createdAt > cursor }
+            if (newMessageCount < HER_MEMORY_EXTRACTION_MESSAGE_THRESHOLD) {
+                return@withLock HerMemoryExtractionOutcome(skipped = true)
+            }
+        }
+        val promptInput = PrologueHerScopePrompt.extractionInput(
+            state = state,
+            access = access,
+            auto = !force,
+            query = "",
+            since = if (force) null else cursor
+        )
+        if (promptInput.transcript.isBlank()) {
+            return@withLock HerMemoryExtractionOutcome(
+                skipped = true,
+                message = if (force) "没有可整理的对话" else null
+            )
+        }
+        val raw = try {
+            complete(
+                state,
+                apiKey,
+                extractionSystemPrompt(),
+                buildExtractionPrompt(promptInput),
+                1_100
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return@withLock HerMemoryExtractionOutcome(message = e.message ?: "整理记忆失败")
+        }
+        val draft = parseExtraction(raw, promptInput, access, now)
+            ?: return@withLock HerMemoryExtractionOutcome(message = "整理失败：返回格式不正确")
+        val cursorAt = promptInput.transcriptMessages.maxOfOrNull { it.createdAt }
+        val result = coordinator.recordMemoryExtraction(
+            access = access,
+            memories = draft.memories,
+            events = draft.events,
+            cursorAt = cursorAt,
+            now = now
+        )
+        if (result !is HerStateCommitResult.Committed) {
+            return@withLock HerMemoryExtractionOutcome(message = "记忆保存失败")
+        }
+        val addedMemories = draft.memories.count { draftMemory ->
+            result.state.memories.any { it.id == draftMemory.id }
+        }
+        val addedEvents = draft.events.count { draftEvent ->
+            result.state.events.any { it.id == draftEvent.id }
+        }
+        HerMemoryExtractionOutcome(
+            committed = true,
+            addedMemories = addedMemories,
+            addedEvents = addedEvents,
+            message = if (force && addedMemories == 0 && addedEvents == 0) "没有整理出新的记忆" else null
+        )
+    }
+
+    suspend fun maybeGenerateReflection(
+        access: HerAccessContext,
+        apiKey: String,
+        now: Long = System.currentTimeMillis()
+    ): Boolean = reflectionMutex.withLock {
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return@withLock false
+        if (!state.isPrivateAccess(access)) return@withLock false
+        if (validateAccessInState(state, access) !is HerAccessValidation.Valid) return@withLock false
+        val input = PrologueHerScopePrompt.reflectionInput(state, access, now)
+        if (now - input.periodStart < 7 * 86_400_000L) return@withLock false
+        if (input.memories.size + input.events.size < 10) return@withLock false
+        val name = state.persona.name.ifBlank { "她" }
+        val system = "你在帮$name 整理最近一段时间的自我反思。第一人称，简短，不空泛、不编造；只输出正文。"
+        val prompt = buildString {
+            append("周期：").append(input.periodStart).append(" → ").append(input.periodEnd).append("\n")
+            append("最近的记忆：\n")
+            input.memories.forEach { append("- ").append(it.content).append("\n") }
+            append("最近的事件：\n")
+            input.events.forEach { append("- ").append(it.summary).append("\n") }
+            append("请写一段 100-220 字的周期反思。")
+        }
+        val content = try {
+            complete(state, apiKey, system, prompt, 500).trim()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return@withLock false
+        }
+        if (content.isBlank()) return@withLock false
+        val before = state.reflections.size
+        val result = coordinator.recordReflection(
+            access = access,
+            periodStart = input.periodStart,
+            periodEnd = input.periodEnd,
+            content = content,
+            sourceMemoryIds = input.memories.map { it.id },
+            sourceEventIds = input.events.map { it.id },
+            now = now
+        )
+        result is HerStateCommitResult.Committed && result.state.reflections.size > before
+    }
+
+    suspend fun addMemory(
+        access: HerAccessContext,
+        content: String,
+        kind: String = "fact",
+        importance: Int = 3,
+        confirmed: Boolean = true,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = coordinator.addMemory(
+        access, content, kind, importance, confirmed, now
+    )
+
+    suspend fun updateMemory(
+        access: HerAccessContext,
+        id: String,
+        content: String,
+        kind: String,
+        importance: Int,
+        confirmed: Boolean = true,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = coordinator.updateMemory(
+        access, id, content, kind, importance, confirmed, now
+    )
+
+    suspend fun confirmMemory(
+        access: HerAccessContext,
+        id: String,
+        confirmed: Boolean = true,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = coordinator.confirmMemory(access, id, confirmed, now)
+
+    suspend fun revokeMemory(
+        access: HerAccessContext,
+        id: String,
+        reason: String = "user revoked",
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = coordinator.revokeMemory(access, id, reason, now)
+
+    suspend fun upsertDiary(
+        access: HerAccessContext,
+        day: String,
+        content: String,
+        sourceMessageIds: List<String>,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = coordinator.upsertDiary(
+        access, day, content, sourceMessageIds, now
+    )
+
+    suspend fun recordSelfVersion(
+        access: HerAccessContext,
+        pending: HerPendingSelf,
+        note: String = "",
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = coordinator.recordSelfVersion(
+        access = access,
+        content = pending.content,
+        note = note,
+        sourceMemoryIds = pending.sourceMemoryIds,
+        sourceEventIds = pending.sourceEventIds,
+        sourceDiaryId = pending.sourceDiaryId,
+        sourceMessageIds = pending.sourceMessageIds,
+        now = now
+    )
+
+    private fun extractionSystemPrompt(): String =
+        "你负责从对话中提取长期记忆和经历事件。只输出一个 JSON 对象，不要 Markdown，不要解释。格式：" +
+            "{\"memories\":[{\"kind\":\"fact|preference|event|relationship|promise|intention\",\"content\":\"一句中文事实\",\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]," +
+            "\"events\":[{\"summary\":\"一件发生过的事\",\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]}。" +
+            "输入消息以 [消息ID] 开头。sourceMessageIds 只能填写本次输入中出现的 ID；无法确定来源就留空数组，不要猜测。" +
+            "只提取对以后聊天有用、由用户亲口说或双方明确约定的事；不要编造，也不要猜测事件实际发生时间。没有就返回空数组。"
+
+    private fun buildExtractionPrompt(input: HerExtractionPromptInput): String = buildString {
+        append("已有记忆（不要重复）：\n").append(input.existing.ifBlank { "（无）" }).append("\n\n")
+        append("已有事件（不要重复）：\n").append(input.events.ifBlank { "（无）" }).append("\n\n")
+        append("最近的对话：\n").append(input.transcript).append("\n\n")
+        append("请输出 JSON。")
+    }
+}
+
+internal fun parseExtraction(
+    raw: String,
+    input: HerExtractionPromptInput,
+    access: HerAccessContext,
+    now: Long
+): HerMemoryExtractionDraft? {
+    val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+    val obj = runCatching { JsonParser.parseString(cleaned).asJsonObject }.getOrNull() ?: return null
+    fun array(name: String): JsonArray =
+        obj.get(name)?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
+    fun sourceIds(item: JsonObject): List<String> =
+        item.get("sourceMessageIds")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { element ->
+            if (element.isJsonPrimitive) element.asString else null
+        } ?: emptyList()
+    fun sourceFor(item: JsonObject): HerExtractionSource =
+        PrologueHerExtractionSources.resolve(sourceIds(item), input.transcriptMessages)
+
+    val existingMemoryTexts = input.scopedMemories.map { it.content.trim() }.toMutableSet()
+    val memories = ArrayList<HerMemory>()
+    for (element in array("memories")) {
+        if (!element.isJsonObject) continue
+        val item = element.asJsonObject
+        val content = item.get("content")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+        if (content.isBlank() || content in existingMemoryTexts) continue
+        existingMemoryTexts += content
+        val source = sourceFor(item)
+        memories += HerMemory(
+            kind = item.get("kind")?.takeIf { !it.isJsonNull }?.asString
+                ?.let(::normalizeMemoryKind) ?: "fact",
+            content = content.take(300),
+            importance = item.get("importance")?.takeIf { !it.isJsonNull }?.asInt?.coerceIn(1, 5) ?: 3,
+            sourceMessageId = source.primaryMessageId,
+            occurredAt = null,
+            scopeId = access.scopeId.orEmpty(),
+            sourceChannelId = source.channelId,
+            sourceConversationId = source.conversationId,
+            sourceMessageIds = source.messageIds,
+            sources = source.sources,
+            extractedAt = now,
+            provenanceStatus = if (source.messageIds.isNotEmpty()) {
+                HER_PROVENANCE_APPROXIMATE
+            } else HER_PROVENANCE_UNKNOWN,
+            confidence = 0.8f,
+            userConfirmed = false,
+            createdAt = now,
+            updatedAt = now
+        )
+        if (memories.size >= 12) break
+    }
+    val existingEventTexts = input.scopedEvents.map { it.summary.trim() }.toMutableSet()
+    val events = ArrayList<HerEvent>()
+    for (element in array("events")) {
+        if (!element.isJsonObject) continue
+        val item = element.asJsonObject
+        val summary = item.get("summary")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+        if (summary.isBlank() || summary in existingEventTexts) continue
+        existingEventTexts += summary
+        val source = sourceFor(item)
+        events += HerEvent(
+            occurredAt = null,
+            summary = summary.take(300),
+            importance = item.get("importance")?.takeIf { !it.isJsonNull }?.asInt?.coerceIn(1, 5) ?: 3,
+            sourceMessageId = source.primaryMessageId,
+            scopeId = access.scopeId.orEmpty(),
+            sourceChannelId = source.channelId,
+            sourceConversationId = source.conversationId,
+            sourceMessageIds = source.messageIds,
+            sources = source.sources,
+            extractedAt = now,
+            provenanceStatus = if (source.messageIds.isNotEmpty()) {
+                HER_PROVENANCE_APPROXIMATE
+            } else HER_PROVENANCE_UNKNOWN,
+            createdAt = now,
+            updatedAt = now
+        )
+        if (events.size >= 8) break
+    }
+    return HerMemoryExtractionDraft(memories, events)
+}
