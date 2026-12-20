@@ -136,7 +136,7 @@ class PrologueHerStateRepositoryTest {
         assertTrue(result.migrated)
         val journal = auditStore.read().getOrThrow()
         assertEquals(HER_MIGRATION_STATUS_COMPLETED, journal.current?.status)
-        assertEquals(HER_MIGRATION_KIND_SAMPLE_SECURITY, journal.current?.kind)
+        assertEquals(HER_MIGRATION_KIND_QQ_RELIABILITY, journal.current?.kind)
         assertTrue(journal.history.any {
             it.id == "started-id" && it.toSchema == HER_STAGE3A_SCHEMA_VERSION
         })
@@ -186,7 +186,7 @@ class PrologueHerStateRepositoryTest {
         val result = repo.load() as HerStateReadResult.Success
 
         assertTrue(result.migrated)
-        assertEquals(HER_STAGE3B_SCHEMA_VERSION, result.state.schemaVersion)
+        assertEquals(HER_SCHEMA_VERSION, result.state.schemaVersion)
         val sample = result.state.dialogueSamples.single()
         assertEquals(HER_SAMPLE_CLASS_UNKNOWN, sample.sampleClass)
         assertEquals(HER_SAMPLE_REVIEW_CANDIDATE, sample.reviewStatus)
@@ -195,11 +195,79 @@ class PrologueHerStateRepositoryTest {
         val journal = PrologueHerMigrationAuditStore(
             File(temp.root, "migration.enc"), cipher = cipher
         ).read().getOrThrow()
-        assertEquals(HER_MIGRATION_KIND_SAMPLE_SECURITY, journal.current?.kind)
-        assertEquals(HER_STAGE3A_SCHEMA_VERSION, journal.current?.fromSchema)
-        assertEquals(HER_STAGE3B_SCHEMA_VERSION, journal.current?.toSchema)
+        assertTrue(journal.history.any {
+            it.kind == HER_MIGRATION_KIND_SAMPLE_SECURITY &&
+                it.fromSchema == HER_STAGE3A_SCHEMA_VERSION &&
+                it.toSchema == HER_STAGE3B_SCHEMA_VERSION &&
+                it.fromLegacyVersion == 1 && it.toLegacyVersion == 1
+        })
+        assertEquals(HER_MIGRATION_KIND_QQ_RELIABILITY, journal.current?.kind)
+        assertEquals(HER_STAGE3B_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_PHASE4_SCHEMA_VERSION, journal.current?.toSchema)
         assertEquals(1, journal.current?.fromLegacyVersion)
         assertEquals(1, journal.current?.toLegacyVersion)
+    }
+
+    @Test
+    fun `schema5 runs phase4 migration and preserves earlier audits`() = runTest {
+        writeState(
+            HerState(
+                schemaVersion = HER_STAGE3B_SCHEMA_VERSION,
+                legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION,
+                qqInbox = listOf(
+                    HerQqInboxReceipt(
+                        eventId = "old-event",
+                        msgId = "old-msg",
+                        kind = HER_QQ_KIND_PRIVATE,
+                        conversationKey = "private:old",
+                        senderOpenId = "old",
+                        content = "must not carry over"
+                    )
+                ),
+                qqOutbox = listOf(
+                    HerQqOutboxRecord(
+                        idempotencyKey = "old",
+                        targetKind = HER_QQ_KIND_PRIVATE,
+                        targetId = "old",
+                        content = "must not carry over"
+                    )
+                ),
+                qqGatewaySession = HerQqGatewaySession("old-session", "wss://old", 10L)
+            )
+        )
+
+        val result = repo.load() as HerStateReadResult.Success
+
+        assertTrue(result.migrated)
+        assertEquals(HER_SCHEMA_VERSION, result.state.schemaVersion)
+        assertTrue(result.state.qqInbox.isEmpty())
+        assertTrue(result.state.qqOutbox.isEmpty())
+        assertEquals(null, result.state.qqGatewaySession)
+        val journal = PrologueHerMigrationAuditStore(
+            File(temp.root, "migration.enc"), cipher = cipher
+        ).read().getOrThrow()
+        assertEquals(HER_MIGRATION_KIND_QQ_RELIABILITY, journal.current?.kind)
+        assertEquals(HER_STAGE3B_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_PHASE4_SCHEMA_VERSION, journal.current?.toSchema)
+        assertEquals(1, journal.current?.fromLegacyVersion)
+        assertEquals(1, journal.current?.toLegacyVersion)
+    }
+
+    @Test
+    fun `phase4 backup failure leaves schema5 state untouched`() = runTest {
+        writeState(
+            HerState(
+                schemaVersion = HER_STAGE3B_SCHEMA_VERSION,
+                legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION
+            )
+        )
+        backupDir.writeText("not a directory")
+        val before = stateFile.readBytes()
+
+        val result = repo.load()
+
+        assertTrue(result is HerStateReadResult.MigrationFailed)
+        assertArrayEquals(before, stateFile.readBytes())
     }
 
     @Test
@@ -246,9 +314,11 @@ class PrologueHerStateRepositoryTest {
         val result = repository.load() as HerStateReadResult.Success
 
         assertTrue(result.migrated)
-        val current = auditStore.read().getOrThrow().current!!
-        assertEquals("stage3b-started", current.id)
+        val journal = auditStore.read().getOrThrow()
+        val current = journal.current!!
+        assertEquals(HER_MIGRATION_KIND_QQ_RELIABILITY, current.kind)
         assertEquals(HER_MIGRATION_STATUS_COMPLETED, current.status)
+        assertTrue(journal.history.any { it.id == "stage3b-started" })
         assertEquals(1, current.fromLegacyVersion)
         assertEquals(1, current.toLegacyVersion)
     }
@@ -312,7 +382,7 @@ class PrologueHerStateRepositoryTest {
 
         val result = repo.load() as HerStateReadResult.Success
 
-        assertEquals(HER_STAGE3B_SCHEMA_VERSION, result.state.schemaVersion)
+        assertEquals(HER_SCHEMA_VERSION, result.state.schemaVersion)
         val journal = PrologueHerMigrationAuditStore(
             File(temp.root, "migration.enc"), cipher = cipher
         ).read().getOrThrow()
@@ -323,7 +393,12 @@ class PrologueHerStateRepositoryTest {
             it.kind == HER_MIGRATION_KIND_SAMPLE_SECURITY && it.fromSchema == HER_STAGE3A_SCHEMA_VERSION &&
                 it.toSchema == HER_STAGE3B_SCHEMA_VERSION
         })
-        assertEquals(HER_MIGRATION_KIND_SAMPLE_SECURITY, journal.current?.kind)
+        assertTrue(journal.history.any {
+            it.kind == HER_MIGRATION_KIND_QQ_RELIABILITY &&
+                it.fromSchema == HER_STAGE3B_SCHEMA_VERSION &&
+                it.toSchema == HER_PHASE4_SCHEMA_VERSION
+        })
+        assertEquals(HER_MIGRATION_KIND_QQ_RELIABILITY, journal.current?.kind)
     }
 
     @Test

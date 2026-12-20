@@ -221,7 +221,7 @@ class PrologueHerStage3BSampleSecurityTest {
         )
         val normalized = normalizeImportedState(base.copy(dialogueSamples = listOf(sample)))
 
-        assertEquals(HER_STAGE3B_SCHEMA_VERSION, normalized.schemaVersion)
+        assertEquals(HER_SCHEMA_VERSION, normalized.schemaVersion)
         assertEquals(HER_SAMPLE_CLASS_UNKNOWN, normalized.dialogueSamples.single().sampleClass)
         assertEquals(HER_SAMPLE_REVIEW_CANDIDATE, normalized.dialogueSamples.single().reviewStatus)
         assertEquals(HER_PROVENANCE_UNKNOWN, normalized.dialogueSamples.single().provenanceStatus)

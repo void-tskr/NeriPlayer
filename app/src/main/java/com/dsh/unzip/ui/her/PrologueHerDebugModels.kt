@@ -103,6 +103,12 @@ internal data class HerDebugTrace(
     var finishedAt: Long? = null,
     var channel: String = "local",
     var mode: String = HER_DEBUG_MODE_NORMAL,
+    /** QQ Gateway event id for receive/delivery correlation. */
+    var gatewayEventId: String? = null,
+    var connectionStatus: String? = null,
+    var deliveryId: String? = null,
+    var deliveryStatus: String? = null,
+    var deliveryError: String? = null,
     /** running / completed / failed / cancelled */
     var status: String = "running",
     var failureStage: String? = null,

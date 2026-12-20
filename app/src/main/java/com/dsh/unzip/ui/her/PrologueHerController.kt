@@ -408,7 +408,7 @@ internal class PrologueHerController(context: Context) {
             handleCommitResult(result)
             if (result is HerStateCommitResult.Committed) {
                 persistSecrets()
-                syncService()
+                syncService(reloadQq = true)
             }
         }
     }
@@ -422,7 +422,7 @@ internal class PrologueHerController(context: Context) {
             }
             val result = coordinator.updateSettings(access, "saveSettings") { settings }
             handleCommitResult(result)
-            if (result is HerStateCommitResult.Committed) syncService()
+            if (result is HerStateCommitResult.Committed) syncService(reloadQq = true)
         }
     }
 
@@ -447,9 +447,10 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
-    private fun syncService() {
+    private fun syncService(reloadQq: Boolean = false) {
         if (state.settings.backgroundEnabled) {
-            PrologueHerService.start(appContext)
+            if (reloadQq) PrologueHerService.reload(appContext)
+            else PrologueHerService.start(appContext)
         } else {
             PrologueHerService.stop(appContext)
         }

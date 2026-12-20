@@ -2,9 +2,10 @@ package com.dsh.unzip.ui.her
 
 import java.util.UUID
 
-internal const val HER_SCHEMA_VERSION = 5
+internal const val HER_SCHEMA_VERSION = 6
 internal const val HER_STAGE3A_SCHEMA_VERSION = 4
 internal const val HER_STAGE3B_SCHEMA_VERSION = 5
+internal const val HER_PHASE4_SCHEMA_VERSION = 6
 internal const val HER_CHAT_MAX_HISTORY = 60
 internal const val HER_CHAT_CONTEXT_TURNS = 40
 
@@ -45,7 +46,9 @@ internal data class HerChatMessage(
     val scopeId: String = "",
     val channelId: String = "",
     val conversationId: String = "",
-    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN,
+    /** QQ platform message id, used only for idempotent receive processing. */
+    val externalMessageId: String? = null
 )
 
 internal data class HerMemory(
@@ -273,6 +276,10 @@ internal data class HerState(
     val quarantine: List<HerQuarantineRecord> = emptyList(),
     /** Stage 3B 样本来源证据；不导出，导入时剥离。 */
     val sampleEvidence: List<HerSampleProvenanceEvidence> = emptyList(),
+    /** Phase 4 QQ receive/delivery reliability; exclusive to the local service. */
+    val qqInbox: List<HerQqInboxReceipt> = emptyList(),
+    val qqOutbox: List<HerQqOutboxRecord> = emptyList(),
+    val qqGatewaySession: HerQqGatewaySession? = null,
     val characterInstanceId: String = "",
     val identity: HerIdentityState = HerIdentityState(),
     val persona: HerPersona = HerPersona(),

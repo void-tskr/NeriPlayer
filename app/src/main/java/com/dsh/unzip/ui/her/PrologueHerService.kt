@@ -21,12 +21,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * “她在线上”：QQ 官方机器人收发 + 序内主动提醒 + 夜间日记。
@@ -34,15 +33,32 @@ import java.time.format.DateTimeFormatter
  */
 class PrologueHerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val chatMutex = Mutex()
     private val coordinator by lazy { PrologueHerRuntime.coordinator(this) }
     private val scopeResolver by lazy { PrologueHerScopeResolver(coordinator) }
     private var qqClient: PrologueQQClient? = null
     private var loopJob: Job? = null
     private var started = false
+    @Volatile private var runtimeLoaded = false
     /** QQ 群聊独立临时上下文：每群只保留内存上下文和独立临时状态，绝不写入私聊。 */
     private val groupBuffers = mutableMapOf<String, MutableList<HerChatMessage>>()
     private val groupStates = mutableMapOf<String, HerDynamicState>()
+    @Volatile private var connectionStatus: String = "stopped"
+    private val queuedInbox = ConcurrentHashMap.newKeySet<String>()
+    private val queuedOutbox = ConcurrentHashMap.newKeySet<String>()
+
+    private sealed interface QqWork {
+        data class Private(val message: QqIncomingMessage) : QqWork
+        data class Group(val message: QqGroupIncomingMessage) : QqWork
+        data class Outbox(val id: String) : QqWork
+    }
+
+    private val qqQueue = PrologueHerConversationQueue<QqWork>(
+        scope = scope,
+        maxConversations = 64,
+        capacityPerConversation = 32,
+        worker = { key, work -> processQqWork(key, work) },
+        onFailure = { _, work, error -> markQqWorkFailed(work, error) }
+    )
 
     private val prefs by lazy { getSharedPreferences("prologue_her_service", Context.MODE_PRIVATE) }
 
@@ -60,6 +76,10 @@ class PrologueHerService : Service() {
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_RELOAD && runtimeLoaded) {
+            scope.launch { reloadQqRuntime() }
+            return START_STICKY
         }
         if (!started) {
             started = true
@@ -90,13 +110,23 @@ class PrologueHerService : Service() {
         }
         val secrets = PrologueHerStore.loadSecrets(this)
         refreshVectors(state)
+        runtimeLoaded = true
+        pruneGroupRatePrefs()
         if (state.settings.backgroundEnabled) {
             updateOnlineNotification("在序里")
             startQqIfNeeded(state, secrets)
+            resumeQqReliability()
         }
         while (scope.isActive) {
             delay(5 * 60_000L)
-            runPeriodicTasks()
+            try {
+                runPeriodicTasks()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                updateOnlineNotification("后台任务失败：${e.message ?: "未知错误"}")
+                connectionStatus = "periodic_error:${e.message ?: "unknown"}"
+            }
         }
     }
 
@@ -108,6 +138,24 @@ class PrologueHerService : Service() {
         )
     }
 
+    private suspend fun reloadQqRuntime() {
+        qqClient?.stop()
+        qqClient = null
+        connectionStatus = "reloading"
+        clearGroupCaches()
+        val local = localAccess()
+        if (local != null) runCatching { coordinator.recordQqGatewaySession(local, null) }
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        val secrets = PrologueHerStore.loadSecrets(this)
+        if (state.settings.backgroundEnabled) {
+            updateOnlineNotification("在序里")
+            startQqIfNeeded(state, secrets)
+            scanQqReliability()
+        } else {
+            stopSelf()
+        }
+    }
+
     private suspend fun startQqIfNeeded(state: HerState, secrets: HerSecrets) {
         val qq = state.settings.qq
         if (!qq.enabled || qq.appId.isBlank() || secrets.qqAppSecret.isBlank()) return
@@ -116,10 +164,13 @@ class PrologueHerService : Service() {
             appId = qq.appId,
             appSecret = secrets.qqAppSecret,
             scope = scope,
-            onMessage = { message -> handleIncoming(message) },
-            onGroupMessage = { message -> handleGroupIncoming(message) },
+            initialSession = state.qqGatewaySession,
+            onMessage = { message -> acceptIncoming(message) },
+            onGroupMessage = { message -> acceptGroupIncoming(message) },
             onFriendAdded = { openId -> handleFriendAdded(openId) },
-            onStatus = { _ -> }
+            onStatus = { status -> connectionStatus = status },
+            onGatewaySession = { session -> persistGatewaySession(session) },
+            onGatewaySeq = { seq -> persistGatewaySeq(seq) }
         )
         qqClient = client
         client.start()
@@ -369,97 +420,122 @@ class PrologueHerService : Service() {
     }
 
     private suspend fun handleIncoming(message: QqIncomingMessage) {
-        chatMutex.withLock {
-            val state = when (val result = coordinator.snapshot()) {
-                is HerStateReadResult.Success -> result.state
-                else -> return
-            }
-            val secrets = PrologueHerStore.loadSecrets(this)
-            val qq = state.settings.qq
-            if (!qq.enabled) return
-            var current = state
-            val access = (scopeResolver.resolve(
-                current.characterInstanceId,
-                HER_CHANNEL_QQ_PRIVATE,
-                message.openId
-            ) as? HerScopeResolution.Granted)?.access ?: return@withLock
-            val content = message.content.trim()
-            if (content.isBlank()) return
-            val base = current
-            val debugConfig = base.settings.debug
-            val trace = if (debugConfig.enabled) {
-                HerDebugTrace(
-                    traceId = PrologueHerDebugStore.newTraceId(),
-                    startedAt = System.currentTimeMillis(),
-                    channel = "qq",
-                    mode = debugConfig.mode,
-                    promptVersion = HER_PROMPT_VERSION,
-                    chatModel = base.settings.cloud.model,
-                    decisionModel = base.settings.cloud.decisionModel.trim()
-                        .ifBlank { base.settings.cloud.model },
-                    embeddingModel = base.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
-                    userInput = content,
-                    contextBefore = debugContextBefore(base, access),
-                    dynamicStateBefore = base.dynamicState
-                )
-            } else null
-            val userMessage = HerChatMessage(
-                role = "user",
-                content = content,
-                source = "qq",
-                images = message.images
+        val state = when (val result = coordinator.snapshot()) {
+            is HerStateReadResult.Success -> result.state
+            else -> return
+        }
+        val secrets = PrologueHerStore.loadSecrets(this)
+        val qq = state.settings.qq
+        if (!qq.enabled) {
+            markQqInboxFailure(message.eventId, "QQ disabled", permanent = true)
+            return
+        }
+        val receipt = state.qqInbox.firstOrNull { it.eventId == message.eventId }
+        if (receipt == null || receipt.status == HER_QQ_INBOX_STATUS_COMPLETED) return
+        val access = (scopeResolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_QQ_PRIVATE,
+            message.openId
+        ) as? HerScopeResolution.Granted)?.access
+        if (access == null) {
+            markQqInboxFailure(message.eventId, "QQ private access unavailable", permanent = true)
+            return
+        }
+        val content = message.content.trim()
+        if (content.isBlank()) {
+            markQqInboxFailure(message.eventId, "blank QQ message", permanent = true)
+            return
+        }
+        val base = state
+        val debugConfig = base.settings.debug
+        val trace = if (debugConfig.enabled) {
+            HerDebugTrace(
+                traceId = PrologueHerDebugStore.newTraceId(),
+                startedAt = System.currentTimeMillis(),
+                channel = "qq",
+                mode = debugConfig.mode,
+                gatewayEventId = message.eventId,
+                connectionStatus = connectionStatus,
+                promptVersion = HER_PROMPT_VERSION,
+                chatModel = base.settings.cloud.model,
+                decisionModel = base.settings.cloud.decisionModel.trim()
+                    .ifBlank { base.settings.cloud.model },
+                embeddingModel = base.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
+                userInput = content,
+                contextBefore = debugContextBefore(base, access),
+                dynamicStateBefore = base.dynamicState
             )
-            try {
-                val userCommit = coordinator.updateWithAccess(
-                    access = access,
-                    reason = "qq.user"
-                ) { currentState, _ -> currentState.withMessage(userMessage) }
-                if (userCommit !is HerStateCommitResult.Committed) {
+        } else null
+        val userMessage = HerChatMessage(
+            role = "user",
+            content = content,
+            source = "qq",
+            images = message.images,
+            externalMessageId = message.msgId
+        )
+        try {
+            val userCommit = coordinator.appendQqInboundUserMessage(
+                access = access,
+                eventId = message.eventId,
+                message = userMessage
+            )
+            if (userCommit !is HerStateCommitResult.Committed) {
+                markQqInboxFailure(message.eventId, "QQ user message save failed")
+                trace?.let {
+                    it.status = "failed"
+                    it.failureStage = "persist"
+                    it.error = "用户消息保存失败"
+                    it.stateCommitted = false
+                }
+                return
+            }
+            val configured = PrologueHerAi.isConfigured(base)
+            var outcome: ReplyOutcome? = null
+            if (!configured) {
+                trace?.let {
+                    it.status = "failed"
+                    it.failureStage = "config"
+                    it.error = "AI 未启用"
+                }
+            } else {
+                outcome = try {
+                    generatePrivateReply(base, access, secrets, content, message.images, trace)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
                     trace?.let {
-                        it.status = "failed"
-                        it.failureStage = "persist"
-                        it.error = "用户消息保存失败"
+                        if (it.status == "running") it.status = "failed"
+                        if (it.failureStage == null) it.failureStage = "generation"
+                        if (it.error == null) it.error = e.message ?: "生成失败"
                         it.stateCommitted = false
                     }
-                    return@withLock
+                    null
                 }
-                current = userCommit.state
-                val configured = PrologueHerAi.isConfigured(base)
-                var outcome: ReplyOutcome? = null
-                if (!configured) {
-                    trace?.let {
-                        it.status = "failed"
-                        it.failureStage = "config"
-                        it.error = "AI 未启用"
-                    }
+            }
+            val reply = outcome?.text?.ifBlank { "我刚刚走神了，你再跟我说一遍？" }
+                ?: if (!configured) {
+                    "我现在还没接通模型，等她在序里设置好再聊。"
                 } else {
-                    outcome = try {
-                        generatePrivateReply(base, access, secrets, content, message.images, trace)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        trace?.let {
-                            if (it.status == "running") it.status = "failed"
-                            if (it.failureStage == null) it.failureStage = "generation"
-                            if (it.error == null) it.error = e.message ?: "生成失败"
-                            it.stateCommitted = false
-                        }
-                        null
-                    }
+                    "我现在有点没回过神来…"
                 }
-                val reply = outcome?.text?.ifBlank { "我刚刚走神了，你再跟我说一遍？" }
-                    ?: if (!configured) {
-                        "我现在还没接通模型，等她在序里设置好再聊。"
-                    } else {
-                        "我现在有点没回过神来…"
-                    }
-                val successAt = System.currentTimeMillis()
-                val assistant = HerChatMessage(role = "assistant", content = reply, source = "qq")
-                val replyOutcome = outcome
-                val finalCommit = coordinator.updateWithAccess(
-                    access = access,
-                    reason = "qq.reply"
-                ) { latest, currentAccess ->
+            val successAt = System.currentTimeMillis()
+            val assistant = HerChatMessage(role = "assistant", content = reply, source = "qq")
+            val replyOutcome = outcome
+            val outbox = HerQqOutboxRecord(
+                idempotencyKey = "qq-reply:${message.eventId}",
+                targetKind = HER_QQ_KIND_PRIVATE,
+                targetId = message.openId,
+                replyToMsgId = message.msgId,
+                content = reply,
+                localMessageId = assistant.id,
+                sourceEventId = message.eventId
+            )
+            val finalCommit = coordinator.appendQqPrivateReplyAndOutbox(
+                access = access,
+                eventId = message.eventId,
+                reply = assistant,
+                outbox = outbox,
+                extraTransform = { latest, currentAccess ->
                     var next = latest
                     if (replyOutcome != null) {
                         val latestProjected = PrologueHerStateEngine.project(
@@ -486,55 +562,361 @@ class PrologueHerService : Service() {
                             }
                         )
                     }
-                    next.withMessage(assistant)
+                    next
                 }
-                if (finalCommit is HerStateCommitResult.Committed) {
-                    current = finalCommit.state
-                    trace?.let {
-                        it.reply = reply
-                        it.stateCommitted = true
-                        it.stateAfterCommit = finalCommit.state.dynamicState
-                        if (replyOutcome != null) {
-                            it.usedMemoryIds = replyOutcome.usedMemoryIds.toList()
-                            it.usedEventIds = replyOutcome.usedEventIds.toList()
-                            it.usedSampleIds = replyOutcome.usedSampleIds.toList()
-                            it.status = "completed"
-                        } else if (it.status == "running") {
-                            it.status = "failed"
-                            if (it.failureStage == null) it.failureStage = "generation"
-                            if (it.error == null) it.error = "未生成有效回复"
-                        }
-                    }
-                    replyOutcome?.usedSampleIds?.forEach { sampleId ->
-                        coordinator.recordSampleUsage(access, sampleId)
-                    }
-                    qqClient?.sendPrivate(message.openId, reply, message.msgId)
-                } else {
-                    trace?.let {
-                        it.reply = reply
-                        it.stateCommitted = false
-                        it.status = "failed"
-                        it.failureStage = "persist"
-                        it.error = "回复保存失败，未发送"
-                    }
-                }
-            } catch (e: CancellationException) {
+            )
+            if (finalCommit is HerStateCommitResult.Committed) {
                 trace?.let {
-                    it.status = "cancelled"
-                    it.failureStage = it.failureStage ?: "generation"
-                    it.stateCommitted = false
-                }
-                throw e
-            } finally {
-                trace?.let {
-                    it.finishedAt = System.currentTimeMillis()
-                    if (it.status == "running") {
+                    it.reply = reply
+                    it.stateCommitted = true
+                    it.stateAfterCommit = finalCommit.state.dynamicState
+                    it.deliveryId = outbox.id
+                    it.deliveryStatus = HER_QQ_OUTBOX_STATUS_PENDING
+                    if (replyOutcome != null) {
+                        it.usedMemoryIds = replyOutcome.usedMemoryIds.toList()
+                        it.usedEventIds = replyOutcome.usedEventIds.toList()
+                        it.usedSampleIds = replyOutcome.usedSampleIds.toList()
+                        it.status = "completed"
+                    } else if (it.status == "running") {
                         it.status = "failed"
                         if (it.failureStage == null) it.failureStage = "generation"
+                        if (it.error == null) it.error = "未生成有效回复"
                     }
-                    PrologueHerDebugStore.recordAsync(this, it)
+                }
+                replyOutcome?.usedSampleIds?.forEach { sampleId ->
+                    coordinator.recordSampleUsage(access, sampleId)
+                }
+                val delivery = deliverQqOutbox(outbox.id)
+                trace?.let {
+                    if (delivery != null) {
+                        it.deliveryStatus = delivery.outcome.name
+                        it.deliveryError = delivery.detail
+                    }
+                }
+            } else {
+                markQqInboxFailure(message.eventId, "QQ reply/outbox save failed")
+                trace?.let {
+                    it.reply = reply
+                    it.stateCommitted = false
+                    it.status = "failed"
+                    it.failureStage = "persist"
+                    it.error = "回复保存失败，未发送"
                 }
             }
+        } catch (e: CancellationException) {
+            trace?.let {
+                it.status = "cancelled"
+                it.failureStage = it.failureStage ?: "generation"
+                it.stateCommitted = false
+            }
+            throw e
+        } finally {
+            trace?.let {
+                it.finishedAt = System.currentTimeMillis()
+                if (it.status == "running") {
+                    it.status = "failed"
+                    if (it.failureStage == null) it.failureStage = "generation"
+                }
+                PrologueHerDebugStore.recordAsync(this, it)
+            }
+        }
+    }
+
+    private suspend fun localAccess(): HerAccessContext? {
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return null
+        return (scopeResolver.resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as? HerScopeResolution.Granted)?.access
+    }
+
+    private suspend fun persistGatewaySession(session: HerQqGatewaySession?): Boolean {
+        val access = localAccess() ?: return false
+        return coordinator.recordQqGatewaySession(access, session) is HerStateCommitResult.Committed
+    }
+
+    private suspend fun persistGatewaySeq(seq: Long): Boolean {
+        val access = localAccess() ?: return false
+        return coordinator.recordQqGatewaySeq(access, seq) is HerStateCommitResult.Committed
+    }
+
+    private suspend fun acceptIncoming(message: QqIncomingMessage): Boolean {
+        val access = localAccess() ?: return false
+        val receipt = HerQqInboxReceipt(
+            eventId = message.eventId.ifBlank { message.msgId },
+            msgId = message.msgId,
+            kind = HER_QQ_KIND_PRIVATE,
+            conversationKey = "private:${message.openId}",
+            senderOpenId = message.openId,
+            content = message.content,
+            images = message.images,
+            seq = message.seq
+        )
+        val admission = coordinator.acceptQqInbound(access, receipt, message.seq)
+        if (!admission.committed) return false
+        if (admission.accepted) enqueueInbox(receipt)
+        return true
+    }
+
+    private suspend fun acceptGroupIncoming(message: QqGroupIncomingMessage): Boolean {
+        val access = localAccess() ?: return false
+        val receipt = HerQqInboxReceipt(
+            eventId = message.eventId.ifBlank { message.msgId },
+            msgId = message.msgId,
+            kind = HER_QQ_KIND_GROUP,
+            conversationKey = "group:${message.groupOpenId}",
+            senderOpenId = message.memberOpenId,
+            groupOpenId = message.groupOpenId,
+            content = message.content,
+            images = message.images,
+            atMe = message.atMe,
+            seq = message.seq
+        )
+        val admission = coordinator.acceptQqInbound(access, receipt, message.seq)
+        if (!admission.committed) return false
+        if (admission.accepted) enqueueInbox(receipt)
+        return true
+    }
+
+    private suspend fun enqueueInbox(receipt: HerQqInboxReceipt): Boolean {
+        if (receipt.status == HER_QQ_INBOX_STATUS_COMPLETED ||
+            receipt.status == HER_QQ_INBOX_STATUS_FAILED
+        ) return false
+        if (!queuedInbox.add(receipt.eventId)) return false
+        val work = if (receipt.kind == HER_QQ_KIND_GROUP) {
+            QqWork.Group(
+                QqGroupIncomingMessage(
+                    eventId = receipt.eventId,
+                    groupOpenId = receipt.groupOpenId.orEmpty(),
+                    memberOpenId = receipt.senderOpenId,
+                    content = receipt.content,
+                    msgId = receipt.msgId,
+                    images = receipt.images,
+                    atMe = receipt.atMe,
+                    seq = receipt.seq
+                )
+            )
+        } else {
+            QqWork.Private(
+                QqIncomingMessage(
+                    eventId = receipt.eventId,
+                    openId = receipt.senderOpenId,
+                    content = receipt.content,
+                    msgId = receipt.msgId,
+                    images = receipt.images,
+                    seq = receipt.seq
+                )
+            )
+        }
+        val submitted = qqQueue.submit(receipt.conversationKey, work)
+        if (!submitted) queuedInbox.remove(receipt.eventId)
+        return submitted
+    }
+
+    private suspend fun enqueueOutbox(id: String): Boolean {
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return false
+        val record = state.qqOutbox.firstOrNull { it.id == id } ?: return false
+        if (!queuedOutbox.add(id)) return false
+        val key = if (record.targetKind == HER_QQ_KIND_GROUP) {
+            "group:${record.targetId}"
+        } else {
+            "private:${record.targetId}"
+        }
+        val submitted = qqQueue.submit(key, QqWork.Outbox(id))
+        if (!submitted) queuedOutbox.remove(id)
+        return submitted
+    }
+
+    private suspend fun processQqWork(key: String, work: QqWork) {
+        when (work) {
+            is QqWork.Private -> {
+                try {
+                    handleIncoming(work.message)
+                } finally {
+                    queuedInbox.remove(work.message.eventId)
+                }
+            }
+            is QqWork.Group -> {
+                try {
+                    handleGroupIncoming(work.message)
+                } finally {
+                    queuedInbox.remove(work.message.eventId)
+                }
+            }
+            is QqWork.Outbox -> {
+                try {
+                    deliverQqOutbox(work.id)
+                } finally {
+                    queuedOutbox.remove(work.id)
+                }
+            }
+        }
+    }
+
+    private suspend fun markQqWorkFailed(work: QqWork, error: Throwable) {
+        when (work) {
+            is QqWork.Private -> markQqInboxFailure(work.message.eventId, error.message ?: "private handler failed")
+            is QqWork.Group -> markQqInboxFailure(work.message.eventId, error.message ?: "group handler failed")
+            is QqWork.Outbox -> {
+                val access = localAccess() ?: return
+                coordinator.completeQqOutbox(
+                    access = access,
+                    id = work.id,
+                    status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
+                    error = error.message ?: "delivery worker failed"
+                )
+            }
+        }
+    }
+
+    private suspend fun markQqInboxFailure(
+        eventId: String,
+        error: String,
+        permanent: Boolean = false
+    ) {
+        val access = localAccess() ?: return
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        val receipt = state.qqInbox.firstOrNull { it.eventId == eventId } ?: return
+        val status = if (permanent || receipt.attempts >= HER_QQ_INBOX_MAX_ATTEMPTS) {
+            HER_QQ_INBOX_STATUS_FAILED
+        } else {
+            HER_QQ_INBOX_STATUS_RETRYABLE
+        }
+        coordinator.markQqInboxStatus(access, eventId, status, error)
+        if (!permanent && status == HER_QQ_INBOX_STATUS_RETRYABLE) {
+            scope.launch {
+                delay(5_000L)
+                scanQqReliability()
+            }
+        }
+    }
+
+    private suspend fun deliverQqOutbox(id: String): QqSendResult? {
+        val access = localAccess() ?: return null
+        val claim = coordinator.claimQqOutbox(access, id)
+        val record = claim.record ?: return null
+        if (!claim.committed) return null
+        val client = qqClient
+        val result = if (client == null) {
+            QqSendResult(QqSendOutcome.RETRYABLE, detail = "QQ client unavailable")
+        } else {
+            try {
+                when (record.targetKind) {
+                    HER_QQ_KIND_GROUP -> client.sendGroup(
+                        record.targetId, record.content, record.replyToMsgId, record.messageSeq
+                    )
+                    else -> client.sendPrivate(
+                        record.targetId, record.content, record.replyToMsgId, record.messageSeq
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                QqSendResult(QqSendOutcome.UNKNOWN, detail = e.message ?: "delivery result unknown")
+            }
+        }
+        val status = when (result.outcome) {
+            QqSendOutcome.SENT -> HER_QQ_OUTBOX_STATUS_SENT
+            QqSendOutcome.RETRYABLE -> HER_QQ_OUTBOX_STATUS_RETRYABLE
+            QqSendOutcome.PERMANENT -> HER_QQ_OUTBOX_STATUS_FAILED
+            QqSendOutcome.UNKNOWN -> HER_QQ_OUTBOX_STATUS_UNKNOWN
+        }
+        coordinator.completeQqOutbox(
+            access = access,
+            id = id,
+            status = status,
+            externalMessageId = result.messageId,
+            error = result.detail,
+            retryAfterMs = result.retryAfterMs
+        )
+        return result
+    }
+
+    private suspend fun resumeQqReliability() {
+        val access = localAccess() ?: return
+        runCatching { coordinator.recoverQqReliability(access) }
+        scanQqReliability()
+    }
+
+    private suspend fun scanQqReliability() {
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        val now = System.currentTimeMillis()
+        state.qqInbox
+            .filter {
+                it.status == HER_QQ_INBOX_STATUS_RECEIVED ||
+                    it.status == HER_QQ_INBOX_STATUS_RETRYABLE
+            }
+            .forEach { receipt ->
+                enqueueInbox(receipt)
+            }
+        state.qqOutbox
+            .filter {
+                (it.status == HER_QQ_OUTBOX_STATUS_PENDING ||
+                    it.status == HER_QQ_OUTBOX_STATUS_RETRYABLE) &&
+                    (it.nextAttemptAt ?: 0L) <= now
+            }
+            .forEach { record ->
+                enqueueOutbox(record.id)
+            }
+    }
+
+    private fun clearGroupCaches() {
+        groupBuffers.clear()
+        groupStates.clear()
+        val prefix = prefs.all.keys.filter {
+            it.startsWith("group_last_") || it.startsWith("group_count_")
+        }
+        if (prefix.isNotEmpty()) {
+            val editor = prefs.edit()
+            prefix.forEach { editor.remove(it) }
+            editor.apply()
+        }
+    }
+
+    private fun pruneGroupRatePrefs() {
+        val today = LocalDate.now().toString()
+        val stale = prefs.all.keys.filter {
+            it.startsWith("group_count_") && !it.endsWith(today)
+        }
+        if (stale.isNotEmpty()) {
+            val editor = prefs.edit()
+            stale.forEach { editor.remove(it) }
+            editor.apply()
+        }
+    }
+
+    private fun groupBuffer(groupOpenId: String): MutableList<HerChatMessage> {
+        groupBuffers.remove(groupOpenId)?.let {
+            groupBuffers[groupOpenId] = it
+            return it
+        }
+        val buffer = mutableListOf<HerChatMessage>()
+        groupBuffers[groupOpenId] = buffer
+        trimGroupCaches(groupOpenId)
+        return buffer
+    }
+
+    private fun groupState(groupOpenId: String): HerDynamicState {
+        groupStates.remove(groupOpenId)?.let {
+            groupStates[groupOpenId] = it
+            return it
+        }
+        val state = HerDynamicState()
+        groupStates[groupOpenId] = state
+        trimGroupCaches(groupOpenId)
+        return state
+    }
+
+    private fun trimGroupCaches(keep: String) {
+        val maxGroups = 200
+        while (groupBuffers.size > maxGroups) {
+            val victim = groupBuffers.keys.firstOrNull { it != keep } ?: break
+            groupBuffers.remove(victim)
+        }
+        while (groupStates.size > maxGroups) {
+            val victim = groupStates.keys.firstOrNull { it != keep } ?: break
+            groupStates.remove(victim)
         }
     }
 
@@ -543,30 +925,44 @@ class PrologueHerService : Service() {
      * 支持 @ 回复、全量群消息缓存、未 @ 时按频率主动接话。
      */
     private suspend fun handleGroupIncoming(message: QqGroupIncomingMessage) {
-        chatMutex.withLock {
-            var state = when (val result = coordinator.snapshot()) {
+            val state = when (val result = coordinator.snapshot()) {
                 is HerStateReadResult.Success -> result.state
                 else -> return
             }
+            val receipt = state.qqInbox.firstOrNull { it.eventId == message.eventId }
+            if (receipt == null || receipt.status == HER_QQ_INBOX_STATUS_COMPLETED) return
             val secrets = PrologueHerStore.loadSecrets(this)
             val qq = state.settings.qq
-            if (!qq.enabled || !qq.groupEnabled) return
+            if (!qq.enabled || !qq.groupEnabled) {
+                markQqInboxFailure(message.eventId, "QQ group disabled", permanent = true)
+                return
+            }
             val whitelist = qq.groupWhitelist
                 .split(',', '，', ' ', '\n')
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
             if (whitelist.isEmpty() || message.groupOpenId !in whitelist) {
-                // Stage 2: 群消息不能再通过普通 update 自动写设置/白名单。
-                // 群白名单由受控的设置管理接口写入。
+                markQqInboxFailure(message.eventId, "QQ group not whitelisted", permanent = true)
                 return
             }
             if (!message.atMe) {
-                if (!qq.groupAllMessages || !qq.groupActiveEnabled) return
+                if (!qq.groupAllMessages || !qq.groupActiveEnabled) {
+                    val local = localAccess()
+                    if (local != null) {
+                        coordinator.markQqInboxStatus(local, message.eventId, HER_QQ_INBOX_STATUS_COMPLETED)
+                    }
+                    return
+                }
             }
             val content = message.content.trim()
-            if (content.isBlank()) return
+            if (content.isBlank()) {
+                markQqInboxFailure(message.eventId, "blank QQ group message", permanent = true)
+                return
+            }
+            val localBefore = localAccess() ?: return
+            coordinator.markQqInboxStatus(localBefore, message.eventId, HER_QQ_INBOX_STATUS_PROCESSING)
             val contextLimit = qq.groupContextSize.coerceIn(4, 60)
-            val buffer = groupBuffers.getOrPut(message.groupOpenId) { mutableListOf() }
+            val buffer = groupBuffer(message.groupOpenId)
             val cutoff = System.currentTimeMillis() - 30 * 60_000L
             buffer.removeAll { it.createdAt < cutoff }
             while (buffer.size > contextLimit) buffer.removeAt(0)
@@ -584,9 +980,17 @@ class PrologueHerService : Service() {
             } else {
                 groupProactiveAllowed(qq, message.groupOpenId)
             }
-            if (!shouldRespond) return
+            if (!shouldRespond) {
+                val local = localAccess()
+                if (local != null) {
+                    coordinator.markQqInboxStatus(
+                        local, message.eventId, HER_QQ_INBOX_STATUS_COMPLETED
+                    )
+                }
+                return
+            }
 
-            val groupDynamic = groupStates[message.groupOpenId] ?: HerDynamicState()
+            val groupDynamic = groupState(message.groupOpenId)
             val debugConfig = state.settings.debug
             val trace = if (debugConfig.enabled) {
                 HerDebugTrace(
@@ -594,6 +998,8 @@ class PrologueHerService : Service() {
                     startedAt = System.currentTimeMillis(),
                     channel = "group",
                     mode = debugConfig.mode,
+                    gatewayEventId = message.eventId,
+                    connectionStatus = connectionStatus,
                     promptVersion = HER_PROMPT_VERSION,
                     chatModel = state.settings.cloud.model,
                     decisionModel = state.settings.cloud.decisionModel.trim()
@@ -775,12 +1181,54 @@ class PrologueHerService : Service() {
                     }
                 }
                 trace?.let { it.reply = reply }
-                buffer += HerChatMessage(role = "assistant", content = reply, source = "group")
-                while (buffer.size > contextLimit + 2) buffer.removeAt(0)
                 val msgId = if (message.atMe) message.msgId else null
-                qqClient?.sendGroup(message.groupOpenId, reply, msgId)
-                if (!message.atMe) {
-                    markGroupProactive(message.groupOpenId)
+                val outbox = HerQqOutboxRecord(
+                    idempotencyKey = "qq-group-reply:${message.eventId}",
+                    targetKind = HER_QQ_KIND_GROUP,
+                    targetId = message.groupOpenId,
+                    replyToMsgId = msgId,
+                    content = reply,
+                    sourceEventId = message.eventId
+                )
+                val local = localAccess()
+                if (local == null) {
+                    markQqInboxFailure(message.eventId, "local owner unavailable for group delivery")
+                    trace?.let {
+                        it.status = "failed"
+                        it.failureStage = "persist"
+                        it.error = "本地管理权限不可用"
+                        it.stateCommitted = false
+                    }
+                } else {
+                    val committed = coordinator.appendQqGroupReplyAndOutbox(
+                        access = local,
+                        eventId = message.eventId,
+                        outbox = outbox
+                    )
+                    if (committed is HerStateCommitResult.Committed) {
+                        buffer += HerChatMessage(role = "assistant", content = reply, source = "group")
+                        while (buffer.size > contextLimit + 2) buffer.removeAt(0)
+                        if (!message.atMe) markGroupProactive(message.groupOpenId)
+                        trace?.let {
+                            it.deliveryId = outbox.id
+                            it.deliveryStatus = HER_QQ_OUTBOX_STATUS_PENDING
+                        }
+                        val delivery = deliverQqOutbox(outbox.id)
+                        trace?.let {
+                            if (delivery != null) {
+                                it.deliveryStatus = delivery.outcome.name
+                                it.deliveryError = delivery.detail
+                            }
+                        }
+                    } else {
+                        markQqInboxFailure(message.eventId, "group reply/outbox save failed")
+                        trace?.let {
+                            it.status = "failed"
+                            it.failureStage = "persist"
+                            it.error = "群回复保存失败，未发送"
+                            it.stateCommitted = false
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 trace?.let {
@@ -799,10 +1247,10 @@ class PrologueHerService : Service() {
                     PrologueHerDebugStore.recordAsync(this, it)
                 }
             }
-        }
     }
 
-    private fun groupKey(groupOpenId: String): String = groupOpenId.hashCode().toUInt().toString(16)
+    private fun groupKey(groupOpenId: String): String =
+        sha256Hex(groupOpenId.toByteArray(Charsets.UTF_8)).take(32)
 
     private fun groupProactiveAllowed(qq: HerQQConfig, groupOpenId: String): Boolean {
         val key = groupKey(groupOpenId)
@@ -842,6 +1290,7 @@ class PrologueHerService : Service() {
         }
         maybeAutoDiary(state, secrets)
         maybeProactive(state, secrets)
+        scanQqReliability()
     }
 
     private suspend fun maybeAutoDiary(state: HerState, secrets: HerSecrets) {
@@ -905,7 +1354,6 @@ class PrologueHerService : Service() {
         val lastProactiveAt = prefs.getLong(KEY_LAST_PROACTIVE, 0L)
         if (System.currentTimeMillis() - lastProactiveAt < intervalMs) return
         val name = state.persona.name.ifBlank { "她" }
-        // 不再让模型自由写主动消息：只引用用户确认过的记忆，否则发固定问候。
         val draft = PrologueHerProactive.compose(state)
         val text = draft.text
         if (text.isBlank()) return
@@ -923,42 +1371,67 @@ class PrologueHerService : Service() {
             HER_CHANNEL_LOCAL,
             HER_LOCAL_EXTERNAL_ID
         ) as? HerScopeResolution.Granted)?.access
-        var sentQq = false
-        if (qqAccess != null) {
-            sentQq = runCatching {
-                qqClient?.sendPrivate(qq.ownerOpenId, text) == true
-            }.getOrDefault(false)
-        }
-        val access = if (sentQq) qqAccess else localAccess
-        if (access == null) return
-        if (!sentQq) {
-            postMessageNotification(name, text)
-        }
         val sentAt = System.currentTimeMillis()
-        val proactiveMessage = HerChatMessage(
-            role = "assistant",
-            content = text,
-            source = if (sentQq) "qq" else "local",
-            proactive = true
-        )
-        coordinator.updateWithAccess(
-            access = access,
-            reason = "proactive"
-        ) { current, currentAccess ->
-            val next = current.withMessage(proactiveMessage)
-            if (draft.memoryId != null) {
-                next.copy(
-                    memories = next.memories.map {
-                        if (it.id == draft.memoryId &&
-                            it.scopeId == currentAccess.scopeId
-                        ) {
-                            it.copy(lastUsedAt = sentAt)
-                        } else it
-                    }
-                )
-            } else {
-                next
+        if (qqAccess != null) {
+            val idempotencyKey = "qq-proactive:${qq.ownerOpenId}:$today:$count"
+            if (state.qqOutbox.any { it.idempotencyKey == idempotencyKey }) return
+            val proactiveMessage = HerChatMessage(
+                role = "assistant",
+                content = text,
+                source = "qq",
+                proactive = true
+            )
+            val outbox = HerQqOutboxRecord(
+                idempotencyKey = idempotencyKey,
+                targetKind = HER_QQ_KIND_PRIVATE,
+                targetId = qq.ownerOpenId,
+                content = text,
+                localMessageId = proactiveMessage.id
+            )
+            val committed = coordinator.appendQqProactiveMessageAndOutbox(
+                access = qqAccess,
+                message = proactiveMessage,
+                outbox = outbox
+            ) { current, currentAccess ->
+                if (draft.memoryId != null) {
+                    current.copy(
+                        memories = current.memories.map {
+                            if (it.id == draft.memoryId && it.scopeId == currentAccess.scopeId) {
+                                it.copy(lastUsedAt = sentAt, updatedAt = sentAt)
+                            } else it
+                        }
+                    )
+                } else current
             }
+            if (committed !is HerStateCommitResult.Committed) return
+            enqueueOutbox(outbox.id)
+        } else {
+            val access = localAccess ?: return
+            postMessageNotification(name, text)
+            val proactiveMessage = HerChatMessage(
+                role = "assistant",
+                content = text,
+                source = "local",
+                proactive = true
+            )
+            val result = coordinator.updateWithAccess(
+                access = access,
+                reason = "proactive"
+            ) { current, currentAccess ->
+                val next = current.withMessage(proactiveMessage)
+                if (draft.memoryId != null) {
+                    next.copy(
+                        memories = next.memories.map {
+                            if (it.id == draft.memoryId &&
+                                it.scopeId == currentAccess.scopeId
+                            ) {
+                                it.copy(lastUsedAt = sentAt, updatedAt = sentAt)
+                            } else it
+                        }
+                    )
+                } else next
+            }
+            if (result !is HerStateCommitResult.Committed) return
         }
         prefs.edit()
             .putString(KEY_PROACTIVE_DATE, today)
@@ -1062,6 +1535,7 @@ class PrologueHerService : Service() {
         private const val NOTIFICATION_ID_ONLINE = 8801
         private const val ACTION_START = "com.dsh.unzip.her.START"
         private const val ACTION_STOP = "com.dsh.unzip.her.STOP"
+        private const val ACTION_RELOAD = "com.dsh.unzip.her.RELOAD_QQ"
         private const val KEY_PROACTIVE_DATE = "proactive_date"
         private const val KEY_PROACTIVE_COUNT = "proactive_count"
         private const val KEY_LAST_PROACTIVE = "last_proactive"
@@ -1072,6 +1546,15 @@ class PrologueHerService : Service() {
                 ContextCompat.startForegroundService(
                     context,
                     Intent(context, PrologueHerService::class.java).setAction(ACTION_START)
+                )
+            }
+        }
+
+        fun reload(context: Context) {
+            runCatching {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, PrologueHerService::class.java).setAction(ACTION_RELOAD)
                 )
             }
         }

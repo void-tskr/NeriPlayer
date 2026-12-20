@@ -371,6 +371,386 @@ internal class PrologueHerStateCoordinator(
         }
     }
 
+    suspend fun acceptQqInbound(
+        access: HerAccessContext,
+        receipt: HerQqInboxReceipt,
+        seq: Long?,
+        session: HerQqGatewaySession? = null
+    ): HerQqInboxAdmission {
+        var accepted = false
+        var duplicate = false
+        val result = updateInternal(
+            access = access,
+            reason = "qq.inbound",
+            requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+        ) { state ->
+            val existing = state.qqInbox.firstOrNull { it.eventId == receipt.eventId }
+            val now = System.currentTimeMillis()
+            var next = state
+            if (existing == null) {
+                val candidate = trimQqReliability(next, now)
+                check(candidate.qqInbox.size < HER_QQ_INBOX_MAX_RECORDS) {
+                    "QQ inbox capacity exceeded"
+                }
+                accepted = true
+                next = candidate.copy(
+                    qqInbox = candidate.qqInbox + receipt.copy(
+                        seq = seq,
+                        status = HER_QQ_INBOX_STATUS_RECEIVED,
+                        updatedAt = now
+                    )
+                )
+            } else {
+                duplicate = true
+            }
+            val currentSession = session ?: next.qqGatewaySession
+            val updatedSession = when {
+                session != null -> session.copy(updatedAt = now)
+                seq != null && currentSession != null && currentSession.sessionId.isNotBlank() ->
+                    currentSession.copy(
+                        lastSeq = maxOf(currentSession.lastSeq ?: seq, seq),
+                        updatedAt = now
+                    )
+                else -> currentSession
+            }
+            next = trimQqReliability(next.copy(qqGatewaySession = updatedSession), now)
+            next
+        }
+        return HerQqInboxAdmission(
+            committed = result is HerStateCommitResult.Committed,
+            accepted = accepted && result is HerStateCommitResult.Committed,
+            duplicate = duplicate && result is HerStateCommitResult.Committed,
+            result = result
+        )
+    }
+
+    suspend fun recordQqGatewaySession(
+        access: HerAccessContext,
+        session: HerQqGatewaySession?
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "qq.gateway.session",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state -> state.copy(qqGatewaySession = session) }
+
+    suspend fun recordQqGatewaySeq(
+        access: HerAccessContext,
+        seq: Long
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "qq.gateway.seq",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        val current = state.qqGatewaySession ?: return@updateInternal state
+        state.copy(
+            qqGatewaySession = current.copy(
+                lastSeq = maxOf(current.lastSeq ?: seq, seq),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun markQqInboxStatus(
+        access: HerAccessContext,
+        eventId: String,
+        status: String,
+        error: String? = null
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "qq.inbox.status",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        val now = System.currentTimeMillis()
+        val receipt = state.qqInbox.firstOrNull { it.eventId == eventId }
+            ?: return@updateInternal state
+        val next = receipt.copy(
+            status = status,
+            attempts = if (status == HER_QQ_INBOX_STATUS_PROCESSING) {
+                receipt.attempts + 1
+            } else receipt.attempts,
+            updatedAt = now,
+            error = error,
+            content = if (status == HER_QQ_INBOX_STATUS_COMPLETED) "" else receipt.content,
+            images = if (status == HER_QQ_INBOX_STATUS_COMPLETED) emptyList() else receipt.images
+        )
+        trimQqReliability(
+            state.copy(
+                qqInbox = state.qqInbox.map { if (it.eventId == eventId) next else it }
+            ),
+            now
+        )
+    }
+
+    suspend fun appendQqInboundUserMessage(
+        access: HerAccessContext,
+        eventId: String,
+        message: HerChatMessage
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "qq.inbound.user"
+    ) { state, _ ->
+        val receipt = state.qqInbox.firstOrNull { it.eventId == eventId }
+            ?: error("QQ inbound receipt missing")
+        val existingMessage = message.externalMessageId?.let { external ->
+            state.messages.firstOrNull {
+                it.source == "qq" && it.externalMessageId == external
+            }
+        }
+        if (existingMessage != null) {
+            val nextReceipt = receipt.copy(
+                userMessageId = receipt.userMessageId ?: existingMessage.id,
+                status = HER_QQ_INBOX_STATUS_PROCESSING,
+                attempts = receipt.attempts + 1,
+                updatedAt = System.currentTimeMillis()
+            )
+            return@updateWithAccess state.copy(
+                qqInbox = state.qqInbox.map {
+                    if (it.eventId == eventId) nextReceipt else it
+                }
+            )
+        }
+        if (receipt.userMessageId != null) {
+            return@updateWithAccess state.copy(
+                qqInbox = state.qqInbox.map {
+                    if (it.eventId == eventId) receipt.copy(
+                        attempts = receipt.attempts + 1,
+                        status = HER_QQ_INBOX_STATUS_PROCESSING,
+                        updatedAt = System.currentTimeMillis()
+                    ) else it
+                }
+            )
+        }
+        val nextReceipt = receipt.copy(
+            userMessageId = message.id,
+            status = HER_QQ_INBOX_STATUS_PROCESSING,
+            attempts = receipt.attempts + 1,
+            updatedAt = System.currentTimeMillis(),
+            error = null,
+            content = receipt.content,
+            images = receipt.images
+        )
+        state.withMessage(message).copy(
+            qqInbox = state.qqInbox.map { if (it.eventId == eventId) nextReceipt else it }
+        )
+    }
+
+    suspend fun appendQqPrivateReplyAndOutbox(
+        access: HerAccessContext,
+        eventId: String,
+        reply: HerChatMessage,
+        outbox: HerQqOutboxRecord,
+        extraTransform: (HerState, HerAccessContext) -> HerState = { state, _ -> state }
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "qq.reply.outbox"
+    ) { state, currentAccess ->
+        val baseState = extraTransform(state, currentAccess)
+        val receipt = baseState.qqInbox.firstOrNull { it.eventId == eventId }
+        val nextState = if (baseState.qqOutbox.any { it.idempotencyKey == outbox.idempotencyKey }) {
+            baseState
+        } else {
+            check(baseState.qqOutbox.size < HER_QQ_OUTBOX_MAX_RECORDS) {
+                "QQ outbox capacity exceeded"
+            }
+            baseState.copy(qqOutbox = baseState.qqOutbox + outbox)
+        }
+        val completed = receipt?.copy(
+            status = HER_QQ_INBOX_STATUS_COMPLETED,
+            updatedAt = System.currentTimeMillis(),
+            replyMessageId = reply.id,
+            outboxId = outbox.id,
+            error = null,
+            content = "",
+            images = emptyList()
+        )
+        nextState
+            .let { base ->
+                if (base.messages.any { it.id == reply.id }) base
+                else base.withMessage(reply)
+            }
+            .let { base ->
+                if (completed == null) base
+                else base.copy(qqInbox = base.qqInbox.map {
+                    if (it.eventId == eventId) completed else it
+                })
+            }
+    }
+
+    suspend fun appendQqGroupReplyAndOutbox(
+        access: HerAccessContext,
+        eventId: String,
+        outbox: HerQqOutboxRecord
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "qq.group.reply.outbox",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        val now = System.currentTimeMillis()
+        val nextOutbox = if (state.qqOutbox.any { it.idempotencyKey == outbox.idempotencyKey }) {
+            state.qqOutbox
+        } else {
+            check(state.qqOutbox.size < HER_QQ_OUTBOX_MAX_RECORDS) {
+                "QQ outbox capacity exceeded"
+            }
+            state.qqOutbox + outbox
+        }
+        val nextInbox = state.qqInbox.map { receipt ->
+            if (receipt.eventId == eventId) {
+                receipt.copy(
+                    status = HER_QQ_INBOX_STATUS_COMPLETED,
+                    updatedAt = now,
+                    outboxId = outbox.id,
+                    error = null,
+                    content = "",
+                    images = emptyList()
+                )
+            } else receipt
+        }
+        trimQqReliability(state.copy(qqOutbox = nextOutbox, qqInbox = nextInbox), now)
+    }
+
+    suspend fun appendQqProactiveMessageAndOutbox(
+        access: HerAccessContext,
+        message: HerChatMessage,
+        outbox: HerQqOutboxRecord,
+        extraTransform: (HerState, HerAccessContext) -> HerState = { state, _ -> state }
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "qq.proactive.outbox"
+    ) { state, currentAccess ->
+        if (state.qqOutbox.any { it.idempotencyKey == outbox.idempotencyKey }) {
+            return@updateWithAccess state
+        }
+        val base = extraTransform(state, currentAccess)
+        check(base.qqOutbox.size < HER_QQ_OUTBOX_MAX_RECORDS) {
+            "QQ outbox capacity exceeded"
+        }
+        val withOutbox = base.copy(qqOutbox = base.qqOutbox + outbox)
+        if (withOutbox.messages.any { it.id == message.id }) withOutbox
+        else withOutbox.withMessage(message)
+    }
+
+    suspend fun claimQqOutbox(
+        access: HerAccessContext,
+        id: String
+    ): HerQqOutboxClaim {
+        var claimed: HerQqOutboxRecord? = null
+        val result = updateInternal(
+            access = access,
+            reason = "qq.outbox.claim",
+            requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+        ) { state ->
+            val now = System.currentTimeMillis()
+            val record = state.qqOutbox.firstOrNull { it.id == id }
+            if (record == null ||
+                record.status !in setOf(HER_QQ_OUTBOX_STATUS_PENDING, HER_QQ_OUTBOX_STATUS_RETRYABLE) ||
+                (record.nextAttemptAt ?: 0L) > now
+            ) {
+                return@updateInternal state
+            }
+            if (record.attempts >= HER_QQ_OUTBOX_MAX_ATTEMPTS) {
+                return@updateInternal state.copy(
+                    qqOutbox = state.qqOutbox.map {
+                        if (it.id == id) it.copy(
+                            status = HER_QQ_OUTBOX_STATUS_FAILED,
+                            updatedAt = now,
+                            error = "max delivery attempts reached"
+                        ) else it
+                    }
+                )
+            }
+            val next = record.copy(
+                status = HER_QQ_OUTBOX_STATUS_SENDING,
+                attempts = record.attempts + 1,
+                lastAttemptAt = now,
+                updatedAt = now,
+                error = null
+            )
+            claimed = next
+            trimQqReliability(
+                state.copy(qqOutbox = state.qqOutbox.map { if (it.id == id) next else it }),
+                now
+            )
+        }
+        return HerQqOutboxClaim(
+            committed = result is HerStateCommitResult.Committed,
+            record = if (result is HerStateCommitResult.Committed) claimed else null,
+            result = result
+        )
+    }
+
+    suspend fun completeQqOutbox(
+        access: HerAccessContext,
+        id: String,
+        status: String,
+        externalMessageId: String? = null,
+        error: String? = null,
+        retryAfterMs: Long? = null
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "qq.outbox.result",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        val now = System.currentTimeMillis()
+        val record = state.qqOutbox.firstOrNull { it.id == id }
+            ?: return@updateInternal state
+        if (record.status != HER_QQ_OUTBOX_STATUS_SENDING) return@updateInternal state
+        if (status !in setOf(
+                HER_QQ_OUTBOX_STATUS_SENT,
+                HER_QQ_OUTBOX_STATUS_RETRYABLE,
+                HER_QQ_OUTBOX_STATUS_FAILED,
+                HER_QQ_OUTBOX_STATUS_UNKNOWN
+            )
+        ) return@updateInternal state
+        val next = record.copy(
+            status = status,
+            updatedAt = now,
+            sentAt = if (status == HER_QQ_OUTBOX_STATUS_SENT) now else record.sentAt,
+            externalMessageId = externalMessageId ?: record.externalMessageId,
+            nextAttemptAt = if (status == HER_QQ_OUTBOX_STATUS_RETRYABLE) {
+                now + (retryAfterMs ?: (5_000L * (record.attempts.coerceAtLeast(1))))
+            } else null,
+            error = error,
+            content = if (status == HER_QQ_OUTBOX_STATUS_SENT ||
+                status == HER_QQ_OUTBOX_STATUS_FAILED ||
+                status == HER_QQ_OUTBOX_STATUS_UNKNOWN
+            ) "" else record.content
+        )
+        trimQqReliability(
+            state.copy(qqOutbox = state.qqOutbox.map { if (it.id == id) next else it }),
+            now
+        )
+    }
+
+    suspend fun recoverQqReliability(
+        access: HerAccessContext
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "qq.reliability.recover",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        val now = System.currentTimeMillis()
+        val nextInbox = state.qqInbox.map { receipt ->
+            if (receipt.status == HER_QQ_INBOX_STATUS_PROCESSING) {
+                receipt.copy(
+                    status = HER_QQ_INBOX_STATUS_RETRYABLE,
+                    updatedAt = now,
+                    error = "recovered after process restart"
+                )
+            } else receipt
+        }
+        val nextOutbox = state.qqOutbox.map { record ->
+            if (record.status == HER_QQ_OUTBOX_STATUS_SENDING) {
+                record.copy(
+                    status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
+                    updatedAt = now,
+                    error = "delivery outcome unknown after process restart"
+                )
+            } else record
+        }
+        trimQqReliability(state.copy(qqInbox = nextInbox, qqOutbox = nextOutbox), now)
+    }
+
     suspend fun reviewCharacterSample(
         access: HerAccessContext,
         characterInstanceId: String,

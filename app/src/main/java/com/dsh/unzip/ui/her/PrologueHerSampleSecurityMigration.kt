@@ -63,7 +63,7 @@ internal object PrologueHerSampleSecurityMigration {
 
 internal fun normalizeImportedState(state: HerState): HerState =
     state.copy(
-        schemaVersion = HER_STAGE3B_SCHEMA_VERSION,
+        schemaVersion = HER_SCHEMA_VERSION,
         dialogueSamples = state.dialogueSamples.map { sample ->
             sample.copy(
                 source = HER_SAMPLE_SOURCE_IMPORT,
@@ -79,5 +79,8 @@ internal fun normalizeImportedState(state: HerState): HerState =
                 characterInstanceId = state.characterInstanceId.takeIf { it.isNotBlank() }
             )
         },
-        sampleEvidence = emptyList()
+        sampleEvidence = emptyList(),
+        qqInbox = emptyList(),
+        qqOutbox = emptyList(),
+        qqGatewaySession = null
     )
