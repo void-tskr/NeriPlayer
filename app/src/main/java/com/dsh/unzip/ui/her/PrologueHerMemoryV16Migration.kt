@@ -10,7 +10,7 @@ internal object PrologueHerMemoryV16Migration {
             if (memory.id.isBlank()) return@mapNotNull null
             val rawLifecycle = nullableString(memory.lifecycle)
             val lifecycle = when {
-                !memory.revokedAt.isNullOrPositive() -> HER_MEMORY_LIFECYCLE_REVOKED
+                memory.revokedAt.isNullOrPositive() -> HER_MEMORY_LIFECYCLE_REVOKED
                 !nullableString(memory.supersededBy).isNullOrBlank() -> HER_MEMORY_LIFECYCLE_SUPERSEDED
                 rawLifecycle in HER_MEMORY_LIFECYCLES -> rawLifecycle!!
                 else -> HER_MEMORY_LIFECYCLE_ACTIVE

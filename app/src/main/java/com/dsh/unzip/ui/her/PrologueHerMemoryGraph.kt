@@ -125,9 +125,13 @@ internal object PrologueHerMemoryGraph {
             }
         }
         val limitedEdges = edges.values.sortedByDescending { it.weight }.take(HER_MEMORY_GRAPH_MAX_EDGES_PER_SCOPE)
+        val modelHash = MessageDigest.getInstance("SHA-256")
+            .digest(state.settings.cloud.embeddingModel.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
         return HerScopeMemoryGraph(
             scopeId = scopeId,
             sourceStateRevision = state.stateRevision,
+            embeddingModelHash = modelHash,
             nodes = nodes,
             edges = limitedEdges,
             lastDecayAt = now
@@ -408,6 +412,7 @@ internal object PrologueHerMemoryRecall {
             val allowedIds = memories.mapTo(HashSet()) { it.id }
             val graph = graphForScope(scopeId)?.takeIf {
                 it.scopeId == scopeId &&
+                    it.sourceStateRevision == state.stateRevision &&
                     PrologueHerMemoryGraph.validate(it) == null &&
                     it.nodes.all { node -> node.memoryId in allowedIds } &&
                     it.edges.all { edge -> edge.fromMemoryId in allowedIds && edge.toMemoryId in allowedIds }

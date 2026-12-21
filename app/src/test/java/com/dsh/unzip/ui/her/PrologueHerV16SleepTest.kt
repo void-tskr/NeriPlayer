@@ -121,6 +121,59 @@ class PrologueHerV16SleepTest {
         assertFalse(visible.single().reasonCode.contains("SECRET-TEXT"))
         PrologueHerMemoryTrace.clear()
     }
+
+    @Test
+    fun `proactive compose only reads target private scope memories`() = runTest {
+        val base = baseState()
+        val privateScope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val groupScope = HerScope(
+            id = "group-scope", type = HER_SCOPE_TYPE_GROUP,
+            characterInstanceId = base.characterInstanceId
+        )
+        val state = base.copy(
+            identity = base.identity.copy(scopes = base.identity.scopes + groupScope),
+            memories = listOf(
+                HerMemory(id = "private-ok", content = "私人咖啡偏好", scopeId = privateScope.id,
+                    userConfirmed = true, lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE),
+                HerMemory(id = "group-secret", content = "群秘密G-99", scopeId = groupScope.id,
+                    userConfirmed = true, lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE),
+                HerMemory(id = "private-unconfirmed", content = "未确认私人内容", scopeId = privateScope.id,
+                    userConfirmed = false, lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE)
+            )
+        )
+        val access = (
+            resolveScopeInState(state, state.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID)
+                as HerScopeResolution.Granted
+            ).access
+        val draft = PrologueHerProactive.compose(state, access, now = 123_456L)
+        assertTrue(draft.text.contains("私人咖啡偏好"))
+        assertFalse(draft.text.contains("群秘密G-99"))
+        assertFalse(draft.text.contains("未确认私人内容"))
+        val noAccess = PrologueHerProactive.compose(state, null, now = 123_456L)
+        assertFalse(noAccess.text.contains("私人咖啡偏好"))
+        assertFalse(noAccess.text.contains("群秘密G-99"))
+        assertEquals(null, noAccess.memoryId)
+    }
+
+    @Test
+    fun `graph store rejects corrupted checksum and can rebuild from state`() = runTest {
+        val base = baseState()
+        val scope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val state = base.copy(memories = listOf(
+            HerMemory(id = "g1", content = "用户喜欢海边", scopeId = scope.id, lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE),
+            HerMemory(id = "g2", content = "用户喜欢海边散步", scopeId = scope.id, lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE)
+        ))
+        val sidecar = V16GraphSidecar()
+        val store = PrologueHerMemoryGraphStore(sidecar)
+        val graph = PrologueHerMemoryGraph.build(state, scope.id, 10L)
+        assertTrue(store.saveGraph(graph).isSuccess)
+        assertEquals(1, store.loadValidated().getOrThrow().graphs.size)
+        sidecar.bundle = sidecar.bundle.copy(graphs = sidecar.bundle.graphs.map { it.copy(checksum = "tampered") })
+        assertTrue(store.loadValidated().getOrThrow().graphs.isEmpty())
+        val rebuilt = PrologueHerMemoryGraph.build(state, scope.id, 20L)
+        assertTrue(store.saveGraph(rebuilt).isSuccess)
+        assertEquals(scope.id, store.loadValidated().getOrThrow().graphs.single().scopeId)
+    }
 }
 
 private class V16StateStorage(var state: HerState) : HerStateStorage {
@@ -137,4 +190,6 @@ private class V16TaskSidecar(var state: HerMemoryWorkState = HerMemoryWorkState(
 private class V16GraphSidecar(var bundle: HerMemoryGraphBundle = HerMemoryGraphBundle()) : HerMemoryGraphStorage {
     override suspend fun load(): Result<HerMemoryGraphBundle> = Result.success(bundle)
     override suspend fun save(bundle: HerMemoryGraphBundle): Result<Unit> { this.bundle = bundle; return Result.success(Unit) }
+
 }
+
