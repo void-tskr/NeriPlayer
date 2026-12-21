@@ -120,6 +120,7 @@ internal class PrologueHerController(context: Context) {
             loaded = true
             if (readable && state.settings.backgroundEnabled) {
                 PrologueHerService.start(appContext)
+                PrologueHerMemoryWorkScheduler.schedulePeriodic(appContext)
             }
             // 文档向量在后台补算，不进普通聊天的固定调用计数。
             if (readable) scheduleVectorBackfill()

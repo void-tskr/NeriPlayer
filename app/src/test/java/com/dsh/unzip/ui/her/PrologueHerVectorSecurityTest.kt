@@ -300,8 +300,11 @@ class PrologueHerVectorSecurityTest {
     }
 
 
-    private fun memoriesState(): HerState =
-        PrologueHerIdentityBootstrap.ensureLocalIdentity(
-            HerState(memories = (1..65).map { HerMemory(id = "m$it", content = "content $it") })
-        )
+    private fun memoriesState(): HerState {
+        val base = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val scope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        return base.copy(memories = (1..65).map {
+            HerMemory(id = "m$it", content = "content $it", scopeId = scope.id)
+        })
+    }
 }

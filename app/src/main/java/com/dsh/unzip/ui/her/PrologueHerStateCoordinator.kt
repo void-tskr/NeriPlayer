@@ -504,7 +504,7 @@ internal class PrologueHerStateCoordinator(
         access: HerAccessContext,
         eventId: String,
         message: HerChatMessage
-    ): HerStateCommitResult = updateWithAccess(
+    ): HerStateCommitResult = updateQqReliabilityWithAccess(
         access = access,
         reason = "qq.inbound.user"
     ) { state, _ ->
@@ -522,14 +522,14 @@ internal class PrologueHerStateCoordinator(
                 attempts = receipt.attempts + 1,
                 updatedAt = System.currentTimeMillis()
             )
-            return@updateWithAccess state.copy(
+            return@updateQqReliabilityWithAccess state.copy(
                 qqInbox = state.qqInbox.map {
                     if (it.eventId == eventId) nextReceipt else it
                 }
             )
         }
         if (receipt.userMessageId != null) {
-            return@updateWithAccess state.copy(
+            return@updateQqReliabilityWithAccess state.copy(
                 qqInbox = state.qqInbox.map {
                     if (it.eventId == eventId) receipt.copy(
                         attempts = receipt.attempts + 1,
@@ -559,7 +559,7 @@ internal class PrologueHerStateCoordinator(
         reply: HerChatMessage,
         outbox: HerQqOutboxRecord,
         extraTransform: (HerState, HerAccessContext) -> HerState = { state, _ -> state }
-    ): HerStateCommitResult = updateWithAccess(
+    ): HerStateCommitResult = updateQqReliabilityWithAccess(
         access = access,
         reason = "qq.reply.outbox"
     ) { state, currentAccess ->
@@ -639,7 +639,7 @@ internal class PrologueHerStateCoordinator(
         message: HerChatMessage,
         outbox: HerQqOutboxRecord,
         extraTransform: (HerState, HerAccessContext) -> HerState = { state, _ -> state }
-    ): HerStateCommitResult = updateWithAccess(
+    ): HerStateCommitResult = updateQqReliabilityWithAccess(
         access = access,
         reason = "qq.proactive.outbox"
     ) { state, currentAccess ->
@@ -647,7 +647,7 @@ internal class PrologueHerStateCoordinator(
             "QQ outbox content exceeds limit"
         }
         if (state.qqOutbox.any { it.idempotencyKey == outbox.idempotencyKey }) {
-            return@updateWithAccess state
+            return@updateQqReliabilityWithAccess state
         }
         val base = extraTransform(state, currentAccess)
         check(base.qqOutbox.size < HER_QQ_OUTBOX_MAX_RECORDS) {
@@ -1222,7 +1222,7 @@ internal class PrologueHerStateCoordinator(
             val (revisions, audits) = appendMemoryRevision(
                 nextRevisions,
                 nextAudits,
-                memory.toMemoryRevision(HER_MEMORY_REVISION_ACTION_ACCEPT, now, "proposal ${proposal.id}: candidate admission").copy(
+                memory.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, now, "proposal ${proposal.id}: candidate admission").copy(
                     actor = "system",
                     stateRevision = state.stateRevision + 1,
                     proposalId = proposal.id
@@ -1635,7 +1635,8 @@ internal class PrologueHerStateCoordinator(
         reason = reason,
         requiredScopeType = requiredScopeType,
         transform = transform,
-        governance = false
+        governance = false,
+        allowQqReliability = false
     )
 
     /**
@@ -1654,7 +1655,25 @@ internal class PrologueHerStateCoordinator(
         reason = reason,
         requiredScopeType = requiredScopeType,
         transform = transform,
-        governance = true
+        governance = true,
+        allowQqReliability = false
+    )
+
+    /** Controlled QQ reliability writes; never available through ordinary updateWithAccess. */
+    internal suspend fun updateQqReliabilityWithAccess(
+        access: HerAccessContext,
+        expectedRevision: Long? = null,
+        reason: String,
+        requiredScopeType: String? = null,
+        transform: (HerState, HerAccessContext) -> HerState
+    ): HerStateCommitResult = updateWithAccessInternal(
+        access = access,
+        expectedRevision = expectedRevision,
+        reason = reason,
+        requiredScopeType = requiredScopeType,
+        transform = transform,
+        governance = true,
+        allowQqReliability = true
     )
 
     private suspend fun updateWithAccessInternal(
@@ -1663,7 +1682,8 @@ internal class PrologueHerStateCoordinator(
         reason: String,
         requiredScopeType: String? = null,
         transform: (HerState, HerAccessContext) -> HerState,
-        governance: Boolean
+        governance: Boolean,
+        allowQqReliability: Boolean
     ): HerStateCommitResult = mutex.withLock {
         val read = loadLocked()
         val current = state
@@ -1722,7 +1742,8 @@ internal class PrologueHerStateCoordinator(
             transformed = normalized,
             authorizedScopeId = targetScopeId,
             channelType = channel.channelType,
-            governance = governance
+            governance = governance,
+            allowQqReliability = allowQqReliability
         )?.let { reason ->
             return@withLock HerStateCommitResult.PermissionDenied(reason)
         }
@@ -2102,17 +2123,26 @@ private fun eraseMemoryFromState(
     val relatedEvidences = state.memoryEvidences.filter {
         it.scopeId == scopeId && (memoryId in it.memoryIds || (sourceIds.isNotEmpty() && it.sourceId in sourceIds))
     }
-    val relatedProposalIds = state.memoryProposals.filter {
+    val initiallyRelatedProposalIds = state.memoryProposals.filter {
         it.scopeId == scopeId && (
             it.targetMemoryId == memoryId ||
                 it.contentHash == target.contentHash ||
-                it.idempotencyKey.isNotBlank() && it.idempotencyKey == target.proposalId
+                it.sourceMessageIds.any { id -> id in sourceIds }
             )
     }.mapTo(HashSet()) { it.id }
     val relatedEventIds = state.events.filter {
         it.scopeId == scopeId && (
             it.sourceMessageIds.any { id -> id in sourceIds } ||
-                it.proposalId in relatedProposalIds
+                it.proposalId in initiallyRelatedProposalIds
+            )
+    }.mapTo(HashSet()) { it.id }
+    val relatedProposalIds = state.memoryProposals.filter { proposal ->
+        proposal.scopeId == scopeId && (
+            proposal.id in initiallyRelatedProposalIds ||
+                proposal.targetMemoryId == memoryId ||
+                proposal.targetMemoryId in relatedEventIds ||
+                proposal.targetType == HER_MEMORY_TARGET_EVENT &&
+                proposal.sourceMessageIds.any { id -> id in sourceIds }
             )
     }.mapTo(HashSet()) { it.id }
     return state.copy(
@@ -2321,7 +2351,8 @@ private fun validateScopeWrite(
     transformed: HerState,
     authorizedScopeId: String,
     channelType: String,
-    governance: Boolean
+    governance: Boolean,
+    allowQqReliability: Boolean
 ): String? {
     if (transformed.memoryProposals != current.memoryProposals ||
         transformed.memoryEvidences != current.memoryEvidences ||
@@ -2336,8 +2367,9 @@ private fun validateScopeWrite(
     }
     if (governance) {
         if (transformed.sampleEvidence != current.sampleEvidence) return "sampleEvidence is management-only"
-        if (transformed.qqInbox != current.qqInbox || transformed.qqOutbox != current.qqOutbox ||
-            transformed.qqGatewaySession != current.qqGatewaySession
+        if (!allowQqReliability &&
+            (transformed.qqInbox != current.qqInbox || transformed.qqOutbox != current.qqOutbox ||
+                transformed.qqGatewaySession != current.qqGatewaySession)
         ) return "QQ reliability fields are management-only"
     } else {
         if (transformed.memoryProposals != current.memoryProposals) return "memory proposals are governance-only"

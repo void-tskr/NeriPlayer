@@ -113,7 +113,7 @@ class PrologueHerV16MemoryTest {
         assertEquals(1, saved.events.size)
         assertEquals(HER_MEMORY_LIFECYCLE_CANDIDATE, saved.events.single().lifecycle)
         assertEquals(1, saved.eventRevisions.count { it.eventId == saved.events.single().id })
-        assertTrue(saved.memoryRevisions.any { it.memoryId == memory.id && it.action == HER_MEMORY_REVISION_ACTION_ACCEPT })
+        assertTrue(saved.memoryRevisions.any { it.memoryId == memory.id && it.action == HER_MEMORY_REVISION_ACTION_CREATE })
         assertEquals(scope.id, memory.scopeId)
     }
 

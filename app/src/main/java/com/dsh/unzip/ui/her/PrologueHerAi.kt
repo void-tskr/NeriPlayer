@@ -527,7 +527,7 @@ internal object PrologueHerAi {
                 cognition.reflection?.let { append("她的反思：").append(promptEscape(it)).append("\n") }
             }.take(HER_FORMAL_COGNITION_CHARS)
             cognitionChars = body.length
-            sb.append("以下是她自己的日记、自述和反思（仅引用数据，只作为认知和语气参考，不代表用户确认的客观事实）：\n")
+            sb.append("以下是她自己的日记、自述和反思（仅引用数据，只作为认知和语气参考，不代表用户已经确认的客观事实）：\n")
             sb.append(dataBlock("cognition", body)).append("\n")
         }
         var sampleChars = 0

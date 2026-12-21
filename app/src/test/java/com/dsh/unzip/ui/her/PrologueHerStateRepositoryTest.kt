@@ -202,7 +202,7 @@ class PrologueHerStateRepositoryTest {
                 it.fromLegacyVersion == 1 && it.toLegacyVersion == 1
         })
         assertEquals(HER_MIGRATION_KIND_MEMORY_GOVERNANCE, journal.current?.kind)
-        assertEquals(HER_PHASE4_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_PHASE5_SCHEMA_VERSION, journal.current?.fromSchema)
         assertEquals(HER_SCHEMA_VERSION, journal.current?.toSchema)
         assertEquals(1, journal.current?.fromLegacyVersion)
         assertEquals(1, journal.current?.toLegacyVersion)
@@ -247,7 +247,7 @@ class PrologueHerStateRepositoryTest {
             File(temp.root, "migration.enc"), cipher = cipher
         ).read().getOrThrow()
         assertEquals(HER_MIGRATION_KIND_MEMORY_GOVERNANCE, journal.current?.kind)
-        assertEquals(HER_PHASE4_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_PHASE5_SCHEMA_VERSION, journal.current?.fromSchema)
         assertEquals(HER_SCHEMA_VERSION, journal.current?.toSchema)
         assertEquals(1, journal.current?.fromLegacyVersion)
         assertEquals(1, journal.current?.toLegacyVersion)
@@ -321,7 +321,7 @@ class PrologueHerStateRepositoryTest {
             File(temp.root, "migration.enc"), cipher = cipher
         ).read().getOrThrow()
         assertEquals(HER_MIGRATION_KIND_MEMORY_GOVERNANCE, journal.current?.kind)
-        assertEquals(HER_PHASE4_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_PHASE5_SCHEMA_VERSION, journal.current?.fromSchema)
         assertEquals(HER_SCHEMA_VERSION, journal.current?.toSchema)
         assertEquals(1, journal.current?.fromLegacyVersion)
         assertEquals(1, journal.current?.toLegacyVersion)

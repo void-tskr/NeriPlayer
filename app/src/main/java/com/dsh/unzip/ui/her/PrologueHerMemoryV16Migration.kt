@@ -10,9 +10,9 @@ internal object PrologueHerMemoryV16Migration {
             if (memory.id.isBlank()) return@mapNotNull null
             val rawLifecycle = nullableString(memory.lifecycle)
             val lifecycle = when {
-                rawLifecycle in HER_MEMORY_LIFECYCLES -> rawLifecycle!!
                 !memory.revokedAt.isNullOrPositive() -> HER_MEMORY_LIFECYCLE_REVOKED
                 !nullableString(memory.supersededBy).isNullOrBlank() -> HER_MEMORY_LIFECYCLE_SUPERSEDED
+                rawLifecycle in HER_MEMORY_LIFECYCLES -> rawLifecycle!!
                 else -> HER_MEMORY_LIFECYCLE_ACTIVE
             }
             val layer = nullableString(memory.layer)?.takeIf { it in HER_MEMORY_LAYERS } ?: HER_MEMORY_LAYER_L1
@@ -54,10 +54,11 @@ internal object PrologueHerMemoryV16Migration {
                 scopeId = nullableString(event.scopeId).orEmpty(),
                 summary = event.summary.trim(),
                 importance = event.importance.coerceIn(1, 5),
-                lifecycle = nullableString(event.lifecycle)?.takeIf { it in HER_MEMORY_LIFECYCLES } ?: when {
+                lifecycle = when {
                     event.revokedAt != null -> HER_MEMORY_LIFECYCLE_REVOKED
                     !nullableString(event.supersededBy).isNullOrBlank() -> HER_MEMORY_LIFECYCLE_SUPERSEDED
-                    else -> HER_MEMORY_LIFECYCLE_ACTIVE
+                    else -> nullableString(event.lifecycle)?.takeIf { it in HER_MEMORY_LIFECYCLES }
+                        ?: HER_MEMORY_LIFECYCLE_ACTIVE
                 },
                 sourceNature = nullableString(event.sourceNature)?.takeIf { it in HER_MEMORY_SOURCE_NATURES }
                     ?: HER_MEMORY_SOURCE_LEGACY_UNVERIFIED,

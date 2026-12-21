@@ -357,8 +357,20 @@ internal object PrologueHerMemoryRecall {
         graphForScope: (String) -> HerScopeMemoryGraph? = { null },
         now: Long = System.currentTimeMillis()
     ): HerRecall {
-        if (query.isBlank()) return HerRecall()
-        if (validateAccessInState(state, access) !is HerAccessValidation.Valid) return HerRecall()
+        if (query.isBlank()) {
+            PrologueHerMemoryTrace.record(HerMemoryTraceEvent(
+                event = "retrieval_completed", scopeId = access.scopeId.orEmpty(),
+                reasonCode = "empty_query", resultCount = 0
+            ))
+            return HerRecall()
+        }
+        if (validateAccessInState(state, access) !is HerAccessValidation.Valid) {
+            PrologueHerMemoryTrace.record(HerMemoryTraceEvent(
+                event = "acl_rejected", scopeId = access.scopeId.orEmpty(),
+                reasonCode = "access_invalid"
+            ))
+            return HerRecall()
+        }
         val cache = PrologueHerStores.vectorCacheOrEmpty()
         val model = state.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
         val vectorOk = queryVector != null && queryVector.isNotEmpty() &&
@@ -448,6 +460,12 @@ internal object PrologueHerMemoryRecall {
             val ids = memories.filter { it.scopeId == scopeId }.map { it.id }
             if (ids.isNotEmpty()) PrologueHerRecallRuntime.noteRecalled(scopeId, ids, query, now)
         }
+        PrologueHerMemoryTrace.record(HerMemoryTraceEvent(
+            event = "retrieval_completed",
+            scopeId = access.scopeId.orEmpty(),
+            reasonCode = if (memories.isEmpty() && events.isEmpty()) "no_relevant_candidates" else "ok",
+            resultCount = memories.size + events.size
+        ))
         return HerRecall(memories = memories, events = events)
     }
 }
