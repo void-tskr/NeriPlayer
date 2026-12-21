@@ -175,26 +175,48 @@ internal object PrologueHerStore {
             }
         }
 
-    internal suspend fun importZip(context: Context?, input: InputStream): HerState? =
+    internal suspend fun importZip(
+        context: Context?,
+        input: InputStream,
+        targetState: HerState? = null
+    ): HerState? =
         withContext(Dispatchers.IO) {
             runCatching {
                 var state: HerState? = null
+                val maxTotalBytes = 32L * 1024L * 1024L
+                var totalRead = 0L
                 ZipInputStream(input.buffered()).use { zip ->
                     var entry = zip.nextEntry
                     var entries = 0
                     while (entry != null && entries < 16) {
                         entries++
                         if (entry.name == "her.json" && !entry.isDirectory) {
-                            val bytes = zip.readBytes()
-                            if (bytes.size > 32 * 1024 * 1024) error("her.json too large")
-                            val text = String(bytes, Charsets.UTF_8)
+                            val out = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(8 * 1024)
+                            while (true) {
+                                val read = zip.read(buffer)
+                                if (read < 0) break
+                                totalRead += read
+                                if (totalRead > maxTotalBytes) error("import archive exceeds stream limit")
+                                out.write(buffer, 0, read)
+                            }
+                            val text = String(out.toByteArray(), Charsets.UTF_8)
                             val root = com.google.gson.JsonParser.parseString(text).takeIf { it.isJsonObject }?.asJsonObject
                             if (root?.get("format")?.takeIf { it.isJsonPrimitive }?.asString == HER_EXPORT_FORMAT) {
                                 val file = gson.fromJson(text, HerExportFile::class.java)
                                     ?: error("export DTO did not map")
-                                state = PrologueHerExportMapper.fromExport(file)
+                                state = PrologueHerExportMapper.fromExport(file, targetState)
                             } else {
                                 state = normalizeImportedState(PrologueHerMigration.parseState(text))
+                            }
+                        } else {
+                            // Bound skipped entries too; never trust entry sizes from the archive.
+                            val buffer = ByteArray(8 * 1024)
+                            while (true) {
+                                val read = zip.read(buffer)
+                                if (read < 0) break
+                                totalRead += read
+                                if (totalRead > maxTotalBytes) error("import archive exceeds stream limit")
                             }
                         }
                         zip.closeEntry()
@@ -203,5 +225,18 @@ internal object PrologueHerStore {
                 }
                 state
             }.getOrNull()
+        }
+
+    internal suspend fun purgeBackups(context: Context?): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (context == null) return@withContext Result.success(Unit)
+            mutex.withLock {
+                runCatching {
+                    val dir = File(root(context), BACKUP_DIR)
+                    if (dir.isDirectory) {
+                        dir.listFiles()?.forEach { runCatching { it.delete() } }
+                    }
+                }
+            }
         }
 }

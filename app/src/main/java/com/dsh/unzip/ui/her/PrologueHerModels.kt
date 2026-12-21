@@ -2,11 +2,12 @@ package com.dsh.unzip.ui.her
 
 import java.util.UUID
 
-internal const val HER_SCHEMA_VERSION = 7
+internal const val HER_SCHEMA_VERSION = 8
 internal const val HER_STAGE3A_SCHEMA_VERSION = 4
 internal const val HER_STAGE3B_SCHEMA_VERSION = 5
 internal const val HER_PHASE4_SCHEMA_VERSION = 6
 internal const val HER_PHASE5_SCHEMA_VERSION = 7
+internal const val HER_PHASE6_SCHEMA_VERSION = 8
 internal const val HER_MEMORY_EXTRACTION_MESSAGE_THRESHOLD = 6
 internal const val HER_MEMORY_MAX_RECORDS = 500
 internal const val HER_EVENT_MAX_RECORDS = 500
@@ -19,6 +20,15 @@ internal const val HER_MEMORY_REVISION_ACTION_CONFIRM = "confirm"
 internal const val HER_MEMORY_REVISION_ACTION_REVOKE = "revoke"
 internal const val HER_MEMORY_REVISION_ACTION_MIGRATION_BASELINE = "migration_baseline"
 internal const val HER_MEMORY_REVISION_ACTION_IMPORT_BASELINE = "import_baseline"
+internal const val HER_MEMORY_REVISION_ACTION_ACCEPT = "accept"
+internal const val HER_MEMORY_REVISION_ACTION_REJECT = "reject"
+internal const val HER_MEMORY_REVISION_ACTION_MERGE = "merge"
+internal const val HER_MEMORY_REVISION_ACTION_DISPUTE = "dispute"
+internal const val HER_MEMORY_REVISION_ACTION_SUPERSEDE = "supersede"
+internal const val HER_MEMORY_REVISION_ACTION_EXPIRE = "expire"
+internal const val HER_MEMORY_REVISION_ACTION_ARCHIVE = "archive"
+internal const val HER_MEMORY_REVISION_ACTION_TIER = "tier_change"
+internal const val HER_MEMORY_REVISION_ACTION_ERASE = "erase"
 internal const val HER_CHAT_MAX_HISTORY = 60
 internal const val HER_CHAT_CONTEXT_TURNS = 40
 
@@ -91,7 +101,21 @@ internal data class HerMemory(
     val revokedAt: Long? = null,
     val lastUsedAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** 1.6.0 four-layer contract; legacy rows are normalized in Schema 8 migration. */
+    val layer: String = HER_MEMORY_LAYER_L1,
+    val lifecycle: String = HER_MEMORY_LIFECYCLE_ACTIVE,
+    val sourceNature: String = HER_MEMORY_SOURCE_LEGACY_UNVERIFIED,
+    val layerOrigin: String = "",
+    val lifecycleChangedAt: Long? = null,
+    val validUntil: Long? = null,
+    val archivedAt: Long? = null,
+    val contentHash: String = "",
+    val normalizedKey: String = "",
+    val proposalId: String? = null,
+    val mergedFromIds: List<String> = emptyList(),
+    val conflictGroupId: String? = null,
+    val memoryVersion: Int = 1
 )
 
 internal data class HerMemoryRevision(
@@ -115,7 +139,11 @@ internal data class HerMemoryRevision(
     val supersededBy: String? = null,
     val revokedAt: Long? = null,
     val reason: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val actor: String = "user",
+    val revisionSeq: Int = 0,
+    val stateRevision: Long = 0L,
+    val proposalId: String? = null
 )
 
 internal data class HerMemoryExtractionCursor(
@@ -148,7 +176,15 @@ internal data class HerEvent(
     val sourceMessageIds: List<String> = emptyList(),
     val sources: List<HerSourceMessageRef> = emptyList(),
     val extractedAt: Long? = null,
-    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN
+    val provenanceStatus: String = HER_PROVENANCE_UNKNOWN,
+    val lifecycle: String = HER_MEMORY_LIFECYCLE_ACTIVE,
+    val sourceNature: String = HER_MEMORY_SOURCE_LEGACY_UNVERIFIED,
+    val userConfirmed: Boolean = false,
+    val revokedAt: Long? = null,
+    val supersededBy: String? = null,
+    val proposalId: String? = null,
+    val contentHash: String = "",
+    val updatedByRevision: Int = 1
 )
 
 internal data class HerReflection(
@@ -271,6 +307,8 @@ internal data class HerDecision(
     val suggestedMood: String = "calm",
     val replyLength: String = "short",
     val recall: Boolean = false,
+    /** True only when the decision JSON contained a valid explicit recall field. */
+    val recallExplicit: Boolean = false,
     val comfort: Boolean = false,
     val continueTopic: Boolean = false,
     val jokeIntensity: Int = 0,
@@ -355,6 +393,10 @@ internal data class HerState(
     val memoryRevisions: List<HerMemoryRevision> = emptyList(),
     val memoryExtractionCursors: List<HerMemoryExtractionCursor> = emptyList(),
     val memoryRevisionTrimAudits: List<HerMemoryRevisionTrimAudit> = emptyList(),
+    /** Authoritative governance data (inside state.enc). */
+    val memoryProposals: List<HerMemoryProposal> = emptyList(),
+    val memoryEvidences: List<HerMemoryEvidence> = emptyList(),
+    val eventRevisions: List<HerEventRevision> = emptyList(),
     val diaries: List<HerDiary> = emptyList(),
     val selfVersions: List<HerSelfVersion> = emptyList(),
     val settings: HerSettings = HerSettings(),

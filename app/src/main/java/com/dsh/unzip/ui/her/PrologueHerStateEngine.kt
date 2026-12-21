@@ -89,13 +89,15 @@ internal object PrologueHerStateEngine {
                 warnings += "replyLength=$rawReplyLength 无法识别，使用默认长度"
                 default.replyLength
             }
+            val rawRecall = bool("recall")
             HerDecision(
                 scenario = string("scenario")?.trim()?.take(40).orEmpty().ifBlank { default.scenario },
                 behavior = string("behavior")?.trim()?.take(40).orEmpty().ifBlank { default.behavior },
                 posture = topPosture ?: default.posture,
                 suggestedMood = suggested,
                 replyLength = replyLength,
-                recall = bool("recall") ?: false,
+                recall = rawRecall ?: false,
+                recallExplicit = rawRecall != null,
                 comfort = bool("comfort") ?: false,
                 continueTopic = bool("continueTopic") ?: false,
                 jokeIntensity = (int("jokeIntensity") ?: 0).coerceIn(0, 3),

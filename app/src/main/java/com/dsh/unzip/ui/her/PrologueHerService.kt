@@ -42,6 +42,7 @@ class PrologueHerService : Service() {
     private val memoryManager by lazy { PrologueHerRuntime.memoryManager(this) }
     private val qqClients = PrologueHerQqClientManager<PrologueQQClient>()
     private val reloadMutex = Mutex()
+    private val memoryVectorMutex = Mutex()
     private var loopJob: Job? = null
     private var started = false
     @Volatile private var runtimeLoaded = false
@@ -305,7 +306,7 @@ class PrologueHerService : Service() {
                 )
             )
             val projected = PrologueHerStateEngine.project(state.dynamicState, decision, now)
-            val effectiveRecall = if (decision.recall) recall else HerRecall()
+            val effectiveRecall = if (!decision.recallExplicit || decision.recall) recall else HerRecall()
             trace?.let {
                 it.decision = decision.toDebugDecision()
                 it.decisionRequest = decisionCall.request.map { message -> message.toDebugMessage() }
@@ -353,7 +354,7 @@ class PrologueHerService : Service() {
                 it.fixedSampleMissing = selection.fixedMissing
             }
             currentStage = "build_request"
-            val messages = PrologueHerAi.buildFormalMessages(
+            val builtPrompt = PrologueHerAi.buildFormalMessagesBudgeted(
                 state = state,
                 query = query,
                 userImages = images,
@@ -364,7 +365,10 @@ class PrologueHerService : Service() {
                 decision = decision,
                 access = access
             )
+            val messages = builtPrompt.messages
             trace?.let {
+                it.promptBudget = builtPrompt.budget
+                it.decisionPromptBudget = decisionCall.promptBudget
                 it.generationRequest = HerDebugGenerationRequest(
                     promptVersion = HER_PROMPT_VERSION,
                     persona = state.persona.toDebugPersona(),
@@ -627,6 +631,7 @@ class PrologueHerService : Service() {
                             memoryManager.extract(access, secrets.apiKey)
                             memoryManager.maybeGenerateReflection(access, secrets.apiKey)
                         }
+                        runCatching { syncMemoryVectorsAfterExtraction() }
                     }
                 }
             } else {
@@ -1188,7 +1193,7 @@ class PrologueHerService : Service() {
                             )
                         )
                         // 群聊始终不读、不注入任何私聊记忆/事件/风格样本。
-                        val messages = PrologueHerAi.buildFormalMessages(
+                        val groupBuiltPrompt = PrologueHerAi.buildFormalMessagesBudgeted(
                             state = state,
                             query = content,
                             userImages = message.images,
@@ -1199,7 +1204,9 @@ class PrologueHerService : Service() {
                             decision = decision,
                             access = null
                         )
+                        val messages = groupBuiltPrompt.messages
                         trace?.let {
+                            it.promptBudget = groupBuiltPrompt.budget
                             it.generationRequest = HerDebugGenerationRequest(
                                 promptVersion = HER_PROMPT_VERSION,
                                 persona = state.persona.toDebugPersona(),
@@ -1444,6 +1451,25 @@ class PrologueHerService : Service() {
         }
     }
 
+    /** Vector cache follows extraction commits; revoked/expired records are removed first. */
+    private suspend fun syncMemoryVectorsAfterExtraction() = memoryVectorMutex.withLock {
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return@withLock
+        val cloud = state.settings.cloud
+        if (!cloud.embeddingEnabled || cloud.embeddingModel.isBlank()) return@withLock
+        val model = cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
+        val cache = PrologueHerVector.validate(PrologueHerStores.vectorCache, model)
+        val apiKey = PrologueHerStore.loadSecrets(this@PrologueHerService).apiKey
+        val updated = PrologueHerVectorBackfill.build(
+            state = state,
+            current = cache,
+            model = model
+        ) { texts -> PrologueHerVector.embedBatch(state, apiKey, texts) }.getOrNull()
+            ?: return@withLock
+        if (PrologueHerStore.saveVectors(this@PrologueHerService, updated)) {
+            PrologueHerStores.vectorCache = updated
+        }
+    }
+
     private suspend fun maybeProactive(state: HerState, secrets: HerSecrets) {
         if (!state.settings.activeEnabled) return
         if (!PrologueHerAi.isConfigured(state)) return
@@ -1462,23 +1488,29 @@ class PrologueHerService : Service() {
         val lastProactiveAt = prefs.getLong(KEY_LAST_PROACTIVE, 0L)
         if (System.currentTimeMillis() - lastProactiveAt < intervalMs) return
         val name = state.persona.name.ifBlank { "她" }
-        val draft = PrologueHerProactive.compose(state)
-        val text = draft.text
-        if (text.isBlank()) return
         val qq = state.settings.qq
         val canQq = qq.enabled && qq.ownerOpenId.isNotBlank() && qq.activeEnabled && qqClients.current != null
+        // Determine and validate the target before reading any memory content.
         val qqAccess = if (canQq) {
             (scopeResolver.resolve(
                 state.characterInstanceId,
                 HER_CHANNEL_QQ_PRIVATE,
                 qq.ownerOpenId
-            ) as? HerScopeResolution.Granted)?.access
+            ) as? HerScopeResolution.Granted)?.access?.takeIf {
+                validateAccessInState(state, it) is HerAccessValidation.Valid
+            }
         } else null
         val localAccess = (scopeResolver.resolve(
             state.characterInstanceId,
             HER_CHANNEL_LOCAL,
             HER_LOCAL_EXTERNAL_ID
-        ) as? HerScopeResolution.Granted)?.access
+        ) as? HerScopeResolution.Granted)?.access?.takeIf {
+            validateAccessInState(state, it) is HerAccessValidation.Valid
+        }
+        val targetAccess = qqAccess ?: localAccess
+        val draft = PrologueHerProactive.compose(state, targetAccess)
+        val text = draft.text
+        if (text.isBlank()) return
         val sentAt = System.currentTimeMillis()
         if (qqAccess != null) {
             val idempotencyKey = "qq-proactive:${qq.ownerOpenId}:$today:$count"

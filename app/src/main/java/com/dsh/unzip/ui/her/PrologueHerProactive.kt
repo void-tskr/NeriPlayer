@@ -28,21 +28,31 @@ internal object PrologueHerProactive {
 
     internal fun compose(
         state: HerState,
+        access: HerAccessContext?,
         now: Long = System.currentTimeMillis()
     ): HerProactiveDraft {
-        val memory = state.memories
-            .asSequence()
-            .filter {
-                it.userConfirmed &&
-                    it.content.isNotBlank() &&
-                    it.supersededBy.isNullOrBlank() && it.revokedAt == null
-            }
+        val targetScopeId = access?.scopeId
+        val authorized = access != null && targetScopeId != null &&
+            access.canReadScope(targetScopeId) && state.isPrivateAccess(access) &&
+            validateAccessInState(state, access) is HerAccessValidation.Valid
+        val memory = if (!authorized) {
+            null
+        } else {
+            state.memories
+                .asSequence()
+                .filter {
+                    it.scopeId == targetScopeId &&
+                        it.userConfirmed &&
+                        it.content.isNotBlank() &&
+                        it.isRetrievableMemory(now)
+                }
             .sortedWith(
                 compareByDescending<HerMemory> { it.importance }
                     .thenBy { it.lastUsedAt ?: Long.MIN_VALUE }
                     .thenByDescending { it.updatedAt }
             )
-            .firstOrNull()
+                .firstOrNull()
+        }
         if (memory != null) {
             val content = naturalize(memory.content)
             if (content.isNotBlank()) {

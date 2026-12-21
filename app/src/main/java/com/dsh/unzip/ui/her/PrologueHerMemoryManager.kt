@@ -5,6 +5,7 @@ import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal typealias HerTextCompleter = suspend (HerState, String, String, String, Int) -> String
 
@@ -207,6 +208,7 @@ internal fun HerState.resolveCommitSources(
  */
 internal fun HerState.markUnavailableCognitionSources(scopeId: String? = null): HerState {
     val messageIds = messages.mapTo(HashSet()) { it.id }
+    val evidenceIdsByScope = memoryEvidences.groupBy({ it.scopeId }, { it.sourceId })
     val memoryIds = memories.mapTo(HashSet()) { it.id }
     val eventIds = events.mapTo(HashSet()) { it.id }
     fun inScope(recordScopeId: String): Boolean =
@@ -218,16 +220,19 @@ internal fun HerState.markUnavailableCognitionSources(scopeId: String? = null): 
         return if (requiredIds.any { it !in available }) HER_PROVENANCE_UNAVAILABLE else current
     }
 
+    fun availableForScope(recordScope: String): Set<String> =
+        if (scopeId == null) messageIds + memoryEvidences.map { it.sourceId }
+        else messageIds + evidenceIdsByScope[recordScope].orEmpty()
     val nextMemories = memories.map { memory ->
         if (!inScope(memory.scopeId)) return@map memory
         val required = (memory.sourceMessageIds + listOfNotNull(memory.sourceMessageId)).distinct()
-        val next = unavailable(memory.provenanceStatus, required, messageIds)
+        val next = unavailable(memory.provenanceStatus, required, availableForScope(memory.scopeId))
         if (next == memory.provenanceStatus) memory else memory.copy(provenanceStatus = next)
     }
     val nextEvents = events.map { event ->
         if (!inScope(event.scopeId)) return@map event
         val required = (event.sourceMessageIds + listOfNotNull(event.sourceMessageId)).distinct()
-        val next = unavailable(event.provenanceStatus, required, messageIds)
+        val next = unavailable(event.provenanceStatus, required, availableForScope(event.scopeId))
         if (next == event.provenanceStatus) event else event.copy(provenanceStatus = next)
     }
     val nextDiaries = diaries.map { diary ->
@@ -261,7 +266,7 @@ internal fun HerState.markUnavailableCognitionSources(scopeId: String? = null): 
     val nextRevisions = memoryRevisions.map { revision ->
         if (!inScope(revision.scopeId)) return@map revision
         val required = (revision.sourceMessageIds + listOfNotNull(revision.sourceMessageId)).distinct()
-        val next = unavailable(revision.provenanceStatus, required, messageIds)
+        val next = unavailable(revision.provenanceStatus, required, availableForScope(revision.scopeId))
         if (next == revision.provenanceStatus) revision else revision.copy(provenanceStatus = next)
     }
     if (nextMemories == memories && nextEvents == events && nextDiaries == diaries &&
@@ -285,11 +290,14 @@ internal fun HerState.markUnavailableCognitionSources(scopeId: String? = null): 
  */
 internal class PrologueHerMemoryManager(
     private val coordinator: PrologueHerStateCoordinator,
+    private val taskStore: PrologueHerMemoryTaskStore? = null,
+    private val modelGateway: PrologueHerModelGateway? = null,
     private val complete: HerTextCompleter = { state, apiKey, system, prompt, maxTokens ->
         PrologueHerAi.complete(state, apiKey, system, prompt, maxTokens = maxTokens)
     }
 ) {
-    private val extractionMutex = Mutex()
+    private val extractionAdmissionMutex = Mutex()
+    private val inFlightExtractionScopes = HashSet<String>()
     private val reflectionMutex = Mutex()
 
     suspend fun extract(
@@ -297,14 +305,93 @@ internal class PrologueHerMemoryManager(
         apiKey: String,
         force: Boolean = false,
         now: Long = System.currentTimeMillis()
-    ): HerMemoryExtractionOutcome = extractionMutex.withLock {
+    ): HerMemoryExtractionOutcome {
+        val scopeKey = access.scopeId.orEmpty()
+        val admitted = extractionAdmissionMutex.withLock {
+            scopeKey.isNotBlank() && inFlightExtractionScopes.add(scopeKey)
+        }
+        if (!admitted) {
+            return HerMemoryExtractionOutcome(skipped = true, message = "该 Scope 已有整理任务")
+        }
+        var task: HerMemoryTask? = null
+        return try {
+            if (taskStore != null) {
+                val revision = (coordinator.snapshot() as? HerStateReadResult.Success)?.state?.stateRevision ?: 0L
+                val key = "extract:$scopeKey:$revision:${if (force) 1 else 0}:${now / 60_000L}"
+                val existing = taskStore.load().getOrNull()?.tasks?.firstOrNull { it.idempotencyKey == key }
+                if (existing?.status == HER_MEMORY_TASK_STATUS_COMPLETED) {
+                    return HerMemoryExtractionOutcome(skipped = true, message = "该批次已整理")
+                }
+                val nextTask = (existing ?: HerMemoryTask(
+                    idempotencyKey = key,
+                    taskType = HER_MEMORY_TASK_TYPE_EXTRACT,
+                    scopeId = scopeKey,
+                    inputRevision = revision,
+                    baseStateRevision = revision,
+                    createdAt = now
+                )).copy(
+                    status = HER_MEMORY_TASK_STATUS_RUNNING,
+                    attemptCount = ((existing?.attemptCount ?: 0) + 1).coerceAtMost(10),
+                    startedAt = now,
+                    leaseOwner = "memory-manager",
+                    leaseUntil = now + 60_000L
+                )
+                taskStore.upsert(nextTask)
+                task = nextTask
+            }
+            val outcome = extractAdmitted(access, apiKey, force, now)
+            task?.let { current ->
+                taskStore?.update(current.taskId) {
+                    it.copy(
+                        status = if (outcome.committed || outcome.skipped) HER_MEMORY_TASK_STATUS_COMPLETED else HER_MEMORY_TASK_STATUS_FAILED,
+                        completedAt = now,
+                        lastError = outcome.message.orEmpty()
+                    )
+                }
+            }
+            outcome
+        } catch (e: CancellationException) {
+            task?.let { current ->
+                taskStore?.update(current.taskId) {
+                    it.copy(
+                        status = HER_MEMORY_TASK_STATUS_CANCELLED,
+                        completedAt = System.currentTimeMillis(),
+                        cancelRequested = true,
+                        lastError = "cancelled"
+                    )
+                }
+            }
+            throw e
+        } catch (e: Throwable) {
+            task?.let { current ->
+                taskStore?.update(current.taskId) {
+                    it.copy(
+                        status = HER_MEMORY_TASK_STATUS_FAILED,
+                        completedAt = System.currentTimeMillis(),
+                        lastError = e.message.orEmpty()
+                    )
+                }
+            }
+            HerMemoryExtractionOutcome(message = e.message ?: "整理记忆失败")
+        } finally {
+            extractionAdmissionMutex.withLock { inFlightExtractionScopes.remove(scopeKey) }
+        }
+    }
+
+    private suspend fun extractAdmitted(
+        access: HerAccessContext,
+        apiKey: String,
+        force: Boolean = false,
+        now: Long = System.currentTimeMillis()
+    ): HerMemoryExtractionOutcome {
+
         val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
-            ?: return@withLock HerMemoryExtractionOutcome(message = "状态不可用")
+            ?: return HerMemoryExtractionOutcome(message = "状态不可用")
         if (!state.isPrivateAccess(access)) {
-            return@withLock HerMemoryExtractionOutcome(message = "只有私人 Scope 可以形成记忆")
+            return HerMemoryExtractionOutcome(message = "只有私人 Scope 可以形成记忆")
         }
         if (validateAccessInState(state, access) !is HerAccessValidation.Valid) {
-            return@withLock HerMemoryExtractionOutcome(message = "私人访问权限已失效")
+            return HerMemoryExtractionOutcome(message = "私人访问权限已失效")
         }
         val cursor = state.memoryExtractionCursors
             .firstOrNull { it.scopeId == access.scopeId }
@@ -325,13 +412,13 @@ internal class PrologueHerMemoryManager(
             }
         } else {
             if (pending.size < HER_MEMORY_EXTRACTION_MESSAGE_THRESHOLD) {
-                return@withLock HerMemoryExtractionOutcome(skipped = true)
+                return HerMemoryExtractionOutcome(skipped = true)
             }
             batch = pending.take(HER_MEMORY_EXTRACTION_BATCH_SIZE)
             advanceCursor = true
         }
         if (batch.isEmpty()) {
-            return@withLock HerMemoryExtractionOutcome(
+            return HerMemoryExtractionOutcome(
                 skipped = true,
                 message = if (force) "没有可整理的对话" else null
             )
@@ -353,13 +440,13 @@ internal class PrologueHerMemoryManager(
                         batchMessages = listOf(chunk)
                     )
                     if (chunkInput.transcript.isBlank()) {
-                        return@withLock HerMemoryExtractionOutcome(
+                        return HerMemoryExtractionOutcome(
                             skipped = true,
                             message = if (force) "没有可整理的对话" else null
                         )
                     }
                     val draft = completeAndParse(state, apiKey, chunkInput, access, now)
-                        ?: return@withLock HerMemoryExtractionOutcome(
+                        ?: return HerMemoryExtractionOutcome(
                             message = "整理失败：返回格式不正确"
                         )
                     drafts += draft
@@ -378,7 +465,7 @@ internal class PrologueHerMemoryManager(
                     )
                     if (restInput.transcript.isNotBlank()) {
                         val draft = completeAndParse(state, apiKey, restInput, access, now)
-                            ?: return@withLock HerMemoryExtractionOutcome(
+                            ?: return HerMemoryExtractionOutcome(
                                 message = "整理失败：返回格式不正确"
                             )
                         drafts += draft
@@ -394,13 +481,13 @@ internal class PrologueHerMemoryManager(
                     batchMessages = batch
                 )
                 if (promptInput.transcript.isBlank()) {
-                    return@withLock HerMemoryExtractionOutcome(
+                    return HerMemoryExtractionOutcome(
                         skipped = true,
                         message = if (force) "没有可整理的对话" else null
                     )
                 }
                 val draft = completeAndParse(state, apiKey, promptInput, access, now)
-                    ?: return@withLock HerMemoryExtractionOutcome(
+                    ?: return HerMemoryExtractionOutcome(
                         message = "整理失败：返回格式不正确"
                     )
                 drafts += draft
@@ -409,7 +496,7 @@ internal class PrologueHerMemoryManager(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            return@withLock HerMemoryExtractionOutcome(message = e.message ?: "整理记忆失败")
+            return HerMemoryExtractionOutcome(message = e.message ?: "整理记忆失败")
         }
         val memories = drafts.flatMap { it.memories }
         val events = drafts.flatMap { it.events }
@@ -424,7 +511,7 @@ internal class PrologueHerMemoryManager(
             now = now
         )
         if (result !is HerStateCommitResult.Committed) {
-            return@withLock HerMemoryExtractionOutcome(message = "记忆保存失败")
+            return HerMemoryExtractionOutcome(message = "记忆保存失败")
         }
         val addedMemories = memories.count { draftMemory ->
             result.state.memories.any { it.id == draftMemory.id }
@@ -438,6 +525,7 @@ internal class PrologueHerMemoryManager(
             addedEvents = addedEvents,
             message = if (force && addedMemories == 0 && addedEvents == 0) "没有整理出新的记忆" else null
         )
+    
     }
 
     private suspend fun completeAndParse(
@@ -447,13 +535,18 @@ internal class PrologueHerMemoryManager(
         access: HerAccessContext,
         now: Long
     ): HerMemoryExtractionDraft? {
-        val raw = complete(
-            state,
-            apiKey,
-            extractionSystemPrompt(),
-            buildExtractionPrompt(promptInput),
-            1_100
-        )
+        val system = extractionSystemPrompt()
+        val prompt = buildExtractionPrompt(promptInput)
+        val raw: String? = if (modelGateway != null) {
+            modelGateway.background(
+                idempotencyKey = "extract:${access.scopeId}:${prompt.hashCode()}:${now / 60_000L}",
+                timeoutMs = 45_000L,
+                maxAttempts = 2
+            ) { complete(state, apiKey, system, prompt, 1_100) }.getOrNull()
+        } else {
+            withTimeoutOrNull(45_000L) { complete(state, apiKey, system, prompt, 1_100) }
+        }
+        if (raw == null) return null
         return parseExtraction(raw, promptInput, access, now)
     }
 

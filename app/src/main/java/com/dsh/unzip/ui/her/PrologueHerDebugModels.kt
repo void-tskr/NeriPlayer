@@ -72,6 +72,29 @@ internal data class HerDebugRecall(
     val events: List<HerEvent> = emptyList()
 )
 
+internal data class HerPromptBudgetReport(
+    val totalBudget: Int = 0,
+    val totalChars: Int = 0,
+    val systemChars: Int = 0,
+    val queryChars: Int = 0,
+    val historyChars: Int = 0,
+    val historyMessages: Int = 0,
+    val memoryChars: Int = 0,
+    val memoryCount: Int = 0,
+    val eventChars: Int = 0,
+    val eventCount: Int = 0,
+    val cognitionChars: Int = 0,
+    val sampleChars: Int = 0,
+    val sampleCount: Int = 0,
+    val omittedSamples: Int = 0,
+    val omittedHistoryMessages: Int = 0
+)
+
+internal data class HerBuiltPrompt(
+    val messages: List<HerPromptMessage>,
+    val budget: HerPromptBudgetReport
+)
+
 /** 只记录人格提示词用到的字段，不记录头像 Base64。 */
 internal data class HerDebugPersona(
     val name: String = "",
@@ -129,6 +152,8 @@ internal data class HerDebugTrace(
     var decisionRequest: List<HerDebugMessage> = emptyList(),
     var decisionRaw: String? = null,
     var decisionFallback: Boolean = false,
+    var promptBudget: HerPromptBudgetReport? = null,
+    var decisionPromptBudget: HerPromptBudgetReport? = null,
     /** 字段级归一化/回退（如中文情绪映射成枚举）的 warning。 */
     var decisionWarnings: List<String>? = null,
     var generationRequest: HerDebugGenerationRequest? = null,

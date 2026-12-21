@@ -235,12 +235,21 @@ internal object PrologueHerVector {
 
     /** 校验当前缓存是否仍匹配模型/维度，并丢弃失效条目。 */
     internal fun validate(cache: HerVectorCache, model: String): HerVectorCache {
-        val entries = cache.entries.filter { it.cacheVersion == HER_VECTOR_CACHE_VERSION && it.vector.isNotEmpty() }
-        val dimension = entries.firstOrNull()?.vector?.size ?: 0
-        return if (cache.embeddingModel == model && cache.schemaVersion == HER_VECTOR_SCHEMA_VERSION) {
-            cache.copy(dimension = dimension, entries = entries)
-        } else {
-            HerVectorCache(embeddingModel = model, dimension = 0, entries = emptyList())
+        if (cache.embeddingModel != model || cache.schemaVersion != HER_VECTOR_SCHEMA_VERSION) {
+            return HerVectorCache(embeddingModel = model, dimension = 0, entries = emptyList())
         }
+        val nonEmpty = cache.entries.filter {
+            it.cacheVersion == HER_VECTOR_CACHE_VERSION &&
+                it.vector.isNotEmpty() &&
+                it.targetType in setOf("memory", "event", "sample")
+        }
+        if (nonEmpty.isEmpty()) return HerVectorCache(embeddingModel = model, dimension = 0, entries = emptyList())
+        val dimension = if (cache.dimension > 0) cache.dimension else nonEmpty.first().vector.size
+        val entries = nonEmpty.filter { entry ->
+            entry.vector.size == dimension &&
+                entry.scopeId.isNotBlank() &&
+                entry.characterInstanceId.isNotBlank()
+        }
+        return cache.copy(dimension = dimension, entries = entries)
     }
 }

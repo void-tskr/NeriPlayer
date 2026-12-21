@@ -10,6 +10,8 @@ internal interface HerStateStorage {
     suspend fun load(): HerStateReadResult
     suspend fun save(state: HerState): Result<Unit>
     suspend fun backup(prefix: String): Result<Unit>
+    /** Erasure requests remove historical encrypted backups as well. */
+    suspend fun purgeBackups(): Result<Unit> = Result.success(Unit)
 }
 
 internal sealed interface HerStateCommitResult {
@@ -935,7 +937,7 @@ internal class PrologueHerStateCoordinator(
         importance: Int,
         confirmed: Boolean,
         now: Long = System.currentTimeMillis()
-    ): HerStateCommitResult = updateWithAccess(
+    ): HerStateCommitResult = updateMemoryGovernance(
         access = access,
         reason = "memory.add",
         requiredScopeType = HER_SCOPE_TYPE_PRIVATE
@@ -946,13 +948,20 @@ internal class PrologueHerStateCoordinator(
         check(state.memories.size < HER_MEMORY_MAX_RECORDS) { "memory capacity exceeded" }
         val memory = HerMemory(
             kind = normalizeMemoryKind(kind),
-            content = text.take(300),
+            content = text.take(HER_MEMORY_CONTENT_MAX),
             importance = importance.coerceIn(1, 5),
             scopeId = scopeId,
             provenanceStatus = HER_PROVENANCE_UNKNOWN,
             userConfirmed = confirmed,
             createdAt = now,
-            updatedAt = now
+            updatedAt = now,
+            layer = HER_MEMORY_LAYER_L1,
+            lifecycle = if (confirmed) HER_MEMORY_LIFECYCLE_ACTIVE else HER_MEMORY_LIFECYCLE_CANDIDATE,
+            sourceNature = HER_MEMORY_SOURCE_USER_STATEMENT,
+            layerOrigin = "manual",
+            lifecycleChangedAt = now,
+            contentHash = memoryContentHash(text.take(HER_MEMORY_CONTENT_MAX), scopeId, HER_MEMORY_LAYER_L1),
+            normalizedKey = memoryNormalizedKey(text.take(HER_MEMORY_CONTENT_MAX), scopeId, HER_MEMORY_LAYER_L1, normalizeMemoryKind(kind))
         )
         val (revisions, audits) = appendMemoryRevision(
             state.memoryRevisions,
@@ -975,7 +984,7 @@ internal class PrologueHerStateCoordinator(
         importance: Int,
         confirmed: Boolean,
         now: Long = System.currentTimeMillis()
-    ): HerStateCommitResult = updateWithAccess(
+    ): HerStateCommitResult = updateMemoryGovernance(
         access = access,
         reason = "memory.update",
         requiredScopeType = HER_SCOPE_TYPE_PRIVATE
@@ -983,7 +992,7 @@ internal class PrologueHerStateCoordinator(
         val scopeId = access.scopeId ?: error("missing private scope")
         val old = state.memories.firstOrNull { it.id == id && it.scopeId == scopeId }
             ?: error("memory not found")
-        check(old.revokedAt == null) { "memory is revoked" }
+        check(old.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED && old.lifecycle != HER_MEMORY_LIFECYCLE_EXPIRED) { "memory is revoked or expired" }
         val text = content.trim()
         check(text.isNotBlank()) { "memory content is blank" }
         val newKind = normalizeMemoryKind(kind)
@@ -991,7 +1000,7 @@ internal class PrologueHerStateCoordinator(
         val contentChanged = text != old.content || newKind != old.kind || newImportance != old.importance
         if (!contentChanged && old.userConfirmed == confirmed) return@updateWithAccess state
         val updated = old.copy(
-            content = text.take(300),
+            content = text.take(HER_MEMORY_CONTENT_MAX),
             kind = newKind,
             importance = newImportance,
             userConfirmed = confirmed,
@@ -999,7 +1008,12 @@ internal class PrologueHerStateCoordinator(
                 if (old.sourceMessageIds.isNotEmpty()) HER_PROVENANCE_APPROXIMATE
                 else HER_PROVENANCE_UNKNOWN
             } else old.provenanceStatus,
-            updatedAt = now
+            updatedAt = now,
+            lifecycle = if (!contentChanged && old.lifecycle == HER_MEMORY_LIFECYCLE_CANDIDATE && confirmed) HER_MEMORY_LIFECYCLE_ACTIVE else old.lifecycle,
+            lifecycleChangedAt = if (!contentChanged && old.lifecycle == HER_MEMORY_LIFECYCLE_CANDIDATE && confirmed) now else old.lifecycleChangedAt,
+            contentHash = memoryContentHash(text.take(HER_MEMORY_CONTENT_MAX), scopeId, old.layer),
+            normalizedKey = memoryNormalizedKey(text.take(HER_MEMORY_CONTENT_MAX), scopeId, old.layer, newKind),
+            memoryVersion = old.memoryVersion + 1
         )
         val action = if (contentChanged) {
             HER_MEMORY_REVISION_ACTION_UPDATE
@@ -1022,7 +1036,7 @@ internal class PrologueHerStateCoordinator(
         id: String,
         confirmed: Boolean = true,
         now: Long = System.currentTimeMillis()
-    ): HerStateCommitResult = updateWithAccess(
+    ): HerStateCommitResult = updateMemoryGovernance(
         access = access,
         reason = "memory.confirm",
         requiredScopeType = HER_SCOPE_TYPE_PRIVATE
@@ -1030,9 +1044,16 @@ internal class PrologueHerStateCoordinator(
         val scopeId = access.scopeId ?: error("missing private scope")
         val old = state.memories.firstOrNull { it.id == id && it.scopeId == scopeId }
             ?: error("memory not found")
-        check(old.revokedAt == null) { "memory is revoked" }
+        check(old.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED && old.lifecycle != HER_MEMORY_LIFECYCLE_EXPIRED) { "memory is revoked or expired" }
         if (old.userConfirmed == confirmed) return@updateWithAccess state
-        val updated = old.copy(userConfirmed = confirmed, updatedAt = now)
+        val activate = confirmed && old.lifecycle == HER_MEMORY_LIFECYCLE_CANDIDATE
+        val updated = old.copy(
+            userConfirmed = confirmed,
+            lifecycle = if (activate) HER_MEMORY_LIFECYCLE_ACTIVE else old.lifecycle,
+            lifecycleChangedAt = if (activate) now else old.lifecycleChangedAt,
+            updatedAt = now,
+            memoryVersion = old.memoryVersion + 1
+        )
         val (revisions, audits) = appendMemoryRevision(
             state.memoryRevisions,
             state.memoryRevisionTrimAudits,
@@ -1051,7 +1072,7 @@ internal class PrologueHerStateCoordinator(
         id: String,
         reason: String,
         now: Long = System.currentTimeMillis()
-    ): HerStateCommitResult = updateWithAccess(
+    ): HerStateCommitResult = updateMemoryGovernance(
         access = access,
         reason = "memory.revoke",
         requiredScopeType = HER_SCOPE_TYPE_PRIVATE
@@ -1059,8 +1080,14 @@ internal class PrologueHerStateCoordinator(
         val scopeId = access.scopeId ?: error("missing private scope")
         val old = state.memories.firstOrNull { it.id == id && it.scopeId == scopeId }
             ?: error("memory not found")
-        if (old.revokedAt != null) return@updateWithAccess state
-        val updated = old.copy(revokedAt = now, updatedAt = now)
+        if (old.lifecycle == HER_MEMORY_LIFECYCLE_REVOKED || old.revokedAt != null) return@updateWithAccess state
+        val updated = old.copy(
+            revokedAt = now,
+            lifecycle = HER_MEMORY_LIFECYCLE_REVOKED,
+            lifecycleChangedAt = now,
+            updatedAt = now,
+            memoryVersion = old.memoryVersion + 1
+        )
         val (revisions, audits) = appendMemoryRevision(
             state.memoryRevisions,
             state.memoryRevisionTrimAudits,
@@ -1081,37 +1108,80 @@ internal class PrologueHerStateCoordinator(
         cursorAt: Long?,
         cursorMessageId: String? = null,
         now: Long = System.currentTimeMillis()
-    ): HerStateCommitResult = updateWithAccess(
+    ): HerStateCommitResult = updateMemoryGovernance(
         access = access,
         reason = "memory.extract",
         requiredScopeType = HER_SCOPE_TYPE_PRIVATE
     ) { state, _ ->
         val scopeId = access.scopeId ?: error("missing private scope")
-        val existingMemoryTexts = state.memories
+        val existingMemoryKeys = state.memories
             .filter { it.scopeId == scopeId }
-            .mapTo(HashSet()) { it.content.trim() }
-        val existingEventTexts = state.events
+            .flatMap { m -> listOf(m.content.trim(), memoryNormalizedKey(m.content, scopeId, m.layer, m.kind)) }
+            .toHashSet()
+        val existingEventKeys = state.events
             .filter { it.scopeId == scopeId }
-            .mapTo(HashSet()) { it.summary.trim() }
+            .map { memoryContentHash(it.summary, scopeId, HER_MEMORY_LAYER_L1) }
+            .toHashSet()
+        val pendingProposals = state.memoryProposals.count {
+            it.scopeId == scopeId && it.governanceStatus == HER_MEMORY_PROPOSAL_STATUS_PENDING
+        }
+        check(pendingProposals < HER_MEMORY_PROPOSAL_MAX_PER_SCOPE) { "proposal capacity exceeded" }
         var nextMemories = state.memories
         var nextEvents = state.events
         var nextRevisions = state.memoryRevisions
         var nextAudits = state.memoryRevisionTrimAudits
+        var nextEventsRevisions = state.eventRevisions
+        var nextProposals = state.memoryProposals
+        var nextEvidence = state.memoryEvidences
         var memorySlots = (HER_MEMORY_MAX_RECORDS - state.memories.size).coerceAtLeast(0)
         var eventSlots = (HER_EVENT_MAX_RECORDS - state.events.size).coerceAtLeast(0)
         for (draft in memories) {
             if (memorySlots <= 0) break
             val content = draft.content.trim()
-            if (content.isBlank() || content in existingMemoryTexts) continue
+            if (content.isBlank()) continue
+            val layer = draft.layer.takeIf { it in HER_MEMORY_LAYERS && it != HER_MEMORY_LAYER_L0 } ?: HER_MEMORY_LAYER_L1
+            val key = memoryNormalizedKey(content, scopeId, layer, normalizeMemoryKind(draft.kind))
+            if (content in existingMemoryKeys || key in existingMemoryKeys) continue
             val rawIds = (draft.sourceMessageIds + listOfNotNull(draft.sourceMessageId)).distinct()
             val source = state.resolveCommitSources(access, rawIds, scopeId)
             val memoryId = if (draft.id.isNotBlank() && state.memories.none { it.id == draft.id }) {
                 draft.id
             } else newHerId("mem")
+            val nature = draft.sourceNature.takeIf {
+                it in HER_MEMORY_SOURCE_NATURES && it != HER_MEMORY_SOURCE_USER_STATEMENT
+            } ?: HER_MEMORY_SOURCE_MODEL_INFERENCE
+            val proposal = HerMemoryProposal(
+                id = newHerId("prop"),
+                scopeId = scopeId,
+                targetType = HER_MEMORY_TARGET_MEMORY,
+                operation = HER_MEMORY_PROPOSAL_OP_CREATE,
+                layer = layer,
+                kind = normalizeMemoryKind(draft.kind),
+                content = content.take(HER_MEMORY_CONTENT_MAX),
+                sourceNature = nature,
+                sourceMessageId = source.primaryMessageId,
+                sourceMessageIds = source.messageIds,
+                sourceChannelId = source.channelId,
+                sourceConversationId = source.conversationId,
+                sources = source.sources,
+                occurredAt = draft.occurredAt,
+                extractedAt = draft.extractedAt ?: now,
+                importance = draft.importance.coerceIn(1, 5),
+                confidence = draft.confidence.coerceIn(0f, 1f),
+                baseInputRevision = state.stateRevision,
+                governanceStatus = HER_MEMORY_PROPOSAL_STATUS_ACCEPTED,
+                createdBy = "model",
+                createdAt = now,
+                decidedAt = now,
+                decidedBy = "automatic_candidate_admission",
+                contentHash = memoryContentHash(content, scopeId, layer),
+                normalizedKey = key,
+                evidenceSummary = "sources=${source.messageIds.size}"
+            )
             val memory = draft.copy(
                 id = memoryId,
                 kind = normalizeMemoryKind(draft.kind),
-                content = content.take(300),
+                content = content.take(HER_MEMORY_CONTENT_MAX),
                 importance = draft.importance.coerceIn(1, 5),
                 sourceMessageId = source.primaryMessageId,
                 occurredAt = draft.occurredAt,
@@ -1129,14 +1199,30 @@ internal class PrologueHerStateCoordinator(
                 supersededBy = null,
                 revokedAt = null,
                 createdAt = now,
-                updatedAt = now
+                updatedAt = now,
+                layer = layer,
+                lifecycle = HER_MEMORY_LIFECYCLE_CANDIDATE,
+                sourceNature = nature,
+                layerOrigin = "extraction",
+                lifecycleChangedAt = now,
+                contentHash = proposal.contentHash,
+                normalizedKey = key,
+                proposalId = proposal.id,
+                memoryVersion = 1
             )
-            existingMemoryTexts += content
+            existingMemoryKeys += content
+            existingMemoryKeys += key
             nextMemories = nextMemories + memory
+            nextProposals = nextProposals + proposal
+            nextEvidence = addMemoryEvidence(state, nextEvidence, source, role = "source", memoryIds = listOf(memory.id), now = now)
             val (revisions, audits) = appendMemoryRevision(
                 nextRevisions,
                 nextAudits,
-                memory.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, now, "extract"),
+                memory.toMemoryRevision(HER_MEMORY_REVISION_ACTION_ACCEPT, now, "proposal ${proposal.id}: candidate admission").copy(
+                    actor = "system",
+                    stateRevision = state.stateRevision + 1,
+                    proposalId = proposal.id
+                ),
                 now
             )
             nextRevisions = revisions
@@ -1146,16 +1232,49 @@ internal class PrologueHerStateCoordinator(
         for (draft in events) {
             if (eventSlots <= 0) break
             val summary = draft.summary.trim()
-            if (summary.isBlank() || summary in existingEventTexts) continue
+            if (summary.isBlank()) continue
+            val key = memoryContentHash(summary, scopeId, HER_MEMORY_LAYER_L1)
+            if (key in existingEventKeys) continue
             val rawIds = (draft.sourceMessageIds + listOfNotNull(draft.sourceMessageId)).distinct()
             val source = state.resolveCommitSources(access, rawIds, scopeId)
             val eventId = if (draft.id.isNotBlank() && state.events.none { it.id == draft.id }) {
                 draft.id
             } else newHerId("evt")
+            val nature = draft.sourceNature.takeIf {
+                it in HER_MEMORY_SOURCE_NATURES && it != HER_MEMORY_SOURCE_USER_STATEMENT
+            } ?: HER_MEMORY_SOURCE_MODEL_INFERENCE
+            val proposal = HerMemoryProposal(
+                id = newHerId("prop"),
+                scopeId = scopeId,
+                targetType = HER_MEMORY_TARGET_EVENT,
+                operation = HER_MEMORY_PROPOSAL_OP_CREATE,
+                layer = HER_MEMORY_LAYER_L1,
+                kind = "event",
+                content = summary.take(HER_MEMORY_CONTENT_MAX),
+                sourceNature = nature,
+                sourceMessageId = source.primaryMessageId,
+                sourceMessageIds = source.messageIds,
+                sourceChannelId = source.channelId,
+                sourceConversationId = source.conversationId,
+                sources = source.sources,
+                occurredAt = draft.occurredAt,
+                extractedAt = draft.extractedAt ?: now,
+                importance = draft.importance.coerceIn(1, 5),
+                confidence = draft.confidence.takeIf { it > 0f }?.coerceIn(0f, 1f) ?: 0.8f,
+                baseInputRevision = state.stateRevision,
+                governanceStatus = HER_MEMORY_PROPOSAL_STATUS_ACCEPTED,
+                createdBy = "model",
+                createdAt = now,
+                decidedAt = now,
+                decidedBy = "automatic_candidate_admission",
+                contentHash = key,
+                normalizedKey = key,
+                evidenceSummary = "sources=${source.messageIds.size}"
+            )
             val event = draft.copy(
                 id = eventId,
                 occurredAt = draft.occurredAt,
-                summary = summary.take(300),
+                summary = summary.take(HER_MEMORY_CONTENT_MAX),
                 importance = draft.importance.coerceIn(1, 5),
                 sourceMessageId = source.primaryMessageId,
                 scopeId = scopeId,
@@ -1168,10 +1287,23 @@ internal class PrologueHerStateCoordinator(
                     HER_PROVENANCE_APPROXIMATE
                 } else HER_PROVENANCE_UNKNOWN,
                 createdAt = now,
-                updatedAt = now
+                updatedAt = now,
+                lifecycle = HER_MEMORY_LIFECYCLE_CANDIDATE,
+                sourceNature = nature,
+                userConfirmed = false,
+                revokedAt = null,
+                supersededBy = null,
+                proposalId = proposal.id,
+                contentHash = key,
+                updatedByRevision = 1
             )
-            existingEventTexts += summary
+            existingEventKeys += key
             nextEvents = nextEvents + event
+            nextProposals = nextProposals + proposal
+            nextEventsRevisions = nextEventsRevisions + event.toEventRevision(
+                HER_MEMORY_REVISION_ACTION_EVENT_CREATE, now, "proposal ${proposal.id}: candidate admission", state.stateRevision + 1
+            )
+            nextEvidence = addMemoryEvidence(state, nextEvidence, source, role = "source", eventIds = listOf(event.id), now = now)
             eventSlots--
         }
         val nextCursors = if (cursorAt != null) {
@@ -1191,8 +1323,131 @@ internal class PrologueHerStateCoordinator(
             events = nextEvents,
             memoryRevisions = nextRevisions,
             memoryRevisionTrimAudits = nextAudits,
+            memoryProposals = nextProposals,
+            memoryEvidences = nextEvidence,
+            eventRevisions = nextEventsRevisions,
             memoryExtractionCursors = nextCursors
         )
+    }
+
+    suspend fun submitMemoryProposal(
+        access: HerAccessContext,
+        proposal: HerMemoryProposal,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateMemoryGovernance(
+        access = access,
+        reason = "memory.proposal.submit",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        check(proposal.scopeId == scopeId) { "proposal scope mismatch" }
+        if (proposal.idempotencyKey.isNotBlank() &&
+            state.memoryProposals.any { it.scopeId == scopeId && it.idempotencyKey == proposal.idempotencyKey }
+        ) return@updateMemoryGovernance state
+        check(state.memoryProposals.count { it.scopeId == scopeId } < HER_MEMORY_PROPOSAL_MAX_PER_SCOPE) {
+            "proposal capacity exceeded"
+        }
+        val normalized = proposal.copy(
+            scopeId = scopeId,
+            layer = proposal.layer.takeIf { it in HER_MEMORY_LAYERS && it != HER_MEMORY_LAYER_L0 } ?: HER_MEMORY_LAYER_L1,
+            governanceStatus = HER_MEMORY_PROPOSAL_STATUS_PENDING,
+            contentHash = memoryContentHash(proposal.content, scopeId, proposal.layer.takeIf { it in HER_MEMORY_LAYERS } ?: HER_MEMORY_LAYER_L1),
+            normalizedKey = memoryNormalizedKey(proposal.content, scopeId, proposal.layer.takeIf { it in HER_MEMORY_LAYERS } ?: HER_MEMORY_LAYER_L1, normalizeMemoryKind(proposal.kind)),
+            createdAt = now
+        )
+        state.copy(memoryProposals = state.memoryProposals + normalized)
+    }
+
+    suspend fun decideMemoryProposal(
+        access: HerAccessContext,
+        proposalId: String,
+        accept: Boolean,
+        reason: String = "",
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateMemoryGovernance(
+        access = access,
+        reason = "memory.proposal.decide",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        val proposal = state.memoryProposals.firstOrNull { it.id == proposalId && it.scopeId == scopeId }
+            ?: error("proposal not found")
+        if (proposal.governanceStatus != HER_MEMORY_PROPOSAL_STATUS_PENDING) return@updateMemoryGovernance state
+        val decided = proposal.copy(
+            governanceStatus = if (accept) HER_MEMORY_PROPOSAL_STATUS_ACCEPTED else HER_MEMORY_PROPOSAL_STATUS_REJECTED,
+            rejectionReason = if (accept) "" else reason,
+            decidedAt = now,
+            decidedBy = "user_or_governance"
+        )
+        var next = state.copy(
+            memoryProposals = state.memoryProposals.map { if (it.id == proposalId) decided else it }
+        )
+        if (accept) next = applyAcceptedProposal(next, decided, access, now)
+        next
+    }
+
+    suspend fun transitionMemoryLifecycle(
+        access: HerAccessContext,
+        memoryId: String,
+        lifecycle: String,
+        reason: String,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateMemoryGovernance(
+        access = access,
+        reason = "memory.lifecycle",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ -> transitionMemoryLifecycleInState(state, access, memoryId, lifecycle, reason, now) }
+
+    suspend fun revokeEvent(
+        access: HerAccessContext,
+        eventId: String,
+        reason: String,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateMemoryGovernance(
+        access = access,
+        reason = "event.revoke",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        val event = state.events.firstOrNull { it.id == eventId && it.scopeId == scopeId }
+            ?: error("event not found")
+        if (event.lifecycle == HER_MEMORY_LIFECYCLE_REVOKED) return@updateMemoryGovernance state
+        val updated = event.copy(
+            lifecycle = HER_MEMORY_LIFECYCLE_REVOKED,
+            revokedAt = now,
+            updatedAt = now,
+            updatedByRevision = event.updatedByRevision + 1
+        )
+        state.copy(
+            events = state.events.map { if (it.id == eventId) updated else it },
+            eventRevisions = (state.eventRevisions + updated.toEventRevision(
+                HER_MEMORY_REVISION_ACTION_EVENT_REVOKE, now, reason, state.stateRevision + 1
+            )).takeLast(2_000).let { revisions ->
+                // Keep per-event history bounded and the global list bounded.
+                val kept = revisions.filter { it.eventId in state.events.map { e -> e.id }.toSet() }
+                val perEvent = kept.groupBy { it.eventId }.flatMap { (_, list) ->
+                    list.takeLast(HER_EVENT_REVISION_MAX_PER_EVENT)
+                }
+                perEvent.takeLast(2_000)
+            }
+        )
+    }
+
+    suspend fun eraseMemory(
+        access: HerAccessContext,
+        memoryId: String,
+        reason: String = "user_erasure",
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult {
+        val result = updateMemoryGovernance(
+            access = access,
+            reason = "memory.erase",
+            requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+        ) { state, _ -> eraseMemoryFromState(state, access, memoryId, reason, now) }
+        if (result is HerStateCommitResult.Committed) {
+            withContext(NonCancellable) { storage.purgeBackups() }
+        }
+        return result
     }
 
     suspend fun upsertDiary(
@@ -1366,6 +1621,41 @@ internal class PrologueHerStateCoordinator(
         reason: String,
         requiredScopeType: String? = null,
         transform: (HerState, HerAccessContext) -> HerState
+    ): HerStateCommitResult = updateWithAccessInternal(
+        access = access,
+        expectedRevision = expectedRevision,
+        reason = reason,
+        requiredScopeType = requiredScopeType,
+        transform = transform,
+        governance = false
+    )
+
+    /**
+     * Governed memory/event/proposal mutations are emitted only by Coordinator
+     * APIs. Ordinary scoped writes cannot modify governance fields.
+     */
+    internal suspend fun updateMemoryGovernance(
+        access: HerAccessContext,
+        expectedRevision: Long? = null,
+        reason: String,
+        requiredScopeType: String? = null,
+        transform: (HerState, HerAccessContext) -> HerState
+    ): HerStateCommitResult = updateWithAccessInternal(
+        access = access,
+        expectedRevision = expectedRevision,
+        reason = reason,
+        requiredScopeType = requiredScopeType,
+        transform = transform,
+        governance = true
+    )
+
+    private suspend fun updateWithAccessInternal(
+        access: HerAccessContext,
+        expectedRevision: Long? = null,
+        reason: String,
+        requiredScopeType: String? = null,
+        transform: (HerState, HerAccessContext) -> HerState,
+        governance: Boolean
     ): HerStateCommitResult = mutex.withLock {
         val read = loadLocked()
         val current = state
@@ -1419,11 +1709,12 @@ internal class PrologueHerStateCoordinator(
         }
         val filled = fillNewRecordScopes(transformed, current, authorized)
         val normalized = filled.markUnavailableCognitionSources(targetScopeId)
-        validateOrdinaryScopeWrite(
+        validateScopeWrite(
             current = current,
             transformed = normalized,
             authorizedScopeId = targetScopeId,
-            channelType = channel.channelType
+            channelType = channel.channelType,
+            governance = governance
         )?.let { reason ->
             return@withLock HerStateCommitResult.PermissionDenied(reason)
         }
@@ -1505,6 +1796,444 @@ internal class PrologueHerStateCoordinator(
     }
 }
 
+private fun applyAcceptedProposal(
+    state: HerState,
+    proposal: HerMemoryProposal,
+    access: HerAccessContext,
+    now: Long
+): HerState {
+    val scopeId = proposal.scopeId
+    val sourceIds = (proposal.sourceMessageIds + listOfNotNull(proposal.sourceMessageId)).distinct()
+    val source = state.resolveCommitSources(access, sourceIds, scopeId)
+    val action = proposal.operation
+    if (proposal.targetType == HER_MEMORY_TARGET_EVENT) {
+        if (action == HER_MEMORY_PROPOSAL_OP_CREATE) {
+            val key = memoryContentHash(proposal.content, scopeId, HER_MEMORY_LAYER_L1)
+            if (state.events.any { it.scopeId == scopeId && it.contentHash == key && it.lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE }) return state
+            val eventId = proposal.targetMemoryId?.takeIf { it.isNotBlank() } ?: newHerId("evt")
+            val event = HerEvent(
+                id = eventId,
+                occurredAt = proposal.occurredAt,
+                summary = proposal.content.trim().take(HER_MEMORY_CONTENT_MAX),
+                importance = proposal.importance.coerceIn(1, 5),
+                sourceMessageId = source.primaryMessageId,
+                createdAt = now,
+                updatedAt = now,
+                scopeId = scopeId,
+                sourceChannelId = source.channelId,
+                sourceConversationId = source.conversationId,
+                sourceMessageIds = source.messageIds,
+                sources = source.sources,
+                extractedAt = proposal.extractedAt ?: now,
+                provenanceStatus = if (source.messageIds.isNotEmpty()) HER_PROVENANCE_APPROXIMATE else HER_PROVENANCE_UNKNOWN,
+                lifecycle = HER_MEMORY_LIFECYCLE_CANDIDATE,
+                sourceNature = proposal.sourceNature.takeIf { it in HER_MEMORY_SOURCE_NATURES } ?: HER_MEMORY_SOURCE_MODEL_INFERENCE,
+                userConfirmed = false,
+                proposalId = proposal.id,
+                contentHash = key,
+                updatedByRevision = 1
+            )
+            val evidence = addMemoryEvidence(state, state.memoryEvidences, source, "source", eventIds = listOf(event.id), now = now)
+            return state.copy(
+                events = state.events + event,
+                memoryEvidences = evidence,
+                eventRevisions = state.eventRevisions + event.toEventRevision(
+                    HER_MEMORY_REVISION_ACTION_EVENT_CREATE, now, "proposal ${proposal.id}", state.stateRevision + 1
+                )
+            )
+        }
+        val target = state.events.firstOrNull { it.scopeId == scopeId && it.id == proposal.targetMemoryId } ?: return state
+        return when (action) {
+            HER_MEMORY_PROPOSAL_OP_UPDATE -> {
+                val updated = target.copy(
+                    summary = proposal.content.trim().take(HER_MEMORY_CONTENT_MAX).ifBlank { target.summary },
+                    importance = proposal.importance.coerceIn(1, 5),
+                    updatedAt = now,
+                    updatedByRevision = target.updatedByRevision + 1
+                )
+                state.copy(
+                    events = state.events.map { if (it.id == target.id) updated else it },
+                    eventRevisions = state.eventRevisions + updated.toEventRevision(
+                        HER_MEMORY_REVISION_ACTION_EVENT_UPDATE, now, "proposal ${proposal.id}", state.stateRevision + 1
+                    )
+                )
+            }
+            HER_MEMORY_PROPOSAL_OP_REVOKE_EVENT -> state.copy(
+                events = state.events.map {
+                    if (it.id == target.id) it.copy(
+                        lifecycle = HER_MEMORY_LIFECYCLE_REVOKED, revokedAt = now, updatedAt = now,
+                        updatedByRevision = it.updatedByRevision + 1
+                    ) else it
+                }
+            )
+            else -> state
+        }
+    }
+    // MEMORY target
+    if (action == HER_MEMORY_PROPOSAL_OP_CREATE || action == HER_MEMORY_PROPOSAL_OP_SUPERSEDE) {
+        val key = memoryNormalizedKey(proposal.content, scopeId, proposal.layer, normalizeMemoryKind(proposal.kind))
+        if (state.memories.any { it.scopeId == scopeId && it.normalizedKey == key && it.lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE }) return state
+        val memoryId = proposal.targetMemoryId?.takeIf { id ->
+            action == HER_MEMORY_PROPOSAL_OP_CREATE && id.isNotBlank() && state.memories.none { it.id == id }
+        } ?: newHerId("mem")
+        val memory = HerMemory(
+            id = memoryId,
+            kind = normalizeMemoryKind(proposal.kind),
+            content = proposal.content.trim().take(HER_MEMORY_CONTENT_MAX),
+            importance = proposal.importance.coerceIn(1, 5),
+            sourceMessageId = source.primaryMessageId,
+            occurredAt = proposal.occurredAt,
+            scopeId = scopeId,
+            sourceChannelId = source.channelId,
+            sourceConversationId = source.conversationId,
+            sourceMessageIds = source.messageIds,
+            sources = source.sources,
+            extractedAt = proposal.extractedAt ?: now,
+            provenanceStatus = if (source.messageIds.isNotEmpty()) HER_PROVENANCE_APPROXIMATE else HER_PROVENANCE_UNKNOWN,
+            confidence = proposal.confidence.coerceIn(0f, 1f),
+            userConfirmed = false,
+            createdAt = now,
+            updatedAt = now,
+            layer = proposal.layer.takeIf { it in HER_MEMORY_LAYERS && it != HER_MEMORY_LAYER_L0 } ?: HER_MEMORY_LAYER_L1,
+            lifecycle = HER_MEMORY_LIFECYCLE_CANDIDATE,
+            sourceNature = proposal.sourceNature.takeIf { it in HER_MEMORY_SOURCE_NATURES } ?: HER_MEMORY_SOURCE_MODEL_INFERENCE,
+            layerOrigin = "proposal",
+            lifecycleChangedAt = now,
+            validUntil = proposal.validUntil,
+            contentHash = memoryContentHash(proposal.content, scopeId, proposal.layer),
+            normalizedKey = key,
+            proposalId = proposal.id,
+            memoryVersion = 1
+        )
+        var nextMemories = state.memories + memory
+        val supersededTargetId = if (action == HER_MEMORY_PROPOSAL_OP_SUPERSEDE) proposal.targetMemoryId else null
+        if (supersededTargetId != null) {
+            nextMemories = nextMemories.map {
+                if (it.id == supersededTargetId && it.scopeId == scopeId) {
+                    it.copy(
+                        lifecycle = HER_MEMORY_LIFECYCLE_SUPERSEDED,
+                        supersededBy = memory.id,
+                        updatedAt = now,
+                        lifecycleChangedAt = now,
+                        memoryVersion = it.memoryVersion + 1
+                    )
+                } else it
+            }
+        }
+        val evidence = addMemoryEvidence(state, state.memoryEvidences, source, "source", memoryIds = listOf(memory.id), now = now)
+        val (revisions, audits) = appendMemoryRevision(
+            state.memoryRevisions,
+            state.memoryRevisionTrimAudits,
+            memory.toMemoryRevision(HER_MEMORY_REVISION_ACTION_ACCEPT, now, "proposal ${proposal.id}: ${proposal.decidedBy}").copy(
+                actor = if (proposal.decidedBy.startsWith("user")) "user" else "system",
+                stateRevision = state.stateRevision + 1,
+                proposalId = proposal.id
+            ),
+            now
+        )
+        return state.copy(
+            memories = nextMemories,
+            memoryRevisions = revisions,
+            memoryRevisionTrimAudits = audits,
+            memoryEvidences = evidence
+        )
+    }
+    if (action == HER_MEMORY_PROPOSAL_OP_ERASE) {
+        return eraseMemoryFromState(state, access, proposal.targetMemoryId.orEmpty(), proposal.rejectionReason.ifBlank { "proposal erase" }, now)
+    }
+    val targetId = proposal.targetMemoryId ?: return state
+    val target = state.memories.firstOrNull { it.id == targetId && it.scopeId == scopeId } ?: return state
+    if (proposal.baseMemoryVersion != null && proposal.baseMemoryVersion != target.memoryVersion) {
+        error("proposal base memory version conflict")
+    }
+    val transitioned = when (action) {
+        HER_MEMORY_PROPOSAL_OP_UPDATE, HER_MEMORY_PROPOSAL_OP_MERGE -> target.copy(
+            content = if (proposal.content.isNotBlank()) proposal.content.trim().take(HER_MEMORY_CONTENT_MAX) else target.content,
+            kind = if (proposal.content.isNotBlank()) normalizeMemoryKind(proposal.kind) else target.kind,
+            importance = proposal.importance.coerceIn(1, 5),
+            layer = if (action == HER_MEMORY_PROPOSAL_OP_UPDATE && proposal.layer in HER_MEMORY_LAYERS) proposal.layer else target.layer,
+            mergedFromIds = if (action == HER_MEMORY_PROPOSAL_OP_MERGE) {
+                (target.mergedFromIds + proposal.conflictWithIds).filter { it.isNotBlank() && it != target.id }.distinct()
+            } else target.mergedFromIds,
+            updatedAt = now,
+            lifecycleChangedAt = now,
+            contentHash = memoryContentHash(
+                if (action == HER_MEMORY_PROPOSAL_OP_UPDATE) proposal.content.ifBlank { target.content } else target.content,
+                scopeId,
+                if (action == HER_MEMORY_PROPOSAL_OP_UPDATE && proposal.layer in HER_MEMORY_LAYERS) proposal.layer else target.layer
+            ),
+            normalizedKey = memoryNormalizedKey(
+                if (action == HER_MEMORY_PROPOSAL_OP_UPDATE) proposal.content.ifBlank { target.content } else target.content,
+                scopeId,
+                if (action == HER_MEMORY_PROPOSAL_OP_UPDATE && proposal.layer in HER_MEMORY_LAYERS) proposal.layer else target.layer,
+                if (action == HER_MEMORY_PROPOSAL_OP_UPDATE && proposal.content.isNotBlank()) normalizeMemoryKind(proposal.kind) else target.kind
+            ),
+            memoryVersion = target.memoryVersion + 1
+        )
+        HER_MEMORY_PROPOSAL_OP_DISPUTE -> target.copy(
+            lifecycle = HER_MEMORY_LIFECYCLE_DISPUTED,
+            conflictGroupId = proposal.conflictWithIds.firstOrNull() ?: proposal.id,
+            lifecycleChangedAt = now, updatedAt = now, memoryVersion = target.memoryVersion + 1
+        )
+        HER_MEMORY_PROPOSAL_OP_EXPIRE -> target.copy(
+            lifecycle = HER_MEMORY_LIFECYCLE_EXPIRED,
+            validUntil = proposal.validUntil ?: target.validUntil,
+            lifecycleChangedAt = now, updatedAt = now, memoryVersion = target.memoryVersion + 1
+        )
+        HER_MEMORY_PROPOSAL_OP_ARCHIVE -> target.copy(
+            lifecycle = HER_MEMORY_LIFECYCLE_ARCHIVED,
+            archivedAt = now, lifecycleChangedAt = now, updatedAt = now, memoryVersion = target.memoryVersion + 1
+        )
+        HER_MEMORY_PROPOSAL_OP_TIER -> target.copy(
+            layer = proposal.layer.takeIf { it in HER_MEMORY_LAYERS } ?: target.layer,
+            updatedAt = now, memoryVersion = target.memoryVersion + 1
+        )
+        else -> target
+    }
+    if (transitioned == target) return state
+    val actionName = when (action) {
+        HER_MEMORY_PROPOSAL_OP_UPDATE -> HER_MEMORY_REVISION_ACTION_UPDATE
+        HER_MEMORY_PROPOSAL_OP_MERGE -> HER_MEMORY_REVISION_ACTION_MERGE
+        HER_MEMORY_PROPOSAL_OP_DISPUTE -> HER_MEMORY_REVISION_ACTION_DISPUTE
+        HER_MEMORY_PROPOSAL_OP_EXPIRE -> HER_MEMORY_REVISION_ACTION_EXPIRE
+        HER_MEMORY_PROPOSAL_OP_ARCHIVE -> HER_MEMORY_REVISION_ACTION_ARCHIVE
+        HER_MEMORY_PROPOSAL_OP_TIER -> HER_MEMORY_REVISION_ACTION_TIER
+        else -> HER_MEMORY_REVISION_ACTION_ACCEPT
+    }
+    var nextMemories = state.memories.map { if (it.id == target.id) transitioned else it }
+    var nextRevisions = state.memoryRevisions
+    var nextAudits = state.memoryRevisionTrimAudits
+    if (action == HER_MEMORY_PROPOSAL_OP_MERGE) {
+        for (otherId in proposal.conflictWithIds.filter { it != target.id }) {
+            val other = nextMemories.firstOrNull { it.id == otherId && it.scopeId == scopeId } ?: continue
+            nextMemories = nextMemories.map {
+                if (it.id == otherId) it.copy(
+                    lifecycle = HER_MEMORY_LIFECYCLE_SUPERSEDED,
+                    supersededBy = target.id,
+                    lifecycleChangedAt = now, updatedAt = now, memoryVersion = it.memoryVersion + 1
+                ) else it
+            }
+        }
+    }
+    val (revisions, audits) = appendMemoryRevision(
+        nextRevisions, nextAudits,
+        transitioned.toMemoryRevision(actionName, now, "proposal ${proposal.id}").copy(
+            actor = "user",
+            stateRevision = state.stateRevision + 1,
+            proposalId = proposal.id
+        ),
+        now
+    )
+    return state.copy(
+        memories = nextMemories,
+        memoryRevisions = revisions,
+        memoryRevisionTrimAudits = audits
+    )
+}
+
+private fun transitionMemoryLifecycleInState(
+    state: HerState,
+    access: HerAccessContext,
+    memoryId: String,
+    lifecycle: String,
+    reason: String,
+    now: Long
+): HerState {
+    val scopeId = access.scopeId ?: error("missing private scope")
+    check(lifecycle in HER_MEMORY_LIFECYCLES) { "unknown lifecycle $lifecycle" }
+    val old = state.memories.firstOrNull { it.id == memoryId && it.scopeId == scopeId }
+        ?: error("memory not found")
+    check(canTransitionMemoryLifecycle(old.lifecycle, lifecycle)) {
+        "illegal lifecycle transition ${old.lifecycle} -> $lifecycle"
+    }
+    if (old.lifecycle == lifecycle) return state
+    val updated = old.copy(
+        lifecycle = lifecycle,
+        lifecycleChangedAt = now,
+        updatedAt = now,
+        revokedAt = if (lifecycle == HER_MEMORY_LIFECYCLE_REVOKED) now else old.revokedAt,
+        archivedAt = if (lifecycle == HER_MEMORY_LIFECYCLE_ARCHIVED) now else old.archivedAt,
+        supersededBy = if (lifecycle == HER_MEMORY_LIFECYCLE_SUPERSEDED) old.supersededBy ?: newHerId("mem") else old.supersededBy,
+        memoryVersion = old.memoryVersion + 1
+    )
+    val (revisions, audits) = appendMemoryRevision(
+        state.memoryRevisions,
+        state.memoryRevisionTrimAudits,
+        updated.toMemoryRevision(
+            when (lifecycle) {
+                HER_MEMORY_LIFECYCLE_REVOKED -> HER_MEMORY_REVISION_ACTION_REVOKE
+                HER_MEMORY_LIFECYCLE_SUPERSEDED -> HER_MEMORY_REVISION_ACTION_SUPERSEDE
+                HER_MEMORY_LIFECYCLE_EXPIRED -> HER_MEMORY_REVISION_ACTION_EXPIRE
+                HER_MEMORY_LIFECYCLE_ARCHIVED -> HER_MEMORY_REVISION_ACTION_ARCHIVE
+                HER_MEMORY_LIFECYCLE_DISPUTED -> HER_MEMORY_REVISION_ACTION_DISPUTE
+                HER_MEMORY_LIFECYCLE_ACTIVE -> HER_MEMORY_REVISION_ACTION_CONFIRM
+                else -> HER_MEMORY_REVISION_ACTION_UPDATE
+            },
+            now, reason
+        ).copy(actor = "user", stateRevision = state.stateRevision + 1),
+        now
+    )
+    return state.copy(
+        memories = state.memories.map { if (it.id == memoryId) updated else it },
+        memoryRevisions = revisions,
+        memoryRevisionTrimAudits = audits
+    )
+}
+
+private fun eraseMemoryFromState(
+    state: HerState,
+    access: HerAccessContext,
+    memoryId: String,
+    reason: String,
+    now: Long
+): HerState {
+    val scopeId = access.scopeId ?: error("missing private scope")
+    val target = state.memories.firstOrNull { it.id == memoryId && it.scopeId == scopeId }
+        ?: error("memory not found")
+    val sourceIds = (target.sourceMessageIds + listOfNotNull(target.sourceMessageId)).toSet()
+    val relatedEvidences = state.memoryEvidences.filter {
+        it.scopeId == scopeId && (memoryId in it.memoryIds || (sourceIds.isNotEmpty() && it.sourceId in sourceIds))
+    }
+    val relatedProposalIds = state.memoryProposals.filter {
+        it.scopeId == scopeId && (
+            it.targetMemoryId == memoryId ||
+                it.contentHash == target.contentHash ||
+                it.idempotencyKey.isNotBlank() && it.idempotencyKey == target.proposalId
+            )
+    }.mapTo(HashSet()) { it.id }
+    val relatedEventIds = state.events.filter {
+        it.scopeId == scopeId && (
+            it.sourceMessageIds.any { id -> id in sourceIds } ||
+                it.proposalId in relatedProposalIds
+            )
+    }.mapTo(HashSet()) { it.id }
+    return state.copy(
+        memories = state.memories.filterNot { it.id == memoryId },
+        memoryRevisions = state.memoryRevisions.filterNot { it.memoryId == memoryId },
+        memoryProposals = state.memoryProposals.filterNot { it.id in relatedProposalIds },
+        memoryEvidences = state.memoryEvidences.filterNot { it.id in relatedEvidences.map { e -> e.id }.toSet() },
+        events = state.events.filterNot { it.id in relatedEventIds },
+        eventRevisions = state.eventRevisions.filterNot { it.eventId in relatedEventIds },
+        messages = state.messages.map {
+            if (it.scopeId == scopeId && it.id in sourceIds) {
+                it.copy(content = "[已删除]", provenanceStatus = HER_PROVENANCE_QUARANTINED)
+            } else it
+        }
+    )
+}
+
+internal fun addMemoryEvidence(
+    state: HerState,
+    existing: List<HerMemoryEvidence>,
+    source: HerExtractionSource,
+    role: String,
+    memoryIds: List<String> = emptyList(),
+    eventIds: List<String> = emptyList(),
+    now: Long
+): List<HerMemoryEvidence> {
+    val messagesById = state.messages.associateBy { it.id }
+    var result = existing
+    for (messageId in source.messageIds) {
+        val message = messagesById[messageId] ?: continue
+        val scopeId = message.scopeId.ifBlank { source.channelId }
+        if (scopeId.isBlank()) continue
+        val hash = memoryContentHash(message.content, scopeId, message.role)
+        val existingEvidence = result.firstOrNull {
+            it.sourceId == messageId && it.scopeId == scopeId && it.contentHash == hash
+        }
+        if (existingEvidence != null) {
+            val merged = existingEvidence.copy(
+                memoryIds = (existingEvidence.memoryIds + memoryIds).distinct(),
+                eventIds = (existingEvidence.eventIds + eventIds).distinct()
+            )
+            result = result.map { if (it.id == existingEvidence.id) merged else it }
+        } else {
+            val scopeCount = result.count { it.scopeId == scopeId }
+            if (scopeCount >= HER_MEMORY_EVIDENCE_MAX_PER_SCOPE) {
+                val oldest = result.filter { it.scopeId == scopeId }.minByOrNull { it.createdAt } ?: continue
+                result = result.filterNot { it.id == oldest.id }
+            }
+            result = result + HerMemoryEvidence(
+                sourceId = messageId,
+                scopeId = scopeId,
+                channelId = message.channelId,
+                conversationId = message.conversationId,
+                role = message.role,
+                occurredAt = message.createdAt,
+                contentHash = hash,
+                excerpt = message.content.take(HER_MEMORY_EVIDENCE_EXCERPT_MAX),
+                memoryIds = memoryIds.distinct(),
+                eventIds = eventIds.distinct(),
+                createdAt = now
+            )
+        }
+    }
+    return result
+}
+
+internal fun HerEvent.toEventRevision(
+    action: String,
+    now: Long,
+    reason: String = "",
+    stateRevision: Long = 0L
+): HerEventRevision = HerEventRevision(
+    eventId = id,
+    scopeId = scopeId,
+    action = action,
+    summary = summary,
+    importance = importance,
+    occurredAt = occurredAt,
+    sourceMessageIds = sourceMessageIds,
+    sources = sources,
+    provenanceStatus = provenanceStatus,
+    userConfirmed = userConfirmed,
+    sourceNature = sourceNature,
+    lifecycle = lifecycle,
+    revokedAt = revokedAt,
+    reason = reason,
+    createdAt = now
+)
+
+internal fun canTransitionMemoryLifecycle(from: String, to: String): Boolean {
+    if (from == to) return true
+    return when (from) {
+        HER_MEMORY_LIFECYCLE_CANDIDATE -> to in setOf(
+            HER_MEMORY_LIFECYCLE_ACTIVE, HER_MEMORY_LIFECYCLE_REVOKED,
+            HER_MEMORY_LIFECYCLE_ARCHIVED, HER_MEMORY_LIFECYCLE_EXPIRED
+        )
+        HER_MEMORY_LIFECYCLE_ACTIVE -> to in setOf(
+            HER_MEMORY_LIFECYCLE_DISPUTED, HER_MEMORY_LIFECYCLE_SUPERSEDED,
+            HER_MEMORY_LIFECYCLE_REVOKED, HER_MEMORY_LIFECYCLE_EXPIRED,
+            HER_MEMORY_LIFECYCLE_ARCHIVED
+        )
+        HER_MEMORY_LIFECYCLE_DISPUTED -> to in setOf(
+            HER_MEMORY_LIFECYCLE_ACTIVE, HER_MEMORY_LIFECYCLE_SUPERSEDED,
+            HER_MEMORY_LIFECYCLE_REVOKED, HER_MEMORY_LIFECYCLE_EXPIRED,
+            HER_MEMORY_LIFECYCLE_ARCHIVED
+        )
+        HER_MEMORY_LIFECYCLE_SUPERSEDED -> to in setOf(
+            HER_MEMORY_LIFECYCLE_ARCHIVED, HER_MEMORY_LIFECYCLE_REVOKED
+        )
+        HER_MEMORY_LIFECYCLE_REVOKED -> to == HER_MEMORY_LIFECYCLE_ARCHIVED
+        HER_MEMORY_LIFECYCLE_EXPIRED -> to in setOf(
+            HER_MEMORY_LIFECYCLE_ARCHIVED, HER_MEMORY_LIFECYCLE_REVOKED
+        )
+        HER_MEMORY_LIFECYCLE_ARCHIVED -> false
+        else -> false
+    }
+}
+
+internal fun HerMemory.isRetrievableMemory(now: Long = System.currentTimeMillis()): Boolean =
+    lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE &&
+        revokedAt == null &&
+        supersededBy.isNullOrBlank() &&
+        (validUntil == null || validUntil > now)
+
+internal fun HerEvent.isRetrievableEvent(now: Long = System.currentTimeMillis()): Boolean =
+    lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE &&
+        revokedAt == null &&
+        supersededBy.isNullOrBlank()
+
 private fun managementAccessFailure(
     current: HerState,
     access: HerAccessContext,
@@ -1579,12 +2308,34 @@ private fun fillNewRecordScopes(
     )
 }
 
-private fun validateOrdinaryScopeWrite(
+private fun validateScopeWrite(
     current: HerState,
     transformed: HerState,
     authorizedScopeId: String,
-    channelType: String
+    channelType: String,
+    governance: Boolean
 ): String? {
+    if (transformed.memoryProposals != current.memoryProposals ||
+        transformed.memoryEvidences != current.memoryEvidences ||
+        transformed.eventRevisions != current.eventRevisions ||
+        transformed.memoryRevisionTrimAudits != current.memoryRevisionTrimAudits ||
+        transformed.sampleEvidence != current.sampleEvidence ||
+        transformed.qqInbox != current.qqInbox ||
+        transformed.qqOutbox != current.qqOutbox ||
+        transformed.qqGatewaySession != current.qqGatewaySession
+    ) {
+        if (!governance) return "governance/reliability fields require a controlled Coordinator API"
+    }
+    if (governance) {
+        if (transformed.sampleEvidence != current.sampleEvidence) return "sampleEvidence is management-only"
+        if (transformed.qqInbox != current.qqInbox || transformed.qqOutbox != current.qqOutbox ||
+            transformed.qqGatewaySession != current.qqGatewaySession
+        ) return "QQ reliability fields are management-only"
+    } else {
+        if (transformed.memoryProposals != current.memoryProposals) return "memory proposals are governance-only"
+        if (transformed.memoryEvidences != current.memoryEvidences) return "memory evidence is governance-only"
+        if (transformed.eventRevisions != current.eventRevisions) return "event revisions are governance-only"
+    }
     if (transformed.identity != current.identity) return "identity/binding/epoch fields are management-only"
     if (transformed.characterInstanceId != current.characterInstanceId) return "character instance is management-only"
     if (transformed.schemaVersion != current.schemaVersion) return "schema version is management-only"
@@ -1606,6 +2357,9 @@ private fun validateOrdinaryScopeWrite(
         validateScopedList("messages", current.messages, transformed.messages, { it.id }, { it.scopeId }, authorizedScopeId),
         validateScopedList("memories", current.memories, transformed.memories, { it.id }, { it.scopeId }, authorizedScopeId),
         validateScopedList("events", current.events, transformed.events, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("memoryProposals", current.memoryProposals, transformed.memoryProposals, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("memoryEvidences", current.memoryEvidences, transformed.memoryEvidences, { it.id }, { it.scopeId }, authorizedScopeId),
+        validateScopedList("eventRevisions", current.eventRevisions, transformed.eventRevisions, { it.id }, { it.scopeId }, authorizedScopeId),
         validateScopedList("diaries", current.diaries, transformed.diaries, { it.id }, { it.scopeId }, authorizedScopeId),
         validateScopedList("reflections", current.reflections, transformed.reflections, { it.id }, { it.scopeId }, authorizedScopeId),
         validateScopedList("selfVersions", current.selfVersions, transformed.selfVersions, { it.id }, { it.scopeId }, authorizedScopeId),
@@ -1660,11 +2414,17 @@ internal class PrologueHerStoreStateStorage(
 
     override suspend fun backup(prefix: String): Result<Unit> =
         PrologueHerStore.backupState(context, prefix).map { Unit }
+
+    override suspend fun purgeBackups(): Result<Unit> =
+        PrologueHerStore.purgeBackups(context)
 }
 
 internal object PrologueHerRuntime {
     @Volatile private var coordinator: PrologueHerStateCoordinator? = null
     @Volatile private var memoryManager: PrologueHerMemoryManager? = null
+    @Volatile private var taskStore: PrologueHerMemoryTaskStore? = null
+    @Volatile private var graphStore: PrologueHerMemoryGraphStore? = null
+    @Volatile private var modelGateway: PrologueHerModelGateway? = null
 
     fun coordinator(context: Context): PrologueHerStateCoordinator {
         coordinator?.let { return it }
@@ -1676,11 +2436,42 @@ internal object PrologueHerRuntime {
         }
     }
 
+    fun modelGateway(): PrologueHerModelGateway =
+        modelGateway ?: synchronized(this) {
+            modelGateway ?: PrologueHerModelGateway().also { modelGateway = it }
+        }
+
+    fun memoryTaskStore(context: Context): PrologueHerMemoryTaskStore {
+        taskStore?.let { return it }
+        val appContext = context.applicationContext ?: context
+        return synchronized(this) {
+            taskStore ?: PrologueHerMemoryTaskStore(
+                PrologueHerFileTaskStorage(PrologueHerMemoryWorkFiles.file(appContext))
+            ).also { taskStore = it }
+        }
+    }
+
+    fun memoryGraphStore(context: Context): PrologueHerMemoryGraphStore {
+        graphStore?.let { return it }
+        val appContext = context.applicationContext ?: context
+        return synchronized(this) {
+            graphStore ?: PrologueHerMemoryGraphStore(
+                PrologueHerGraphFileStorage(
+                    java.io.File(java.io.File(appContext.filesDir, "her"), "graph.enc")
+                )
+            ).also { graphStore = it }
+        }
+    }
+
     fun memoryManager(context: Context): PrologueHerMemoryManager {
         memoryManager?.let { return it }
         val sharedCoordinator = coordinator(context)
         return synchronized(this) {
-            memoryManager ?: PrologueHerMemoryManager(sharedCoordinator).also { memoryManager = it }
+            memoryManager ?: PrologueHerMemoryManager(
+                coordinator = sharedCoordinator,
+                taskStore = memoryTaskStore(context),
+                modelGateway = modelGateway()
+            ).also { memoryManager = it }
         }
     }
 }

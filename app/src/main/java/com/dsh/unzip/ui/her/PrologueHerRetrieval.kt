@@ -14,6 +14,9 @@ internal data class HerSelectedSamples(
 /**
  * 记忆 + 事件共同参与候选检索；向量可用时优先向量，否则关键词降级。
  */
+internal const val HER_RECALL_MIN_KEYWORD_RELEVANCE = 0.20f
+internal const val HER_RECALL_MIN_VECTOR_SIMILARITY = 0.55f
+
 internal object PrologueHerRetrieval {
     internal fun keywordScore(query: String, text: String): Float {
         if (query.isBlank() || text.isBlank()) return 0f
@@ -41,63 +44,14 @@ internal object PrologueHerRetrieval {
         query: String,
         queryVector: List<Float>?,
         now: Long = System.currentTimeMillis()
-    ): HerRecall {
-        val cache = PrologueHerStores.vectorCacheOrEmpty()
-        val model = state.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
-        val vectorOk = queryVector != null && queryVector.isNotEmpty() &&
-            cache.embeddingModel == model &&
-            (cache.dimension == 0 || cache.dimension == queryVector.size)
-
-        val memories = state.readableMemories(access)
-            .asSequence()
-            .filter { it.content.isNotBlank() && it.supersededBy.isNullOrBlank() && it.revokedAt == null }
-            .mapNotNull { memory ->
-                val keyword = keywordScore(query, memory.content)
-                val vector = if (vectorOk) {
-                    PrologueHerVector.vectorFor(
-                        cache, "memory", memory.id, PrologueHerVector.memoryHash(memory)
-                    )?.let { PrologueHerVector.cosine(queryVector!!, it) } ?: 0f
-                } else 0f
-                val semantic = if (vectorOk && vector != 0f) vector * 1.6f else 0f
-                val ageDays = ((now - (memory.occurredAt ?: memory.updatedAt)) / 86_400_000.0)
-                    .coerceAtLeast(0.0)
-                val recency = 1.0 / (1.0 + ageDays / 30.0)
-                val score = keyword * 1.5f + semantic +
-                    memory.importance * 0.12f +
-                    (if (memory.userConfirmed) 0.4f else 0f) +
-                    memory.confidence * 0.2f +
-                    recency * 0.15f
-                if (score <= 0f) null else memory to score.toFloat()
-            }
-            .sortedByDescending { it.second }
-            .map { it.first }
-            .take(6)
-            .toList()
-
-        val events = state.readableEvents(access)
-            .asSequence()
-            .filter { it.summary.isNotBlank() }
-            .mapNotNull { event ->
-                val keyword = keywordScore(query, event.summary)
-                val vector = if (vectorOk) {
-                    PrologueHerVector.vectorFor(
-                        cache, "event", event.id, PrologueHerVector.eventHash(event)
-                    )?.let { PrologueHerVector.cosine(queryVector!!, it) } ?: 0f
-                } else 0f
-                val semantic = if (vectorOk && vector != 0f) vector * 1.6f else 0f
-                val eventAt = event.occurredAt ?: event.extractedAt ?: event.updatedAt
-                val ageDays = ((now - eventAt) / 86_400_000.0).coerceAtLeast(0.0)
-                val recency = 1.0 / (1.0 + ageDays / 30.0)
-                val score = keyword * 1.4f + semantic + event.importance * 0.12f + recency * 0.25f
-                if (score <= 0f) null else event to score.toFloat()
-            }
-            .sortedByDescending { it.second }
-            .map { it.first }
-            .take(3)
-            .toList()
-
-        return HerRecall(memories = memories, events = events)
-    }
+    ): HerRecall = PrologueHerMemoryRecall.recall(
+        state = state,
+        access = access,
+        query = query,
+        queryVector = queryVector,
+        graphForScope = { scopeId -> PrologueHerStores.memoryGraphs[scopeId] },
+        now = now
+    )
 
     internal data class HerSampleSelection(
         val injected: List<HerDialogueSample> = emptyList(),
@@ -293,6 +247,10 @@ internal object PrologueHerRetrieval {
 internal object PrologueHerStores {
     @Volatile
     internal var vectorCache: HerVectorCache = HerVectorCache()
+
+    /** Scope-keyed derived graph cache; never written to the authoritative State. */
+    @Volatile
+    internal var memoryGraphs: Map<String, HerScopeMemoryGraph> = emptyMap()
 
     internal fun vectorCacheOrEmpty(): HerVectorCache = vectorCache
 }

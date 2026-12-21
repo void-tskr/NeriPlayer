@@ -29,6 +29,7 @@ internal class PrologueHerController(context: Context) {
     private val quarantineManager = PrologueHerQuarantineManager(coordinator)
     private val migrationAuditStore = PrologueHerStore.migrationAuditStore(appContext)
     private val backgroundMutex = Mutex()
+    @Volatile private var vectorEpoch: Long = 0L
     private val memoryManager by lazy { PrologueHerRuntime.memoryManager(appContext) }
     private var streamJob: Job? = null
 
@@ -69,9 +70,32 @@ internal class PrologueHerController(context: Context) {
         ) return
         scope.launch {
             backgroundMutex.withLock {
-                runCatching { backfillVectors(snapshot) }
+                val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: snapshot
+                val epoch = vectorEpoch
+                runCatching { backfillVectors(latest, epoch = epoch) }
             }
         }
+    }
+
+    /**
+     * Remove vectors for revoked/expired/superseded/deleted/out-of-scope records
+     * immediately in memory and persist the cleaned cache under the background lock.
+     */
+    private fun invalidateVectorIndex(newState: HerState) {
+        val current = PrologueHerStores.vectorCache
+        val cleaned = PrologueHerVectorBackfill.retainOnly(newState, current)
+        if (cleaned == current) return
+        vectorEpoch++
+        PrologueHerStores.vectorCache = cleaned
+        val epoch = vectorEpoch
+        scope.launch {
+            backgroundMutex.withLock {
+                if (epoch == vectorEpoch) {
+                    runCatching { PrologueHerStore.saveVectors(appContext, cleaned) }
+                }
+            }
+        }
+        scheduleVectorBackfill()
     }
 
     private fun load(force: Boolean = false) {
@@ -222,6 +246,7 @@ internal class PrologueHerController(context: Context) {
             is HerStateCommitResult.Committed -> {
                 state = result.state
                 error = null
+                invalidateVectorIndex(result.state)
             }
             is HerStateCommitResult.Conflict -> {
                 error = "状态已被其他操作更新，请重试"
@@ -380,9 +405,11 @@ internal class PrologueHerController(context: Context) {
             if (result is HerStateCommitResult.Committed) {
                 persistSecrets()
                 if (previousModel != cloud.embeddingModel) {
+                    vectorEpoch++
                     PrologueHerStores.vectorCache = HerVectorCache(embeddingModel = cloud.embeddingModel)
                     PrologueHerStore.clearVectors(appContext)
                 }
+                scheduleVectorBackfill()
             }
         }
     }
@@ -823,7 +850,7 @@ internal class PrologueHerController(context: Context) {
                 )
                 val projected = PrologueHerStateEngine.project(baseState.dynamicState, decision, now)
                 // decision.recall 现在真正控制记忆/事件是否注入正式回复。
-                val effectiveRecall = if (decision.recall) recall else HerRecall()
+                val effectiveRecall = if (!decision.recallExplicit || decision.recall) recall else HerRecall()
                 trace?.let {
                     it.decision = decision.toDebugDecision()
                     it.decisionRequest = decisionCall.request.map { message -> message.toDebugMessage() }
@@ -874,7 +901,7 @@ internal class PrologueHerController(context: Context) {
                 }
                 currentStage = "build_request"
                 // 第 2 次 LLM：正式回复，使用投影后的即时状态。
-                val messages = PrologueHerAi.buildFormalMessages(
+                val builtPrompt = PrologueHerAi.buildFormalMessagesBudgeted(
                     state = baseState,
                     query = trimmed,
                     userImages = emptyList(),
@@ -885,7 +912,10 @@ internal class PrologueHerController(context: Context) {
                     decision = decision,
                     access = access
                 )
+                val messages = builtPrompt.messages
                 trace?.let {
+                    it.promptBudget = builtPrompt.budget
+                    it.decisionPromptBudget = decisionCall.promptBudget
                     it.promptVersion = HER_PROMPT_VERSION
                     it.chatModel = baseState.settings.cloud.model
                     it.embeddingModel = baseState.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
@@ -1112,7 +1142,11 @@ internal class PrologueHerController(context: Context) {
     }
 
     /** 后台补算文档向量；不会为任何未通过 SamplePolicy 的样本建立缓存。 */
-    private suspend fun backfillVectors(snapshot: HerState, allowEmptySave: Boolean = true) {
+    private suspend fun backfillVectors(
+        snapshot: HerState,
+        allowEmptySave: Boolean = true,
+        epoch: Long = vectorEpoch
+    ) {
         val cloud = snapshot.settings.cloud
         if (!cloud.embeddingEnabled || cloud.embeddingModel.isBlank()) return
         val model = cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
@@ -1124,8 +1158,11 @@ internal class PrologueHerController(context: Context) {
         ) { texts ->
             PrologueHerVector.embedBatch(snapshot, apiKey, texts)
         }.getOrNull() ?: return
+        // A model switch/invalidation may happen while the network call is in flight.
+        if (epoch != vectorEpoch) return
         if (updated.entries.isEmpty() && !allowEmptySave) return
-        if (PrologueHerStore.saveVectors(appContext, updated)) {
+        val persisted = PrologueHerStore.saveVectors(appContext, updated)
+        if (persisted && epoch == vectorEpoch) {
             PrologueHerStores.vectorCache = updated
         }
     }
@@ -1339,7 +1376,8 @@ internal class PrologueHerController(context: Context) {
             val imported = withContext(Dispatchers.IO) {
                 runCatching {
                     appContext.contentResolver.openInputStream(uri)?.use { input ->
-                        PrologueHerStore.importZip(appContext, input)
+                        val target = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                        PrologueHerStore.importZip(appContext, input, target)
                     }
                 }.getOrNull()
             }
@@ -1371,10 +1409,12 @@ internal class PrologueHerController(context: Context) {
             loaded = true
             error = null
             withContext(Dispatchers.IO) {
+                vectorEpoch++
                 PrologueHerStore.clearVectors(appContext)
                 PrologueHerStores.vectorCache = HerVectorCache(
                     embeddingModel = result.state.settings.cloud.embeddingModel
                 )
+                scheduleVectorBackfill()
             }
             onDone(true, null)
         }
@@ -1407,7 +1447,10 @@ internal class PrologueHerController(context: Context) {
                     return@launch
                 }
             }
-            val imported = PrologueHerStore.importZip(appContext, input)
+            val imported = PrologueHerStore.importZip(
+                appContext, input,
+                (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+            )
             if (imported == null) {
                 onDone(false, "导入失败：不是有效的她资料包")
                 return@launch
@@ -1436,10 +1479,12 @@ internal class PrologueHerController(context: Context) {
             loaded = true
             error = null
             withContext(Dispatchers.IO) {
+                vectorEpoch++
                 PrologueHerStore.clearVectors(appContext)
                 PrologueHerStores.vectorCache = HerVectorCache(
                     embeddingModel = result.state.settings.cloud.embeddingModel
                 )
+                scheduleVectorBackfill()
             }
             onDone(true, null)
         }
