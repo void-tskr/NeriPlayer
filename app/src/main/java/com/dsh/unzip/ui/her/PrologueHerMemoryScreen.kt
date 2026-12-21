@@ -40,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -222,16 +223,19 @@ internal fun formatHerMemoryTime(epochMillis: Long?): String? {
 @Composable
 internal fun HerMemoryTab(
     controller: PrologueHerController,
-    query: String,
-    onQueryChange: (String) -> Unit,
-    kind: String,
-    onKindChange: (String) -> Unit,
-    status: String,
-    onStatusChange: (String) -> Unit,
+    queryState: MutableState<String>,
+    kindState: MutableState<String>,
+    statusState: MutableState<String>,
     onOpenLayer: (String) -> Unit,
     onOpenMemory: (String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val query = queryState.value
+    val kind = kindState.value
+    val status = statusState.value
+    val onQueryChange: (String) -> Unit = { queryState.value = it }
+    val onKindChange: (String) -> Unit = { kindState.value = it }
+    val onStatusChange: (String) -> Unit = { statusState.value = it }
     val state = controller.state
     val busy = controller.busyLabel != null || controller.streaming
     val stats = herMemoryStats(state.memories)

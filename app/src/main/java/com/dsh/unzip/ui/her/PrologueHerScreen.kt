@@ -74,6 +74,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -116,10 +117,10 @@ internal fun PrologueHerScreen(
     val controller = remember { PrologueHerController(context) }
     var tabIndex by rememberSaveable { mutableIntStateOf(HerTab.Chat.ordinal) }
     var subpage by rememberSaveable { mutableStateOf<String?>(null) }
-    var input by rememberSaveable { mutableStateOf("") }
-    var memoryQuery by rememberSaveable { mutableStateOf("") }
-    var memoryKind by rememberSaveable { mutableStateOf(HER_MEMORY_FILTER_ALL) }
-    var memoryStatus by rememberSaveable { mutableStateOf(HER_MEMORY_FILTER_ALL) }
+    val inputState = rememberSaveable { mutableStateOf("") }
+    val memoryQueryState = rememberSaveable { mutableStateOf("") }
+    val memoryKindState = rememberSaveable { mutableStateOf(HER_MEMORY_FILTER_ALL) }
+    val memoryStatusState = rememberSaveable { mutableStateOf(HER_MEMORY_FILTER_ALL) }
     var confirmClear by remember { mutableStateOf(false) }
     val tab = HerTab.entries.getOrElse(tabIndex) { HerTab.Chat }
     val imeVisible = WindowInsets.isImeVisible
@@ -167,10 +168,10 @@ internal fun PrologueHerScreen(
     LaunchedEffect(entryToken) {
         tabIndex = HerTab.Chat.ordinal
         subpage = null
-        input = ""
-        memoryQuery = ""
-        memoryKind = HER_MEMORY_FILTER_ALL
-        memoryStatus = HER_MEMORY_FILTER_ALL
+        inputState.value = ""
+        memoryQueryState.value = ""
+        memoryKindState.value = HER_MEMORY_FILTER_ALL
+        memoryStatusState.value = HER_MEMORY_FILTER_ALL
         confirmClear = false
     }
     LaunchedEffect(controller.loaded, controller.state.settings.backgroundEnabled) {
@@ -213,16 +214,6 @@ internal fun PrologueHerScreen(
                     when (tab) {
                         HerTab.Chat -> HerChatTab(
                             controller = controller,
-                            input = input,
-                            onInputChange = { input = it },
-                            onSend = {
-                                val text = input
-                                if (text.isNotBlank()) {
-                                    input = ""
-                                    controller.sendMessage(text)
-                                }
-                            },
-                            onStop = { controller.stopStreaming() },
                             onOpenAiSettings = {
                                 tabIndex = HerTab.Settings.ordinal
                                 subpage = "ai"
@@ -234,12 +225,9 @@ internal fun PrologueHerScreen(
                         )
                         HerTab.Memory -> HerMemoryTab(
                             controller = controller,
-                            query = memoryQuery,
-                            onQueryChange = { memoryQuery = it },
-                            kind = memoryKind,
-                            onKindChange = { memoryKind = it },
-                            status = memoryStatus,
-                            onStatusChange = { memoryStatus = it },
+                            queryState = memoryQueryState,
+                            kindState = memoryKindState,
+                            statusState = memoryStatusState,
                             onOpenLayer = { layerId -> subpage = herMemoryLayerRoute(layerId) },
                             onOpenMemory = { memoryId -> subpage = herMemoryDetailRoute(memoryId) }
                         )
@@ -252,16 +240,7 @@ internal fun PrologueHerScreen(
                 HerBottomChrome(
                     controller = controller,
                     tab = tab,
-                    input = input,
-                    onInputChange = { input = it },
-                    onSend = {
-                        val text = input
-                        if (text.isNotBlank()) {
-                            input = ""
-                            controller.sendMessage(text)
-                        }
-                    },
-                    onStop = { controller.stopStreaming() },
+                    inputState = inputState,
                     imeVisible = imeVisible,
                     dockExternal = externalDock,
                     onSelectTab = { selected ->
@@ -359,10 +338,7 @@ private fun HerHeader(
 private fun HerBottomChrome(
     controller: PrologueHerController,
     tab: HerTab,
-    input: String,
-    onInputChange: (String) -> Unit,
-    onSend: () -> Unit,
-    onStop: () -> Unit,
+    inputState: MutableState<String>,
     imeVisible: Boolean,
     dockExternal: Boolean,
     onSelectTab: (HerTab) -> Unit
@@ -373,14 +349,7 @@ private fun HerBottomChrome(
             .imePadding()
     ) {
         if (tab == HerTab.Chat) {
-            HerComposer(
-                input = input,
-                onInputChange = onInputChange,
-                onSend = onSend,
-                onStop = onStop,
-                streaming = controller.streaming,
-                enabled = !controller.streaming
-            )
+            HerComposer(controller = controller, inputState = inputState)
         }
         if (!imeVisible) {
             if (dockExternal) {
@@ -404,14 +373,20 @@ private fun HerBottomChrome(
 
 @Composable
 private fun HerComposer(
-    input: String,
-    onInputChange: (String) -> Unit,
-    onSend: () -> Unit,
-    onStop: () -> Unit,
-    streaming: Boolean,
-    enabled: Boolean
+    controller: PrologueHerController,
+    inputState: MutableState<String>
 ) {
     val colors = MaterialTheme.colorScheme
+    val input = inputState.value
+    val streaming = controller.streaming
+    val enabled = !streaming
+    val onSend = {
+        val text = inputState.value
+        if (text.isNotBlank()) {
+            inputState.value = ""
+            controller.sendMessage(text)
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -424,7 +399,7 @@ private fun HerComposer(
     ) {
         BasicTextField(
             value = input,
-            onValueChange = onInputChange,
+            onValueChange = { inputState.value = it },
             modifier = Modifier.weight(1f).padding(vertical = 8.dp),
             enabled = enabled,
             maxLines = 4,
@@ -454,7 +429,7 @@ private fun HerComposer(
                 .clickable(
                     enabled = streaming || (enabled && input.isNotBlank()),
                     role = Role.Button,
-                    onClick = { if (streaming) onStop() else onSend() }
+                    onClick = { if (streaming) controller.stopStreaming() else onSend() }
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -471,10 +446,6 @@ private fun HerComposer(
 @Composable
 private fun HerChatTab(
     controller: PrologueHerController,
-    input: String,
-    onInputChange: (String) -> Unit,
-    onSend: () -> Unit,
-    onStop: () -> Unit,
     onOpenAiSettings: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
