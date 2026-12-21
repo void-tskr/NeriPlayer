@@ -252,7 +252,7 @@ class PrologueHerV16MemoryTest {
         assertEquals(target.identity.bindings, imported.identity.bindings)
         assertEquals(listOf("msg-a", "msg-b", "msg-g"), imported.messages.map { it.id })
         val scopes = imported.memories.associate { it.id to it.scopeId }
-        assertEquals(3, scopes.values.toSet().size, "源 Scope 绝不能合并")
+        assertEquals("源 Scope 绝不能合并", 3, scopes.values.toSet().size)
         assertTrue(scopes.values.none { it.isBlank() })
         assertTrue(scopes["mem-a"] != scopes["mem-b"])
         assertTrue(scopes["mem-g"] != scopes["mem-a"] && scopes["mem-g"] != scopes["mem-b"])
@@ -306,9 +306,10 @@ class PrologueHerV16MemoryTest {
         if (direct.edges.isNotEmpty()) {
             assertEquals(direct.edges.first().weight, ticked.edges.first().weight, 0.0001f)
         }
-        val bad = graph.copy(edges = graph.edges + graph.edges.firstOrNull()?.copy(
+        val badEdge = graph.edges.firstOrNull()?.copy(
             scopeId = scopeB, toMemoryId = "b1"
-        ) ?: HerMemoryGraphEdge(scopeId = scopeB, fromMemoryId = "a1", toMemoryId = "b1"))
+        ) ?: HerMemoryGraphEdge(scopeId = scopeB, fromMemoryId = "a1", toMemoryId = "b1")
+        val bad = graph.copy(edges = graph.edges + badEdge)
         assertNotNull(PrologueHerMemoryGraph.validate(bad))
         val spread = PrologueHerMemoryGraph.spread(graph, mapOf("a1" to 1f))
         assertFalse("b1" in spread.activation)
