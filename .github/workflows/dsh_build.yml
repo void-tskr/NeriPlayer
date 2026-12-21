@@ -7,31 +7,188 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  final-verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           submodules: recursive
+
       - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
-      - name: Compile Debug and Release
-        run: ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin -PallowUnsignedRelease=true --no-daemon --stacktrace
-      - name: Run Phase 1 unit tests
-        run: ./gradlew :app:testDebugUnitTest --tests 'com.dsh.unzip.ui.her.*' --no-daemon --stacktrace
+
+      - name: Ensure Android NDK
+        run: |
+          set -e
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_ROOT/ndk/28.2.13676358" ]; then
+            echo "NDK already present: $SDK_ROOT/ndk/28.2.13676358"
+            exit 0
+          fi
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT" -path '*/cmdline-tools/*/bin/sdkmanager' -type f 2>/dev/null | sort -V | tail -1)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found; relying on existing Android SDK/NDK"
+            exit 0
+          fi
+          yes | "$SDKMANAGER" "ndk;28.2.13676358" > /tmp/ndk-install.log 2>&1 || {
+            tail -80 /tmp/ndk-install.log
+            exit 1
+          }
+
+      - name: Run full-repository JVM unit tests
+        id: full_tests
+        shell: bash
+        run: |
+          set +e
+          ./gradlew \
+            :app:testDebugUnitTest \
+            :common:testDebugUnitTest \
+            :database:testDebugUnitTest \
+            :download:logic:testDebugUnitTest \
+            :download:runtime:testDebugUnitTest \
+            :listentogether:testDebugUnitTest \
+            :local:testDebugUnitTest \
+            :ltwlan:testDebugUnitTest \
+            :lyrics:testDebugUnitTest \
+            :model:testDebugUnitTest \
+            :network:testDebugUnitTest \
+            :platform:testDebugUnitTest \
+            :playback:logic:testDebugUnitTest \
+            :playback:runtime:testDebugUnitTest \
+            :sync:testDebugUnitTest \
+            --no-daemon --stacktrace
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Run build-logic JVM tests
+        id: build_logic_tests
+        shell: bash
+        run: |
+          set +e
+          ./gradlew -p build-logic test --no-daemon --stacktrace
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Summarize test XML
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          python3 - <<'PY' | tee artifacts/test-summary.txt
+          import glob, xml.etree.ElementTree as ET
+          files = sorted(glob.glob('**/build/test-results/**/TEST-*.xml', recursive=True))
+          tests = failures = errors = skipped = 0
+          failed_cases = []
+          for path in files:
+              root = ET.parse(path).getroot()
+              tests += int(root.attrib.get('tests', 0))
+              failures += int(root.attrib.get('failures', 0))
+              errors += int(root.attrib.get('errors', 0))
+              skipped += int(root.attrib.get('skipped', 0))
+              for case in root.findall('.//testcase'):
+                  bad = case.find('failure')
+                  if bad is None:
+                      bad = case.find('error')
+                  if bad is not None:
+                      failed_cases.append(f"{case.attrib.get('classname','')}.{case.attrib.get('name','')}: {(bad.attrib.get('message','') or '').splitlines()[0] if (bad.attrib.get('message','') or '').splitlines() else bad.attrib.get('type','')}")
+          print(f"xml_files={len(files)} tests={tests} failures={failures} errors={errors} skipped={skipped}")
+          for item in failed_cases:
+              print(f"FAILED: {item}")
+          PY
+
+      - name: Build full Debug APK
+        id: debug_build
+        shell: bash
+        run: |
+          set +e
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Build full Release APK
+        id: release_build
+        shell: bash
+        run: |
+          set +e
+          ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --no-daemon --stacktrace
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Inspect APKs and signing
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          set +e
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          AAPT2="$(find "$SDK_ROOT/build-tools" -type f -name aapt2 2>/dev/null | sort -V | tail -1)"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -1)"
+          {
+            echo "SDK_ROOT=$SDK_ROOT"
+            echo "AAPT2=$AAPT2"
+            echo "APKSIGNER=$APKSIGNER"
+            find app/build/outputs/apk -type f -name '*.apk' 2>/dev/null | sort | while read -r apk; do
+              echo "=== APK: $apk ==="
+              sha256sum "$apk"
+              unzip -l "$apk" | grep -E 'AndroidManifest.xml|classes.*\.dex|lib/arm64-v8a/' | head -20
+              if [ -n "$AAPT2" ]; then
+                "$AAPT2" dump badging "$apk" 2>&1 | grep -E "^package:|^sdkVersion:|^targetSdkVersion:|^application-label" || true
+              fi
+              if [ -n "$APKSIGNER" ]; then
+                "$APKSIGNER" verify --print-certs "$apk" 2>&1
+                echo "APKSIGNER_EXIT=$?"
+              fi
+            done
+          } | tee artifacts/apk-info.txt
+          find app/build/outputs/apk -type f -name '*.apk' -print0 2>/dev/null | xargs -0 -r sha256sum | tee artifacts/apk-sha256.txt
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: app-unit-test-reports
+          name: final-verification-test-reports
           path: |
-            app/build/test-results/testDebugUnitTest/**
-            app/build/reports/tests/testDebugUnitTest/**
+            **/build/test-results/**
+            **/build/reports/tests/**
+            artifacts/test-summary.txt
+          if-no-files-found: warn
+
+      - name: Upload APKs and build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-verification-apks
+          path: |
+            app/build/outputs/apk/**/*.apk
+            artifacts/apk-info.txt
+            artifacts/apk-sha256.txt
+          if-no-files-found: warn
+
+      - name: Fail on verification failures
+        if: always()
+        shell: bash
+        run: |
+          echo "full_tests_exit=${{ steps.full_tests.outputs.exit_code }}"
+          echo "build_logic_tests_exit=${{ steps.build_logic_tests.outputs.exit_code }}"
+          echo "debug_build_exit=${{ steps.debug_build.outputs.exit_code }}"
+          echo "release_build_exit=${{ steps.release_build.outputs.exit_code }}"
+          test "${{ steps.full_tests.outputs.exit_code }}" = "0"
+          test "${{ steps.build_logic_tests.outputs.exit_code }}" = "0"
+          test "${{ steps.debug_build.outputs.exit_code }}" = "0"
+          test "${{ steps.release_build.outputs.exit_code }}" = "0"
