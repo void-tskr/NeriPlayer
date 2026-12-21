@@ -594,6 +594,147 @@ class PrologueHerPhase5MemoryTest {
     }
 
     @Test
+    fun `overlong earliest message is fully chunked before cursor advances`() = runTest {
+        val state = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val longContent = "A".repeat(9_000)
+        addMessages(coordinator, access, listOf(
+            HerChatMessage(
+                id = "long",
+                content = longContent,
+                createdAt = 1L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        ))
+        val prompts = ArrayList<String>()
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, prompt, _ ->
+            prompts += prompt
+            """{"memories":[],"events":[]}"""
+        }
+        val expectedChunks = HerChatMessage(id = "long", content = longContent).splitForExtraction()
+        assertTrue(expectedChunks.size > 1)
+
+        val outcome = manager.extract(access, "key", force = true)
+
+        assertTrue(outcome.committed)
+        val cursor = snapshot(coordinator).memoryExtractionCursors.single()
+        assertEquals("long", cursor.lastExtractedMessageId)
+        assertEquals(1L, cursor.lastExtractedMessageAt)
+        assertEquals(expectedChunks.size, prompts.size)
+        expectedChunks.forEach { chunk ->
+            assertTrue(prompts.any { it.contains(chunk.content) })
+        }
+        assertTrue(prompts.all { "[long]" in it })
+    }
+
+    @Test
+    fun `normal messages after overlong message are processed in the same batch`() = runTest {
+        val state = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val longContent = "B".repeat(9_000)
+        val normalMessages = (1..5).map { index ->
+            HerChatMessage(
+                id = "n$index",
+                content = "normal-$index",
+                createdAt = (index + 1).toLong(),
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        }
+        addMessages(coordinator, access, listOf(
+            HerChatMessage(
+                id = "long",
+                content = longContent,
+                createdAt = 1L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        ) + normalMessages)
+        val prompts = ArrayList<String>()
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, prompt, _ ->
+            prompts += prompt
+            """{"memories":[],"events":[]}"""
+        }
+        val expectedChunks = HerChatMessage(id = "long", content = longContent).splitForExtraction()
+
+        val outcome = manager.extract(access, "key", force = false)
+
+        assertTrue(outcome.committed)
+        val cursor = snapshot(coordinator).memoryExtractionCursors.single()
+        assertEquals("n5", cursor.lastExtractedMessageId)
+        assertEquals(6L, cursor.lastExtractedMessageAt)
+        assertEquals(expectedChunks.size + 1, prompts.size)
+        expectedChunks.forEach { chunk ->
+            assertTrue(prompts.any { it.contains(chunk.content) })
+        }
+        val restPrompt = prompts.last()
+        normalMessages.forEach { message -> assertTrue("[${message.id}]" in restPrompt) }
+    }
+
+    @Test
+    fun `cursor does not pass a second overlong message`() = runTest {
+        val state = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val longContent = "C".repeat(9_000)
+        addMessages(coordinator, access, listOf(
+            HerChatMessage(
+                id = "long1",
+                content = longContent,
+                createdAt = 1L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            ),
+            HerChatMessage(
+                id = "long2",
+                content = longContent,
+                createdAt = 2L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            ),
+            HerChatMessage(
+                id = "n1",
+                content = "normal-1",
+                createdAt = 3L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        ))
+        val prompts = ArrayList<String>()
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, prompt, _ ->
+            prompts += prompt
+            """{"memories":[],"events":[]}"""
+        }
+
+        assertTrue(manager.extract(access, "key", force = true).committed)
+        val afterFirst = snapshot(coordinator).memoryExtractionCursors.single()
+        assertEquals("long1", afterFirst.lastExtractedMessageId)
+        assertTrue(prompts.none { "[long2]" in it })
+        assertTrue(prompts.none { "[n1]" in it })
+
+        assertTrue(manager.extract(access, "key", force = true).committed)
+        val afterSecond = snapshot(coordinator).memoryExtractionCursors.single()
+        assertEquals("n1", afterSecond.lastExtractedMessageId)
+        assertTrue(prompts.any { "[long2]" in it })
+        assertTrue(prompts.any { "[n1]" in it })
+    }
+
+    @Test
     fun `missing or wrong typed arrays and invalid json do not advance cursor`() = runTest {
         val state = bootstrap()
         val coordinator = PrologueHerStateCoordinator(FakeStorage(state))

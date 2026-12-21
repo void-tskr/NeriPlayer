@@ -6,6 +6,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 internal const val HER_COGNITION_CONTEXT_MAX_CHARS = 1_200
+internal const val HER_EXTRACTION_TRANSCRIPT_MAX_CHARS = 8_000
 internal const val HER_COGNITION_ITEM_MAX_CHARS = 400
 
 internal data class HerDiaryPromptInput(
@@ -172,7 +173,7 @@ internal object PrologueHerScopePrompt {
             for (message in batchMessages) {
                 val line = lineFor(message)
                 val separator = if (selected.isEmpty()) 0 else 1
-                if (length + separator + line.length > 8_000) break
+                if (length + separator + line.length > HER_EXTRACTION_TRANSCRIPT_MAX_CHARS) break
                 selected += message
                 length += separator + line.length
             }
@@ -205,7 +206,7 @@ internal object PrologueHerScopePrompt {
                 for (message in candidates.asReversed()) {
                     val line = lineFor(message)
                     val separator = if (reversed.isEmpty()) 0 else 1
-                    if (length + separator + line.length > 8_000) break
+                    if (length + separator + line.length > HER_EXTRACTION_TRANSCRIPT_MAX_CHARS) break
                     reversed += message
                     length += separator + line.length
                 }
@@ -215,7 +216,7 @@ internal object PrologueHerScopePrompt {
                 for (message in candidates) {
                     val line = lineFor(message)
                     val separator = if (selected.isEmpty()) 0 else 1
-                    if (length + separator + line.length > 8_000) break
+                    if (length + separator + line.length > HER_EXTRACTION_TRANSCRIPT_MAX_CHARS) break
                     selected += message
                     length += separator + line.length
                 }

@@ -66,6 +66,27 @@ internal fun HerMemoryExtractionCursor?.isBeforeExtractionPosition(
             messageId > lastExtractedMessageId.orEmpty())
 }
 
+internal fun HerChatMessage.extractionTranscriptLineLength(): Int {
+    val prefix = "[$id] ".length +
+        (if (role == "user") "用户" else "她").length + 1
+    return prefix + content.length
+}
+
+/**
+ * Splits an overlong message into complete chunks that each fit the extraction
+ * transcript budget. No content is discarded; the same source message id is kept
+ * on every chunk so provenance remains attached to the original message.
+ */
+internal fun HerChatMessage.splitForExtraction(
+    maxChars: Int = HER_EXTRACTION_TRANSCRIPT_MAX_CHARS
+): List<HerChatMessage> {
+    val prefix = "[$id] ".length +
+        (if (role == "user") "用户" else "她").length + 1
+    val maxContent = (maxChars - prefix).coerceAtLeast(1)
+    if (content.length <= maxContent) return listOf(this)
+    return content.chunked(maxContent).map { copy(content = it) }
+}
+
 /** Appends a revision and applies the bounded revision retention policy. */
 internal fun appendMemoryRevision(
     revisions: List<HerMemoryRevision>,
@@ -291,51 +312,100 @@ internal class PrologueHerMemoryManager(
                 message = if (force) "没有可整理的对话" else null
             )
         }
-        val promptInput = PrologueHerScopePrompt.extractionInput(
-            state = state,
-            access = access,
-            auto = !force,
-            query = "",
-            batchMessages = batch
-        )
-        if (promptInput.transcript.isBlank()) {
-            return@withLock HerMemoryExtractionOutcome(
-                skipped = true,
-                message = if (force) "没有可整理的对话" else null
-            )
-        }
-        val raw = try {
-            complete(
-                state,
-                apiKey,
-                extractionSystemPrompt(),
-                buildExtractionPrompt(promptInput),
-                1_100
-            )
+        val first = batch.first()
+        val oversized = first.extractionTranscriptLineLength() >
+            HER_EXTRACTION_TRANSCRIPT_MAX_CHARS
+        val drafts = ArrayList<HerMemoryExtractionDraft>()
+        var lastProcessed: HerChatMessage? = null
+        try {
+            if (oversized) {
+                // Process every chunk of the overlong message before moving the cursor.
+                for (chunk in first.splitForExtraction()) {
+                    val chunkInput = PrologueHerScopePrompt.extractionInput(
+                        state = state,
+                        access = access,
+                        auto = !force,
+                        query = "",
+                        batchMessages = listOf(chunk)
+                    )
+                    if (chunkInput.transcript.isBlank()) {
+                        return@withLock HerMemoryExtractionOutcome(
+                            skipped = true,
+                            message = if (force) "没有可整理的对话" else null
+                        )
+                    }
+                    val draft = completeAndParse(state, apiKey, chunkInput, access, now)
+                        ?: return@withLock HerMemoryExtractionOutcome(
+                            message = "整理失败：返回格式不正确"
+                        )
+                    drafts += draft
+                }
+                lastProcessed = first
+                // Continue with the rest of this batch when possible. The cursor then
+                // points to the last message actually included in a successful prompt.
+                val rest = batch.drop(1)
+                if (rest.isNotEmpty()) {
+                    val restInput = PrologueHerScopePrompt.extractionInput(
+                        state = state,
+                        access = access,
+                        auto = !force,
+                        query = "",
+                        batchMessages = rest
+                    )
+                    if (restInput.transcript.isNotBlank()) {
+                        val draft = completeAndParse(state, apiKey, restInput, access, now)
+                            ?: return@withLock HerMemoryExtractionOutcome(
+                                message = "整理失败：返回格式不正确"
+                            )
+                        drafts += draft
+                        lastProcessed = restInput.transcriptMessages.lastOrNull() ?: first
+                    }
+                }
+            } else {
+                val promptInput = PrologueHerScopePrompt.extractionInput(
+                    state = state,
+                    access = access,
+                    auto = !force,
+                    query = "",
+                    batchMessages = batch
+                )
+                if (promptInput.transcript.isBlank()) {
+                    return@withLock HerMemoryExtractionOutcome(
+                        skipped = true,
+                        message = if (force) "没有可整理的对话" else null
+                    )
+                }
+                val draft = completeAndParse(state, apiKey, promptInput, access, now)
+                    ?: return@withLock HerMemoryExtractionOutcome(
+                        message = "整理失败：返回格式不正确"
+                    )
+                drafts += draft
+                lastProcessed = promptInput.transcriptMessages.lastOrNull()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             return@withLock HerMemoryExtractionOutcome(message = e.message ?: "整理记忆失败")
         }
-        val draft = parseExtraction(raw, promptInput, access, now)
-            ?: return@withLock HerMemoryExtractionOutcome(message = "整理失败：返回格式不正确")
+        val memories = drafts.flatMap { it.memories }
+        val events = drafts.flatMap { it.events }
         // Only advance to the last message actually included in this successful batch.
-        val lastProcessed = if (advanceCursor) promptInput.transcriptMessages.lastOrNull() else null
+        val last = if (advanceCursor) lastProcessed else null
         val result = coordinator.recordMemoryExtraction(
             access = access,
-            memories = draft.memories,
-            events = draft.events,
-            cursorAt = lastProcessed?.createdAt,
-            cursorMessageId = lastProcessed?.id,
+            memories = memories,
+            events = events,
+            cursorAt = last?.createdAt,
+            cursorMessageId = last?.id,
             now = now
         )
         if (result !is HerStateCommitResult.Committed) {
             return@withLock HerMemoryExtractionOutcome(message = "记忆保存失败")
         }
-        val addedMemories = draft.memories.count { draftMemory ->
+        val addedMemories = memories.count { draftMemory ->
             result.state.memories.any { it.id == draftMemory.id }
         }
-        val addedEvents = draft.events.count { draftEvent ->
+        val addedEvents = events.count { draftEvent ->
             result.state.events.any { it.id == draftEvent.id }
         }
         HerMemoryExtractionOutcome(
@@ -344,6 +414,23 @@ internal class PrologueHerMemoryManager(
             addedEvents = addedEvents,
             message = if (force && addedMemories == 0 && addedEvents == 0) "没有整理出新的记忆" else null
         )
+    }
+
+    private suspend fun completeAndParse(
+        state: HerState,
+        apiKey: String,
+        promptInput: HerExtractionPromptInput,
+        access: HerAccessContext,
+        now: Long
+    ): HerMemoryExtractionDraft? {
+        val raw = complete(
+            state,
+            apiKey,
+            extractionSystemPrompt(),
+            buildExtractionPrompt(promptInput),
+            1_100
+        )
+        return parseExtraction(raw, promptInput, access, now)
     }
 
     suspend fun maybeGenerateReflection(
