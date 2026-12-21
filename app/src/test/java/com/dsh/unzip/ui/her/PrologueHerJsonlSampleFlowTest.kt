@@ -78,7 +78,7 @@ class PrologueHerJsonlSampleFlowTest {
         assertEquals(HER_EVIDENCE_SOURCE_OWNER_IMPORT_REVIEW, evidence.sourceType)
         assertEquals(saved.id, evidence.sampleId)
         assertEquals(saved.scopeId, evidence.scopeId)
-        assertEquals(saved.id, saved.provenanceEvidenceId?.let { evidence.evidenceId })
+        assertEquals(evidence.evidenceId, saved.provenanceEvidenceId)
         assertTrue(evidence.verifySignature(signer))
         assertEquals(HER_PROVENANCE_VERIFIED, PrologueHerSamplePolicy().effectiveProvenanceStatus(state, saved))
         assertFalse(PrologueHerSamplePolicy().isEligibleForInjection(state, access, saved))
