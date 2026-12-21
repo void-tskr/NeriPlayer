@@ -59,6 +59,7 @@ class PrologueHerPhase5MemoryTest {
         assertEquals(1, stored.memoryRevisions.count { it.memoryId == memory.id })
         assertEquals(HER_MEMORY_REVISION_ACTION_CREATE, stored.memoryRevisions.single().action)
         assertEquals(6_000L, stored.memoryExtractionCursors.single().lastExtractedMessageAt)
+        assertEquals("m6", stored.memoryExtractionCursors.single().lastExtractedMessageId)
         assertEquals(privateScope.id, stored.memoryExtractionCursors.single().scopeId)
     }
 
@@ -104,6 +105,7 @@ class PrologueHerPhase5MemoryTest {
         assertTrue(committed.committed)
         assertEquals(1, calls)
         assertEquals(6_000L, snapshot(coordinator).memoryExtractionCursors.single().lastExtractedMessageAt)
+        assertEquals("m6", snapshot(coordinator).memoryExtractionCursors.single().lastExtractedMessageId)
         // A fresh coordinator over the same storage sees the persisted cursor.
         val restarted = PrologueHerStateCoordinator(FakeStorage(storage.persistedState))
         val restartedAccess = localAccess(restarted, storage.persistedState)
@@ -146,6 +148,7 @@ class PrologueHerPhase5MemoryTest {
         assertTrue(emptyOutcome.committed)
         assertEquals(0, emptyOutcome.addedMemories)
         assertEquals(6_000L, snapshot(coordinator).memoryExtractionCursors.single().lastExtractedMessageAt)
+        assertEquals("m6", snapshot(coordinator).memoryExtractionCursors.single().lastExtractedMessageId)
         assertTrue(snapshot(coordinator).memories.isEmpty())
     }
 
@@ -487,6 +490,176 @@ class PrologueHerPhase5MemoryTest {
         assertTrue(PrologueHerDiaryAttemptPolicy.canAttempt("2026-12-20", 3, today))
         assertEquals(1, PrologueHerDiaryAttemptPolicy.nextAttempts("2026-12-20", 3, today))
         assertEquals(3, PrologueHerDiaryAttemptPolicy.nextAttempts(today, 2, today))
+    }
+
+    @Test
+    fun `more than sixteen pending messages are paginated from the earliest message`() = runTest {
+        val state = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        addMessages(coordinator, access, (1..20).map { index ->
+            HerChatMessage(
+                id = "m" + index.toString().padStart(2, '0'),
+                content = "message-$index",
+                createdAt = index.toLong(),
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        })
+        val prompts = ArrayList<String>()
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, prompt, _ ->
+            prompts += prompt
+            """{"memories":[],"events":[]}"""
+        }
+
+        val first = manager.extract(access, "key", force = false)
+        assertTrue(first.committed)
+        val afterFirst = snapshot(coordinator)
+        assertEquals(16L, afterFirst.memoryExtractionCursors.single().lastExtractedMessageAt)
+        assertEquals("m16", afterFirst.memoryExtractionCursors.single().lastExtractedMessageId)
+        assertTrue("[m01]" in prompts.first())
+        assertTrue("[m16]" in prompts.first())
+        assertFalse("[m17]" in prompts.first())
+
+        addMessages(coordinator, access, listOf(
+            HerChatMessage(
+                id = "m21",
+                content = "message-21",
+                createdAt = 21L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            ),
+            HerChatMessage(
+                id = "m22",
+                content = "message-22",
+                createdAt = 22L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        ))
+        val second = manager.extract(access, "key", force = false)
+        assertTrue(second.committed)
+        val afterSecond = snapshot(coordinator)
+        assertEquals(22L, afterSecond.memoryExtractionCursors.single().lastExtractedMessageAt)
+        assertEquals("m22", afterSecond.memoryExtractionCursors.single().lastExtractedMessageId)
+        assertEquals(2, prompts.size)
+        assertTrue("[m17]" in prompts.last())
+        assertTrue("[m22]" in prompts.last())
+        assertFalse("[m16]" in prompts.last())
+    }
+
+    @Test
+    fun `same timestamp messages are paginated by message id without skipping`() = runTest {
+        val state = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        addMessages(coordinator, access, (1..17).map { index ->
+            HerChatMessage(
+                id = "m" + index.toString().padStart(2, '0'),
+                content = "same-time-$index",
+                createdAt = 1_000L,
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        })
+        val prompts = ArrayList<String>()
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, prompt, _ ->
+            prompts += prompt
+            """{"memories":[],"events":[]}"""
+        }
+
+        assertTrue(manager.extract(access, "key", force = false).committed)
+        val afterFirst = snapshot(coordinator)
+        assertEquals(1_000L, afterFirst.memoryExtractionCursors.single().lastExtractedMessageAt)
+        assertEquals("m16", afterFirst.memoryExtractionCursors.single().lastExtractedMessageId)
+        assertTrue("[m01]" in prompts.first())
+        assertTrue("[m16]" in prompts.first())
+        assertFalse("[m17]" in prompts.first())
+
+        assertTrue(manager.extract(access, "key", force = true).committed)
+        val afterSecond = snapshot(coordinator)
+        assertEquals(1_000L, afterSecond.memoryExtractionCursors.single().lastExtractedMessageAt)
+        assertEquals("m17", afterSecond.memoryExtractionCursors.single().lastExtractedMessageId)
+        assertEquals(2, prompts.size)
+        assertTrue("[m17]" in prompts.last())
+        assertFalse("[m01]" in prompts.last())
+    }
+
+    @Test
+    fun `missing or wrong typed arrays and invalid json do not advance cursor`() = runTest {
+        val state = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        addMessages(coordinator, access, (1..6).map { index ->
+            HerChatMessage(
+                id = "m$index",
+                content = "message-$index",
+                createdAt = index.toLong(),
+                scopeId = privateScope.id,
+                channelId = localChannel.id,
+                conversationId = localChannel.id
+            )
+        })
+        val responses = ArrayDeque(listOf(
+            """{"memories":[]}""",
+            """{"events":[]}""",
+            """{"memories":{},"events":[]}""",
+            """{"memories":[],"events":"bad"}""",
+            """not json"""
+        ))
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            responses.removeFirst()
+        }
+
+        repeat(5) {
+            val outcome = manager.extract(access, "key", force = true)
+            assertFalse(outcome.committed)
+            val current = snapshot(coordinator)
+            assertTrue(current.memoryExtractionCursors.isEmpty())
+            assertTrue(current.memories.isEmpty())
+        }
+    }
+
+    @Test
+    fun `self diary source requires same scope and is unavailable when removed`() {
+        val state = bootstrap()
+        val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val self = HerSelfVersion(
+            id = "self",
+            content = "self",
+            scopeId = privateScope.id,
+            sourceDiaryId = "diary",
+            provenanceStatus = HER_PROVENANCE_APPROXIMATE
+        )
+        val validDiary = HerDiary(id = "diary", content = "d", scopeId = privateScope.id)
+
+        val valid = state.copy(
+            diaries = listOf(validDiary),
+            selfVersions = listOf(self)
+        ).markUnavailableCognitionSources()
+        assertEquals(HER_PROVENANCE_APPROXIMATE, valid.selfVersions.single().provenanceStatus)
+
+        val deleted = state.copy(
+            diaries = emptyList(),
+            selfVersions = listOf(self)
+        ).markUnavailableCognitionSources()
+        assertEquals(HER_PROVENANCE_UNAVAILABLE, deleted.selfVersions.single().provenanceStatus)
+
+        val otherScope = state.copy(
+            diaries = listOf(validDiary.copy(scopeId = "other-scope")),
+            selfVersions = listOf(self)
+        ).markUnavailableCognitionSources()
+        assertEquals(HER_PROVENANCE_UNAVAILABLE, otherScope.selfVersions.single().provenanceStatus)
     }
 
     private suspend fun addMessages(

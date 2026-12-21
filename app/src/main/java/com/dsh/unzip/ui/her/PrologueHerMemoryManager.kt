@@ -1,6 +1,5 @@
 package com.dsh.unzip.ui.her
 
-import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
@@ -39,6 +38,32 @@ internal object PrologueHerDiaryAttemptPolicy {
 
     fun nextAttempts(lastDate: String?, attempts: Int, today: String): Int =
         if (lastDate == today) attempts + 1 else 1
+}
+
+internal const val HER_MEMORY_EXTRACTION_BATCH_SIZE = 16
+internal const val HER_MEMORY_EXTRACTION_FORCE_BATCH_SIZE = 24
+
+/** Stable pagination order for extraction; message id breaks equal timestamps. */
+internal fun List<HerChatMessage>.orderedForExtraction(): List<HerChatMessage> =
+    sortedWith(compareBy<HerChatMessage> { it.createdAt }.thenBy { it.id })
+
+internal fun HerChatMessage.isAfterExtractionCursor(
+    cursor: HerMemoryExtractionCursor?
+): Boolean {
+    if (cursor == null) return true
+    return createdAt > cursor.lastExtractedMessageAt ||
+        (createdAt == cursor.lastExtractedMessageAt &&
+            id > cursor.lastExtractedMessageId.orEmpty())
+}
+
+internal fun HerMemoryExtractionCursor?.isBeforeExtractionPosition(
+    createdAt: Long,
+    messageId: String
+): Boolean {
+    if (this == null) return true
+    return createdAt > lastExtractedMessageAt ||
+        (createdAt == lastExtractedMessageAt &&
+            messageId > lastExtractedMessageId.orEmpty())
 }
 
 /** Appends a revision and applies the bounded revision retention policy. */
@@ -86,7 +111,7 @@ internal fun trimMemoryRevisions(
     return next to nextAudits
 }
 
-/** Expands existing legacy source fields into per-message refs without inventing IDs. */
+/** Snapshots the current memory state as a revision without inventing sources. */
 internal fun HerMemory.toMemoryRevision(
     action: String,
     now: Long,
@@ -167,9 +192,13 @@ internal fun HerState.markUnavailableCognitionSources(scopeId: String? = null): 
     }
     val nextSelfVersions = selfVersions.map { self ->
         if (!inScope(self.scopeId)) return@map self
+        val missingDiary = self.sourceDiaryId?.let { diaryId ->
+            diaries.none { it.id == diaryId && it.scopeId == self.scopeId }
+        } == true
         val missing = self.sourceMemoryIds.any { it !in memoryIds } ||
             self.sourceEventIds.any { it !in eventIds } ||
-            self.sourceMessageIds.any { it !in messageIds }
+            self.sourceMessageIds.any { it !in messageIds } ||
+            missingDiary
         val next = if (missing && self.provenanceStatus != HER_PROVENANCE_QUARANTINED) {
             HER_PROVENANCE_UNAVAILABLE
         } else self.provenanceStatus
@@ -234,19 +263,40 @@ internal class PrologueHerMemoryManager(
         }
         val cursor = state.memoryExtractionCursors
             .firstOrNull { it.scopeId == access.scopeId }
-            ?.lastExtractedMessageAt ?: 0L
-        if (!force) {
-            val newMessageCount = state.scopedMessages(access).count { it.createdAt > cursor }
-            if (newMessageCount < HER_MEMORY_EXTRACTION_MESSAGE_THRESHOLD) {
+        val ordered = state.scopedMessages(access).orderedForExtraction()
+        val pending = ordered.filter { it.isAfterExtractionCursor(cursor) }
+        val batch: List<HerChatMessage>
+        val advanceCursor: Boolean
+        if (force) {
+            if (pending.isNotEmpty()) {
+                // Forced extraction still walks forward from the cursor so it cannot skip
+                // older unprocessed messages; it only ignores the 6-message threshold.
+                batch = pending.take(HER_MEMORY_EXTRACTION_FORCE_BATCH_SIZE)
+                advanceCursor = true
+            } else {
+                // Re-extraction when the cursor is caught up does not move the cursor.
+                batch = ordered.takeLast(HER_MEMORY_EXTRACTION_FORCE_BATCH_SIZE)
+                advanceCursor = false
+            }
+        } else {
+            if (pending.size < HER_MEMORY_EXTRACTION_MESSAGE_THRESHOLD) {
                 return@withLock HerMemoryExtractionOutcome(skipped = true)
             }
+            batch = pending.take(HER_MEMORY_EXTRACTION_BATCH_SIZE)
+            advanceCursor = true
+        }
+        if (batch.isEmpty()) {
+            return@withLock HerMemoryExtractionOutcome(
+                skipped = true,
+                message = if (force) "没有可整理的对话" else null
+            )
         }
         val promptInput = PrologueHerScopePrompt.extractionInput(
             state = state,
             access = access,
             auto = !force,
             query = "",
-            since = if (force) null else cursor
+            batchMessages = batch
         )
         if (promptInput.transcript.isBlank()) {
             return@withLock HerMemoryExtractionOutcome(
@@ -269,12 +319,14 @@ internal class PrologueHerMemoryManager(
         }
         val draft = parseExtraction(raw, promptInput, access, now)
             ?: return@withLock HerMemoryExtractionOutcome(message = "整理失败：返回格式不正确")
-        val cursorAt = promptInput.transcriptMessages.maxOfOrNull { it.createdAt }
+        // Only advance to the last message actually included in this successful batch.
+        val lastProcessed = if (advanceCursor) promptInput.transcriptMessages.lastOrNull() else null
         val result = coordinator.recordMemoryExtraction(
             access = access,
             memories = draft.memories,
             events = draft.events,
-            cursorAt = cursorAt,
+            cursorAt = lastProcessed?.createdAt,
+            cursorMessageId = lastProcessed?.id,
             now = now
         )
         if (result !is HerStateCommitResult.Committed) {
@@ -422,8 +474,12 @@ internal fun parseExtraction(
 ): HerMemoryExtractionDraft? {
     val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
     val obj = runCatching { JsonParser.parseString(cleaned).asJsonObject }.getOrNull() ?: return null
-    fun array(name: String): JsonArray =
-        obj.get(name)?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
+    // Both fields are required. Missing or wrong-typed fields are an extraction
+    // failure, not a valid empty result, so the cursor must not advance.
+    val memoryArray = obj.get("memories")
+        ?.takeIf { it.isJsonArray }?.asJsonArray ?: return null
+    val eventArray = obj.get("events")
+        ?.takeIf { it.isJsonArray }?.asJsonArray ?: return null
     fun sourceIds(item: JsonObject): List<String> =
         item.get("sourceMessageIds")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { element ->
             if (element.isJsonPrimitive) element.asString else null
@@ -433,7 +489,7 @@ internal fun parseExtraction(
 
     val existingMemoryTexts = input.scopedMemories.map { it.content.trim() }.toMutableSet()
     val memories = ArrayList<HerMemory>()
-    for (element in array("memories")) {
+    for (element in memoryArray) {
         if (!element.isJsonObject) continue
         val item = element.asJsonObject
         val content = item.get("content")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
@@ -465,7 +521,7 @@ internal fun parseExtraction(
     }
     val existingEventTexts = input.scopedEvents.map { it.summary.trim() }.toMutableSet()
     val events = ArrayList<HerEvent>()
-    for (element in array("events")) {
+    for (element in eventArray) {
         if (!element.isJsonObject) continue
         val item = element.asJsonObject
         val summary = item.get("summary")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()

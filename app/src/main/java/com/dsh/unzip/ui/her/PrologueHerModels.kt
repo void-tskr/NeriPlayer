@@ -121,6 +121,8 @@ internal data class HerMemoryRevision(
 internal data class HerMemoryExtractionCursor(
     val scopeId: String,
     val lastExtractedMessageAt: Long = 0L,
+    /** Stable tie-breaker for messages sharing the same timestamp. */
+    val lastExtractedMessageId: String? = null,
     val updatedAt: Long = System.currentTimeMillis()
 )
 

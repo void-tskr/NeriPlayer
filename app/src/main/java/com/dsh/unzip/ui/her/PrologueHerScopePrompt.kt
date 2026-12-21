@@ -151,28 +151,78 @@ internal object PrologueHerScopePrompt {
         access: HerAccessContext,
         auto: Boolean,
         query: String,
-        since: Long? = null
+        since: Long? = null,
+        sinceMessageId: String? = null,
+        batchMessages: List<HerChatMessage>? = null
     ): HerExtractionPromptInput {
         val scopedMessages = state.scopedMessages(access)
-            .filter { since == null || it.createdAt > since }
         val scopedMemories = activeMemories(state, access)
         val scopedEvents = activeEvents(state, access)
         fun lineFor(message: HerChatMessage): String =
             "[${message.id}] " +
                 (if (message.role == "user") "用户" else "她") + "：" + message.content
-        val latestCandidates = scopedMessages.takeLast(if (auto) 16 else 24)
-        val selectedReversed = ArrayList<Pair<HerChatMessage, String>>()
-        var transcriptLength = 0
-        for (message in latestCandidates.asReversed()) {
-            val line = lineFor(message)
-            val separatorLength = if (selectedReversed.isEmpty()) 0 else 1
-            if (transcriptLength + separatorLength + line.length > 8_000) break
-            selectedReversed += message to line
-            transcriptLength += separatorLength + line.length
+
+        val transcriptMessages: List<HerChatMessage>
+        val transcript: String
+        if (batchMessages != null) {
+            // Batch order is already stable (createdAt, id). Keep the earliest complete
+            // messages that fit the prompt budget so a later cursor never skips them.
+            val selected = ArrayList<HerChatMessage>()
+            var length = 0
+            for (message in batchMessages) {
+                val line = lineFor(message)
+                val separator = if (selected.isEmpty()) 0 else 1
+                if (length + separator + line.length > 8_000) break
+                selected += message
+                length += separator + line.length
+            }
+            transcriptMessages = selected
+            transcript = selected.joinToString("\n") { lineFor(it) }
+        } else {
+            val filtered = if (since == null) {
+                scopedMessages
+            } else {
+                scopedMessages.orderedForExtraction().filter {
+                    it.isAfterExtractionCursor(
+                        HerMemoryExtractionCursor(
+                            scopeId = access.scopeId.orEmpty(),
+                            lastExtractedMessageAt = since,
+                            lastExtractedMessageId = sinceMessageId
+                        )
+                    )
+                }
+            }
+            val candidates = if (since != null) {
+                filtered.take(if (auto) 16 else 24)
+            } else {
+                filtered.takeLast(if (auto) 16 else 24)
+            }
+            val selected = ArrayList<HerChatMessage>()
+            if (since == null) {
+                // Legacy callers without a cursor historically keep the most recent lines.
+                val reversed = ArrayList<HerChatMessage>()
+                var length = 0
+                for (message in candidates.asReversed()) {
+                    val line = lineFor(message)
+                    val separator = if (reversed.isEmpty()) 0 else 1
+                    if (length + separator + line.length > 8_000) break
+                    reversed += message
+                    length += separator + line.length
+                }
+                selected += reversed.asReversed()
+            } else {
+                var length = 0
+                for (message in candidates) {
+                    val line = lineFor(message)
+                    val separator = if (selected.isEmpty()) 0 else 1
+                    if (length + separator + line.length > 8_000) break
+                    selected += message
+                    length += separator + line.length
+                }
+            }
+            transcriptMessages = selected
+            transcript = selected.joinToString("\n") { lineFor(it) }
         }
-        val selected = selectedReversed.asReversed()
-        val transcriptMessages = selected.map { it.first }
-        val transcript = selected.joinToString("\n") { it.second }
         val existing = scopedMemories.takeLast(20).joinToString("\n") { "- ${it.content}" }
         val events = scopedEvents.takeLast(10).joinToString("\n") { "- ${it.summary}" }
         return HerExtractionPromptInput(

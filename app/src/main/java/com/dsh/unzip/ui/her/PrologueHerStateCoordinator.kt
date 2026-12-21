@@ -1072,6 +1072,7 @@ internal class PrologueHerStateCoordinator(
         memories: List<HerMemory>,
         events: List<HerEvent>,
         cursorAt: Long?,
+        cursorMessageId: String? = null,
         now: Long = System.currentTimeMillis()
     ): HerStateCommitResult = updateWithAccess(
         access = access,
@@ -1167,14 +1168,16 @@ internal class PrologueHerStateCoordinator(
             eventSlots--
         }
         val nextCursors = if (cursorAt != null) {
-            val previous = state.memoryExtractionCursors
-                .firstOrNull { it.scopeId == scopeId }?.lastExtractedMessageAt ?: 0L
-            state.memoryExtractionCursors.filterNot { it.scopeId == scopeId } +
-                HerMemoryExtractionCursor(
-                    scopeId = scopeId,
-                    lastExtractedMessageAt = maxOf(previous, cursorAt),
-                    updatedAt = now
-                )
+            val previous = state.memoryExtractionCursors.firstOrNull { it.scopeId == scopeId }
+            if (previous.isBeforeExtractionPosition(cursorAt, cursorMessageId.orEmpty())) {
+                state.memoryExtractionCursors.filterNot { it.scopeId == scopeId } +
+                    HerMemoryExtractionCursor(
+                        scopeId = scopeId,
+                        lastExtractedMessageAt = cursorAt,
+                        lastExtractedMessageId = cursorMessageId,
+                        updatedAt = now
+                    )
+            } else state.memoryExtractionCursors
         } else state.memoryExtractionCursors
         state.copy(
             memories = nextMemories,
