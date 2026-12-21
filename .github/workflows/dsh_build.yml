@@ -2,6 +2,12 @@ name: DSH Merge Build
 
 on:
   workflow_dispatch:
+    inputs:
+      debug_only:
+        description: "Build only the Debug test APK (skip full tests and Release build)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -48,6 +54,7 @@ jobs:
           }
 
       - name: Run full-repository JVM unit tests
+        if: ${{ !inputs.debug_only }}
         id: full_tests
         shell: bash
         run: |
@@ -74,6 +81,7 @@ jobs:
           exit 0
 
       - name: Run build-logic JVM tests
+        if: ${{ !inputs.debug_only }}
         id: build_logic_tests
         shell: bash
         run: |
@@ -121,6 +129,7 @@ jobs:
           exit 0
 
       - name: Build full Release APK
+        if: ${{ !inputs.debug_only }}
         id: release_build
         shell: bash
         run: |
@@ -170,7 +179,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload APKs and build evidence
-        if: always()
+        if: always() && !inputs.debug_only
         uses: actions/upload-artifact@v4
         with:
           name: final-verification-apks
@@ -180,15 +189,29 @@ jobs:
             artifacts/apk-sha256.txt
           if-no-files-found: warn
 
+      - name: Upload debug test APK
+        if: always() && inputs.debug_only
+        uses: actions/upload-artifact@v4
+        with:
+          name: prologue-1.5.0-debug-test-apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            artifacts/apk-info.txt
+            artifacts/apk-sha256.txt
+          if-no-files-found: warn
+
       - name: Fail on verification failures
         if: always()
         shell: bash
         run: |
+          echo "debug_only=${{ inputs.debug_only }}"
           echo "full_tests_exit=${{ steps.full_tests.outputs.exit_code }}"
           echo "build_logic_tests_exit=${{ steps.build_logic_tests.outputs.exit_code }}"
           echo "debug_build_exit=${{ steps.debug_build.outputs.exit_code }}"
           echo "release_build_exit=${{ steps.release_build.outputs.exit_code }}"
-          test "${{ steps.full_tests.outputs.exit_code }}" = "0"
-          test "${{ steps.build_logic_tests.outputs.exit_code }}" = "0"
           test "${{ steps.debug_build.outputs.exit_code }}" = "0"
-          test "${{ steps.release_build.outputs.exit_code }}" = "0"
+          if [ "${{ inputs.debug_only }}" != "true" ]; then
+            test "${{ steps.full_tests.outputs.exit_code }}" = "0"
+            test "${{ steps.build_logic_tests.outputs.exit_code }}" = "0"
+            test "${{ steps.release_build.outputs.exit_code }}" = "0"
+          fi
