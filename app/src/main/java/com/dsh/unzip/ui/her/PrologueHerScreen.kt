@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -74,6 +75,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,7 +109,8 @@ internal fun PrologueHerScreen(
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
     entryToken: Int = 0,
-    entryBackdrop: Boolean = false
+    entryBackdrop: Boolean = false,
+    dockHost: HerDockHost? = null
 ) {
     val context = LocalContext.current
     val controller = remember { PrologueHerController(context) }
@@ -120,6 +123,8 @@ internal fun PrologueHerScreen(
     var confirmClear by remember { mutableStateOf(false) }
     val tab = HerTab.entries.getOrElse(tabIndex) { HerTab.Chat }
     val imeVisible = WindowInsets.isImeVisible
+    val host = dockHost ?: remember { HerDockHost() }
+    val externalDock = dockHost != null
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
@@ -151,6 +156,14 @@ internal fun PrologueHerScreen(
         if (subpage != null) subpage = null else onExit()
     }
     // 每次真正进入“她”都回到默认对话；普通切换 tab / 旋转不触发。
+    SideEffect {
+        host.selected = tab
+        host.visible = subpage == null && !imeVisible
+        host.onSelect = { selected ->
+            tabIndex = selected.ordinal
+            subpage = null
+        }
+    }
     LaunchedEffect(entryToken) {
         tabIndex = HerTab.Chat.ordinal
         subpage = null
@@ -250,6 +263,7 @@ internal fun PrologueHerScreen(
                     },
                     onStop = { controller.stopStreaming() },
                     imeVisible = imeVisible,
+                    dockExternal = externalDock,
                     onSelectTab = { selected ->
                         tabIndex = selected.ordinal
                         subpage = null
@@ -350,6 +364,7 @@ private fun HerBottomChrome(
     onSend: () -> Unit,
     onStop: () -> Unit,
     imeVisible: Boolean,
+    dockExternal: Boolean,
     onSelectTab: (HerTab) -> Unit
 ) {
     Column(
@@ -368,11 +383,21 @@ private fun HerBottomChrome(
             )
         }
         if (!imeVisible) {
-            HerDock(
-                selected = tab,
-                onSelected = onSelectTab,
-                modifier = Modifier.padding(top = 2.dp)
-            )
+            if (dockExternal) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(top = 2.dp)
+                        .height(80.dp)
+                )
+            } else {
+                HerDock(
+                    selected = tab,
+                    onSelected = onSelectTab,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
         }
     }
 }

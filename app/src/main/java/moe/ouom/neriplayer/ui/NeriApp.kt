@@ -554,6 +554,7 @@ private fun NeriAppContent(
     var herRevealCaptureInFlight by remember { mutableStateOf(false) }
     var herRevealCaptureToken by remember { mutableIntStateOf(0) }
     var herRevealReverse by remember { mutableStateOf(false) }
+    val herDockHost = remember { com.dsh.unzip.ui.her.HerDockHost() }
     var themeModeWriteInFlight by remember { mutableStateOf(false) }
     var pendingBackgroundImageAlpha by remember { mutableStateOf<Float?>(null) }
     var exitArmed by remember { mutableStateOf(false) }
@@ -1863,7 +1864,8 @@ private fun NeriAppContent(
                         com.dsh.unzip.ui.her.PrologueHerScreen(
                             onExit = ::closeHerWithReveal,
                             entryToken = herEntryToken,
-                            entryBackdrop = herRevealSnapshot != null && !herRevealReverse
+                            entryBackdrop = herRevealSnapshot != null && !herRevealReverse,
+                            dockHost = herDockHost
                         )
                     }
                 }
@@ -2059,6 +2061,13 @@ private fun NeriAppContent(
                         }
                     }
                     }
+                    }
+                    if (currentRoute == Destinations.Her.route && herDockHost.visible) {
+                        com.dsh.unzip.ui.her.HerDock(
+                            selected = herDockHost.selected,
+                            onSelected = { herDockHost.onSelect(it) },
+                            modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+                        )
                     }
 
                     AppNowPlayingOverlay(
