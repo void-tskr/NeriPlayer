@@ -74,8 +74,10 @@ internal fun HerChatMessage.extractionTranscriptLineLength(): Int {
 
 /**
  * Splits an overlong message into complete chunks that each fit the extraction
- * transcript budget. No content is discarded; the same source message id is kept
- * on every chunk so provenance remains attached to the original message.
+ * transcript budget. Chunk boundaries are chosen on Unicode code points, so a
+ * surrogate pair (for example an emoji) is never split across two model requests.
+ * No content is discarded; the same source message id is kept on every chunk so
+ * provenance remains attached to the original message.
  */
 internal fun HerChatMessage.splitForExtraction(
     maxChars: Int = HER_EXTRACTION_TRANSCRIPT_MAX_CHARS
@@ -84,7 +86,29 @@ internal fun HerChatMessage.splitForExtraction(
         (if (role == "user") "用户" else "她").length + 1
     val maxContent = (maxChars - prefix).coerceAtLeast(1)
     if (content.length <= maxContent) return listOf(this)
-    return content.chunked(maxContent).map { copy(content = it) }
+    val chunks = ArrayList<String>()
+    var start = 0
+    while (start < content.length) {
+        var end = start
+        var used = 0
+        while (end < content.length) {
+            val codePoint = content.codePointAt(end)
+            val charCount = Character.charCount(codePoint)
+            if (used + charCount > maxContent) break
+            used += charCount
+            end += charCount
+        }
+        if (end == start) {
+            // The remaining budget cannot fit a supplementary code point. Keep the
+            // whole code point so progress is possible; this only happens when the
+            // prefix leaves less than two UTF-16 units for content.
+            val codePoint = content.codePointAt(start)
+            end = start + Character.charCount(codePoint)
+        }
+        chunks += content.substring(start, end)
+        start = end
+    }
+    return chunks.map { copy(content = it) }
 }
 
 /** Appends a revision and applies the bounded revision retention policy. */

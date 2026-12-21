@@ -735,6 +735,25 @@ class PrologueHerPhase5MemoryTest {
     }
 
     @Test
+    fun `emoji at the chunk boundary is never split into isolated surrogates`() {
+        val id = "long"
+        val prefix = "[$id] ".length + "用户".length + 1
+        val maxContent = HER_EXTRACTION_TRANSCRIPT_MAX_CHARS - prefix
+        val original = "a".repeat(maxContent - 1) + "😀" + "b".repeat(10)
+        val message = HerChatMessage(id = id, content = original)
+
+        val chunks = message.splitForExtraction()
+
+        assertEquals(2, chunks.size)
+        assertTrue(chunks.all { it.id == id })
+        assertTrue(chunks.all { it.extractionTranscriptLineLength() <= HER_EXTRACTION_TRANSCRIPT_MAX_CHARS })
+        assertTrue(chunks.none { hasUnpairedSurrogate(it.content) })
+        assertEquals(original, chunks.joinToString("") { it.content })
+        assertEquals("a".repeat(maxContent - 1), chunks.first().content)
+        assertEquals("😀" + "b".repeat(10), chunks.last().content)
+    }
+
+    @Test
     fun `missing or wrong typed arrays and invalid json do not advance cursor`() = runTest {
         val state = bootstrap()
         val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
@@ -801,6 +820,22 @@ class PrologueHerPhase5MemoryTest {
             selfVersions = listOf(self)
         ).markUnavailableCognitionSources()
         assertEquals(HER_PROVENANCE_UNAVAILABLE, otherScope.selfVersions.single().provenanceStatus)
+    }
+
+    private fun hasUnpairedSurrogate(text: String): Boolean {
+        var index = 0
+        while (index < text.length) {
+            val value = text[index]
+            when {
+                Character.isHighSurrogate(value) -> {
+                    if (index + 1 >= text.length || !Character.isLowSurrogate(text[index + 1])) return true
+                    index += 2
+                }
+                Character.isLowSurrogate(value) -> return true
+                else -> index++
+            }
+        }
+        return false
     }
 
     private suspend fun addMessages(
