@@ -7,8 +7,9 @@ import com.google.gson.JsonParser
 /**
  * 三种样本格式的兼容解析与原子合并。
  * A/A' 旧 JSONL（user/assistant）→ source=legacy_unknown、reviewStatus=candidate。
- * B/C 新格式（userText/herText）→ source=jsonl、reviewStatus=candidate。
+ * B/C 新格式（userText/herText）→ source=imported_jsonl、reviewStatus=candidate。
  * 输入中的 source 字段不会被信任，导入样本永远不能获得本地 manual 来源。
+ * 历史记录中的 source=jsonl / import / legacy_state 继续按导入来源兼容识别。
  */
 internal object PrologueHerSampleImport {
     internal data class ImportResult(
@@ -51,6 +52,13 @@ internal object PrologueHerSampleImport {
             }
             return null
         }
+        fun long(vararg keys: String): Long? {
+            for (key in keys) {
+                val element = obj.get(key)?.takeIf { !it.isJsonNull } ?: continue
+                runCatching { element.asLong }.getOrNull()?.let { return it }
+            }
+            return null
+        }
         val legacyFormat = obj.has("user") || obj.has("assistant")
         val userText = string("userText", "user")?.trim().orEmpty()
         val herText = string("herText", "assistant")?.trim().orEmpty()
@@ -75,7 +83,7 @@ internal object PrologueHerSampleImport {
             herText = herText,
             tags = tags,
             starred = starred,
-            createdAt = int("createdAt")?.toLong() ?: System.currentTimeMillis(),
+            createdAt = long("createdAt", "updatedAt") ?: System.currentTimeMillis(),
             scenario = string("scenario")?.trim().orEmpty(),
             mood = string("mood")?.trim().orEmpty(),
             relationStage = string("relationStage")?.trim().orEmpty(),

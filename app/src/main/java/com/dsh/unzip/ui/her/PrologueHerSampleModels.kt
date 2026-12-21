@@ -17,12 +17,27 @@ internal const val HER_SAMPLE_REVIEW_APPROVED = "approved"
 internal const val HER_SAMPLE_REVIEW_REJECTED = "rejected"
 
 internal const val HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION = "OWNER_MANUAL_CREATION"
+internal const val HER_EVIDENCE_SOURCE_OWNER_IMPORT_REVIEW = "OWNER_IMPORT_REVIEW"
 
 internal const val HER_SAMPLE_SOURCE_LOCAL_MANUAL = "manual"
 internal const val HER_SAMPLE_SOURCE_GENERIC = "generic"
 internal const val HER_SAMPLE_SOURCE_IMPORT = "import"
-internal const val HER_SAMPLE_SOURCE_JSONL = "jsonl"
+internal const val HER_SAMPLE_SOURCE_JSONL = "imported_jsonl"
+/** Legacy source value persisted by earlier 1.4.x JSONL imports. */
+internal const val HER_SAMPLE_SOURCE_JSONL_LEGACY = "jsonl"
 internal const val HER_SAMPLE_SOURCE_LEGACY_UNKNOWN = "legacy_unknown"
+internal const val HER_SAMPLE_SOURCE_LEGACY_STATE = "legacy_state"
+
+internal val HER_SAMPLE_IMPORTED_SOURCES = setOf(
+    HER_SAMPLE_SOURCE_JSONL,
+    HER_SAMPLE_SOURCE_JSONL_LEGACY,
+    HER_SAMPLE_SOURCE_LEGACY_UNKNOWN,
+    HER_SAMPLE_SOURCE_IMPORT,
+    HER_SAMPLE_SOURCE_LEGACY_STATE
+)
+
+internal fun isImportedSampleSource(source: String): Boolean =
+    source in HER_SAMPLE_IMPORTED_SOURCES
 internal const val HER_EVIDENCE_STATUS_ACTIVE = "ACTIVE"
 internal const val HER_EVIDENCE_STATUS_REVOKED = "REVOKED"
 internal const val HER_EVIDENCE_VERSION = 1

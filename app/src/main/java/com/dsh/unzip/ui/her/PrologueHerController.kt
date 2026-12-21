@@ -503,7 +503,8 @@ internal class PrologueHerController(context: Context) {
                 reviewedBy = currentSample.reviewedBy,
                 reviewBasis = currentSample.reviewBasis,
                 provenanceStatus = currentSample.provenanceStatus,
-                provenanceEvidenceId = currentSample.provenanceEvidenceId
+                provenanceEvidenceId = currentSample.provenanceEvidenceId,
+                source = currentSample.source
             )
             val result = commitCharacterSamples("updateSample") { samples ->
                 samples.map { if (it.id == safeSample.id) safeSample else it }

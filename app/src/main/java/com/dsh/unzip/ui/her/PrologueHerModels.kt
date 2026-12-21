@@ -181,7 +181,7 @@ internal data class HerDialogueSample(
     val rarity: Int = 1,
     /** candidate / approved / rejected；只有 approved 进入检索 */
     val reviewStatus: String = "candidate",
-    /** legacy_state/legacy_unknown/jsonl/manual/import/generic；仅 manual 代表本地手动创建。 */
+    /** manual/imported_jsonl/jsonl/legacy_unknown/import/legacy_state/generic；仅 manual 代表本地手动创建。 */
     val source: String = "manual",
     val lastUsedAt: Long? = null,
     val scopeId: String = "",
@@ -461,6 +461,16 @@ internal val HerPrivacyLabels = linkedMapOf(
     HER_PRIVACY_UNKNOWN to "隐私状态未知",
     HER_PRIVACY_NO_PRIVATE_FACTS to "不含私人事实",
     HER_PRIVACY_CONTAINS_PRIVATE_FACTS to "含私人事实"
+)
+
+internal val HerSampleSourceLabels = linkedMapOf(
+    HER_SAMPLE_SOURCE_LOCAL_MANUAL to "本地手动创建",
+    HER_SAMPLE_SOURCE_JSONL to "JSONL 导入",
+    HER_SAMPLE_SOURCE_JSONL_LEGACY to "JSONL 导入（旧）",
+    HER_SAMPLE_SOURCE_LEGACY_UNKNOWN to "旧 JSONL（来源未知）",
+    HER_SAMPLE_SOURCE_IMPORT to "状态导入",
+    HER_SAMPLE_SOURCE_LEGACY_STATE to "旧版样本",
+    HER_SAMPLE_SOURCE_GENERIC to "来源未验证"
 )
 
 internal val HerProvenanceLabels = linkedMapOf(

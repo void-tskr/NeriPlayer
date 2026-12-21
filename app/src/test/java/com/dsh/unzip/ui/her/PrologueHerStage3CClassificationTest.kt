@@ -252,7 +252,7 @@ class PrologueHerStage3CClassificationTest {
     }
 
     @Test
-    fun `jsonl import with spoofed manual source cannot be classified or reviewed into prompt`() = runTest {
+    fun `jsonl import with spoofed manual source keeps imported source and can be classified reviewed into prompt`() = runTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val access = localAccess(coordinator)
         val imported = PrologueHerSampleImport.parseJsonl(
@@ -270,27 +270,37 @@ class PrologueHerStage3CClassificationTest {
             sampleClass = HER_SAMPLE_CLASS_PRIVATE,
             privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS
         )
-        assertTrue(classified is HerStateCommitResult.TransformFailed)
+        assertTrue(classified is HerStateCommitResult.Committed)
+        val afterClassify = snapshot(coordinator)
+        val classifiedSample = afterClassify.dialogueSamples.single()
+        assertEquals(HER_SAMPLE_SOURCE_JSONL, classifiedSample.source)
+        assertEquals(HER_EVIDENCE_SOURCE_OWNER_IMPORT_REVIEW, afterClassify.sampleEvidence.single().sourceType)
+        assertTrue(classifiedSample.provenanceEvidenceId != null)
         val reviewed = coordinator.reviewCharacterSample(
             access = access,
             characterInstanceId = access.characterInstanceId,
             sampleId = imported.id,
             decision = HER_SAMPLE_REVIEW_APPROVED,
-            basis = "imported no evidence"
+            basis = "owner reviewed imported sample"
         )
-        assertTrue(reviewed is HerStateCommitResult.TransformFailed)
-        assertTrue(snapshot(coordinator).sampleEvidence.isEmpty())
-        assertTrue(PrologueHerRetrieval.selectSamples(
-            state = snapshot(coordinator),
+        assertTrue(reviewed is HerStateCommitResult.Committed)
+        val afterReview = snapshot(coordinator)
+        assertEquals(HER_SAMPLE_REVIEW_APPROVED, afterReview.dialogueSamples.single().reviewStatus)
+        assertEquals(HER_SAMPLE_SOURCE_JSONL, afterReview.dialogueSamples.single().source)
+        assertEquals(HER_PROVENANCE_VERIFIED, PrologueHerSamplePolicy().effectiveProvenanceStatus(
+            afterReview, afterReview.dialogueSamples.single()
+        ))
+        assertEquals(listOf(imported.id), PrologueHerRetrieval.selectSamples(
+            state = afterReview,
             access = access,
             query = "u",
             decision = HerDecision(),
             queryVector = null
-        ).isEmpty())
+        ).map { it.id })
     }
 
     @Test
-    fun `legacy unknown import cannot receive owner manual classification`() = runTest {
+    fun `legacy unknown import is classified with import review evidence not manual`() = runTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val access = localAccess(coordinator)
         val imported = PrologueHerSampleImport.parseJsonl(
@@ -305,12 +315,24 @@ class PrologueHerStage3CClassificationTest {
             access = access,
             characterInstanceId = access.characterInstanceId,
             sampleId = imported.id,
-            sampleClass = HER_SAMPLE_CLASS_CHARACTER,
+            sampleClass = HER_SAMPLE_CLASS_PRIVATE,
             privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS
         )
 
-        assertTrue(classified is HerStateCommitResult.TransformFailed)
-        assertTrue(snapshot(coordinator).sampleEvidence.isEmpty())
+        assertTrue(classified is HerStateCommitResult.Committed)
+        val afterClassify = snapshot(coordinator)
+        assertEquals(HER_SAMPLE_SOURCE_LEGACY_UNKNOWN, afterClassify.dialogueSamples.single().source)
+        assertEquals(HER_EVIDENCE_SOURCE_OWNER_IMPORT_REVIEW, afterClassify.sampleEvidence.single().sourceType)
+        assertTrue(coordinator.reviewCharacterSample(
+            access = access,
+            characterInstanceId = access.characterInstanceId,
+            sampleId = imported.id,
+            decision = HER_SAMPLE_REVIEW_APPROVED,
+            basis = "owner reviewed legacy import"
+        ) is HerStateCommitResult.Committed)
+        assertTrue(PrologueHerSamplePolicy().isEligibleForInjection(
+            snapshot(coordinator), access, snapshot(coordinator).dialogueSamples.single()
+        ))
     }
 
     @Test

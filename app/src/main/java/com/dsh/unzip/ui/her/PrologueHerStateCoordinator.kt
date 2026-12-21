@@ -267,6 +267,9 @@ internal class PrologueHerStateCoordinator(
         requiredAdminCapabilities = setOf(HER_ADMIN_SAMPLE_CREATE)
     ) { state ->
         check(sample.id !in state.dialogueSamples.map { it.id }) { "sample id already exists" }
+        check(sample.source == HER_SAMPLE_SOURCE_LOCAL_MANUAL) {
+            "manual sample creation requires a local manual source"
+        }
         check(sample.characterInstanceId == null || sample.characterInstanceId == state.characterInstanceId) {
             "sample character instance mismatch"
         }
@@ -326,8 +329,8 @@ internal class PrologueHerStateCoordinator(
             check(current.sampleClass == HER_SAMPLE_CLASS_UNKNOWN) {
                 "only unknown samples can be classified"
             }
-            check(current.source == HER_SAMPLE_SOURCE_LOCAL_MANUAL) {
-                "only locally created manual samples can be classified"
+            check(current.source == HER_SAMPLE_SOURCE_LOCAL_MANUAL || isImportedSampleSource(current.source)) {
+                "only locally created manual or imported samples can be classified"
             }
             check(current.provenanceEvidenceId == null) {
                 "unknown sample must not already have provenance"
@@ -356,7 +359,11 @@ internal class PrologueHerStateCoordinator(
                 provenanceStatus = HER_PROVENANCE_UNKNOWN,
                 provenanceEvidenceId = null
             )
-            val evidence = samplePolicy.createOwnerManualEvidence(state, base, System.currentTimeMillis())
+            val evidence = if (current.source == HER_SAMPLE_SOURCE_LOCAL_MANUAL) {
+                samplePolicy.createOwnerManualEvidence(state, base, System.currentTimeMillis())
+            } else {
+                samplePolicy.createOwnerImportedEvidence(state, base, System.currentTimeMillis())
+            }
             val classified = base.copy(provenanceEvidenceId = evidence.evidenceId)
             val error = validateCharacterSamples(
                 listOf(classified),

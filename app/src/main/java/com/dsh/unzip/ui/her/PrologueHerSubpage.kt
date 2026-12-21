@@ -700,7 +700,8 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "来源：${sample.source}" + if (isNew) "" else " · 修改不会自动改变通过状态，请在保存前确认。",
+                        "来源：${HerSampleSourceLabels[sample.source] ?: sample.source}" +
+                            if (isNew) "" else " · 修改不会自动改变通过状态，请在保存前确认。",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -764,7 +765,7 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "本地来源：${
+                        "来源：${HerSampleSourceLabels[sample.source] ?: sample.source} · 本地证据：${
                             HerProvenanceLabels[
                                 samplePolicy.effectiveProvenanceStatus(controller.state, sample)
                             ] ?: sample.provenanceStatus
@@ -818,7 +819,7 @@ private fun HerExamplesPage(controller: PrologueHerController) {
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     Text(
-                        "为未分类样本选择本地来源分类。分类会创建当前设备本地 Owner 手动证据，仍需审核。",
+                        "为未分类样本选择来源分类。分类会创建当前设备本地 Owner 分类证据，并保留原始来源，仍需审核。",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -865,7 +866,7 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "证据只证明本次本地创建和记录完整性，不证明外部事实；审核通过前不会进入聊天。",
+                        "证据只证明本次本地分类和记录完整性，不证明外部事实；审核通过前不会进入聊天。",
                         fontSize = 11.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -902,7 +903,7 @@ private fun HerExamplesPage(controller: PrologueHerController) {
                         if (importEvaluation) {
                             "负例只用于评估，独立保存，不进入正常检索，也绝不会变成记忆。"
                         } else {
-                            "支持旧格式 user/assistant 与新格式 userText/herText；缺失状态默认候选，旧格式强制候选。"
+                            "支持旧格式 user/assistant 与新格式 userText/herText；导入来源保留为 JSONL 导入/旧 JSONL，初始为候选，需人工分类和审核。"
                         },
                         fontSize = 11.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -987,6 +988,7 @@ private fun HerSampleCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             listOf(
+                HerSampleSourceLabels[sample.source] ?: sample.source,
                 HerSampleClassLabels[sample.sampleClass] ?: sample.sampleClass,
                 HerPrivacyLabels[sample.privacyStatus] ?: sample.privacyStatus,
                 HerProvenanceLabels[provenanceStatus] ?: provenanceStatus

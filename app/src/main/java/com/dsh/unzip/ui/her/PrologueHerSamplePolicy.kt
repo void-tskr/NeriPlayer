@@ -20,9 +20,15 @@ internal class PrologueHerSamplePolicy(
         if (evidence.characterInstanceId != sample.characterInstanceId) return false
         if (evidence.scopeId.isBlank() || evidence.scopeId != sample.scopeId) return false
         if (evidence.contentSha256 != sampleContentSha256(sample)) return false
-        if (evidence.sourceType == HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION &&
-            sample.source != HER_SAMPLE_SOURCE_LOCAL_MANUAL
-        ) return false
+        when (evidence.sourceType) {
+            HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION -> {
+                if (sample.source != HER_SAMPLE_SOURCE_LOCAL_MANUAL) return false
+            }
+            HER_EVIDENCE_SOURCE_OWNER_IMPORT_REVIEW -> {
+                if (!isImportedSampleSource(sample.source)) return false
+            }
+            else -> return false
+        }
         return evidence.verifySignature(signer)
     }
 
@@ -88,8 +94,10 @@ internal class PrologueHerSamplePolicy(
                 val evidence = state.sampleEvidence.firstOrNull {
                     it.evidenceId == sample.provenanceEvidenceId
                 } ?: return "group sample evidence missing"
-                if (evidence.sourceType == HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION) {
-                    return "group sample cannot use owner manual evidence"
+                if (evidence.sourceType == HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION ||
+                    evidence.sourceType == HER_EVIDENCE_SOURCE_OWNER_IMPORT_REVIEW
+                ) {
+                    return "group sample requires a trusted group provenance source"
                 }
             }
         }
@@ -180,6 +188,35 @@ internal class PrologueHerSamplePolicy(
             scopeId = sample.scopeId,
             sourceType = HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION,
             sourceRef = newHerId("sample-create"),
+            contentSha256 = sampleContentSha256(sample),
+            createdAt = now,
+            createdBy = "local_owner:${state.identity.ownerUserId}"
+        )
+        return evidence.copySigned(signer)
+    }
+
+    /**
+     * Records the Owner's classification/review of an imported sample without changing
+     * its original source. The evidence type is intentionally distinct from manual
+     * creation and remains bound to the sample's original imported source.
+     */
+    fun createOwnerImportedEvidence(
+        state: HerState,
+        sample: HerDialogueSample,
+        now: Long = System.currentTimeMillis()
+    ): HerSampleProvenanceEvidence {
+        require(sample.source != HER_SAMPLE_SOURCE_LOCAL_MANUAL && isImportedSampleSource(sample.source)) {
+            "owner import evidence is only available for imported sample sources"
+        }
+        require(sample.sampleClass in setOf(HER_SAMPLE_CLASS_CHARACTER, HER_SAMPLE_CLASS_PRIVATE)) {
+            "owner import evidence is only available for CHARACTER or PRIVATE"
+        }
+        val evidence = HerSampleProvenanceEvidence(
+            sampleId = sample.id,
+            characterInstanceId = sample.characterInstanceId.orEmpty(),
+            scopeId = sample.scopeId,
+            sourceType = HER_EVIDENCE_SOURCE_OWNER_IMPORT_REVIEW,
+            sourceRef = "${sample.source}:${newHerId("sample-import-review")}",
             contentSha256 = sampleContentSha256(sample),
             createdAt = now,
             createdBy = "local_owner:${state.identity.ownerUserId}"

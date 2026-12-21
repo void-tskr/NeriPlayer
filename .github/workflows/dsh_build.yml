@@ -8,6 +8,11 @@ on:
         required: false
         type: boolean
         default: false
+      her_only:
+        description: "Run only com.dsh.unzip.ui.her tests and compile Debug/Release Kotlin"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -53,8 +58,30 @@ jobs:
             exit 1
           }
 
+      - name: Run targeted her JVM unit tests
+        if: ${{ inputs.her_only }}
+        id: her_tests
+        shell: bash
+        run: |
+          set +e
+          ./gradlew :app:testDebugUnitTest --tests 'com.dsh.unzip.ui.her.*' --no-daemon --stacktrace
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Compile Debug and Release Kotlin (targeted)
+        if: ${{ inputs.her_only }}
+        id: her_compile
+        shell: bash
+        run: |
+          set +e
+          ./gradlew :app:compileDebugKotlin :app:compileReleaseKotlin -PallowUnsignedRelease=true --no-daemon --stacktrace
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
       - name: Run full-repository JVM unit tests
-        if: ${{ !inputs.debug_only }}
+        if: ${{ !inputs.debug_only && !inputs.her_only }}
         id: full_tests
         shell: bash
         run: |
@@ -81,7 +108,7 @@ jobs:
           exit 0
 
       - name: Run build-logic JVM tests
-        if: ${{ !inputs.debug_only }}
+        if: ${{ !inputs.debug_only && !inputs.her_only }}
         id: build_logic_tests
         shell: bash
         run: |
@@ -119,6 +146,7 @@ jobs:
           PY
 
       - name: Build full Debug APK
+        if: ${{ !inputs.her_only }}
         id: debug_build
         shell: bash
         run: |
@@ -129,7 +157,7 @@ jobs:
           exit 0
 
       - name: Build full Release APK
-        if: ${{ !inputs.debug_only }}
+        if: ${{ !inputs.debug_only && !inputs.her_only }}
         id: release_build
         shell: bash
         run: |
@@ -140,7 +168,7 @@ jobs:
           exit 0
 
       - name: Inspect APKs and signing
-        if: always()
+        if: always() && !inputs.her_only
         shell: bash
         run: |
           mkdir -p artifacts
@@ -179,7 +207,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload APKs and build evidence
-        if: always() && !inputs.debug_only
+        if: always() && !inputs.debug_only && !inputs.her_only
         uses: actions/upload-artifact@v4
         with:
           name: final-verification-apks
@@ -205,13 +233,21 @@ jobs:
         shell: bash
         run: |
           echo "debug_only=${{ inputs.debug_only }}"
+          echo "her_only=${{ inputs.her_only }}"
+          echo "her_tests_exit=${{ steps.her_tests.outputs.exit_code }}"
+          echo "her_compile_exit=${{ steps.her_compile.outputs.exit_code }}"
           echo "full_tests_exit=${{ steps.full_tests.outputs.exit_code }}"
           echo "build_logic_tests_exit=${{ steps.build_logic_tests.outputs.exit_code }}"
           echo "debug_build_exit=${{ steps.debug_build.outputs.exit_code }}"
           echo "release_build_exit=${{ steps.release_build.outputs.exit_code }}"
-          test "${{ steps.debug_build.outputs.exit_code }}" = "0"
-          if [ "${{ inputs.debug_only }}" != "true" ]; then
-            test "${{ steps.full_tests.outputs.exit_code }}" = "0"
-            test "${{ steps.build_logic_tests.outputs.exit_code }}" = "0"
-            test "${{ steps.release_build.outputs.exit_code }}" = "0"
+          if [ "${{ inputs.her_only }}" = "true" ]; then
+            test "${{ steps.her_tests.outputs.exit_code }}" = "0"
+            test "${{ steps.her_compile.outputs.exit_code }}" = "0"
+          else
+            test "${{ steps.debug_build.outputs.exit_code }}" = "0"
+            if [ "${{ inputs.debug_only }}" != "true" ]; then
+              test "${{ steps.full_tests.outputs.exit_code }}" = "0"
+              test "${{ steps.build_logic_tests.outputs.exit_code }}" = "0"
+              test "${{ steps.release_build.outputs.exit_code }}" = "0"
+            fi
           fi
