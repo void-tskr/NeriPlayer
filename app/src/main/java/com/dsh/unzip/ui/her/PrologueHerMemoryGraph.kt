@@ -302,11 +302,18 @@ internal class PrologueHerGraphFileStorage(
     }
 }
 
+internal data class HerRecallInhibition(
+    val winnerId: String,
+    val at: Long
+)
+
 internal data class HerRecallEphemeralState(
     val primed: Map<String, Long> = emptyMap(),
     val contextQuery: String = "",
     val contextAt: Long = 0L,
-    val tips: Map<String, Long> = emptyMap()
+    val tips: Map<String, Long> = emptyMap(),
+    /** Scope-local competition: loserMemoryId -> winner/time (short TTL, no disk). */
+    val inhibitions: Map<String, HerRecallInhibition> = emptyMap()
 )
 
 /** Bounded, TTL-limited, process-local Recall state. It is never written per turn. */
@@ -327,7 +334,8 @@ internal object PrologueHerRecallRuntime {
                 primed = primed,
                 tips = tips,
                 contextQuery = if (now - state.contextAt <= TTL_MS) state.contextQuery else "",
-                contextAt = if (now - state.contextAt <= TTL_MS) state.contextAt else 0L
+                contextAt = if (now - state.contextAt <= TTL_MS) state.contextAt else 0L,
+                inhibitions = state.inhibitions.filterValues { now - it.at <= TTL_MS }
             )
             stateByScope[scopeId] = normalized
             normalized
@@ -345,6 +353,22 @@ internal object PrologueHerRecallRuntime {
             memoryIds.distinct().take(MAX_ENTRIES_PER_SCOPE).associateWith { now })
             .entries.toList().takeLast(MAX_ENTRIES_PER_SCOPE).associate { it.key to it.value }
         stateByScope[scopeId] = old.copy(primed = primed, contextQuery = query.take(200), contextAt = now)
+    }
+
+    suspend fun noteCompetition(
+        scopeId: String,
+        winnerId: String,
+        loserIds: List<String>,
+        now: Long = System.currentTimeMillis()
+    ) = mutex.withLock {
+        if (scopeId.isBlank() || winnerId.isBlank() || loserIds.isEmpty()) return@withLock
+        val old = stateByScope[scopeId] ?: HerRecallEphemeralState()
+        val next = old.inhibitions.filterValues { now - it.at <= TTL_MS }.toMutableMap()
+        loserIds.filter { it.isNotBlank() && it != winnerId }.take(MAX_ENTRIES_PER_SCOPE).forEach {
+            next[it] = HerRecallInhibition(winnerId, now)
+        }
+        stateByScope[scopeId] = old.copy(inhibitions = next.entries.toList().takeLast(MAX_ENTRIES_PER_SCOPE)
+            .associate { it.key to it.value })
     }
 
     suspend fun clear() = mutex.withLock { stateByScope.clear() }
@@ -420,6 +444,9 @@ internal object PrologueHerMemoryRecall {
             val propagated = if (graph != null) {
                 PrologueHerMemoryGraph.spread(graph, seeds, maxHops = 3, minPass = 0.15f).activation
             } else emptyMap()
+            val ephemeral = PrologueHerRecallRuntime.snapshot(scopeId, now)
+            val localIds = memories.mapTo(HashSet()) { it.id }
+            val localScores = ArrayList<Pair<HerMemory, Float>>()
             for (memory in memories) {
                 val relevance = relevant[memory.id] ?: continue
                 val graphBoost = (propagated[memory.id] ?: 0f) * 0.35f
@@ -431,8 +458,33 @@ internal object PrologueHerMemoryRecall {
                     (if (memory.userConfirmed) 0.4f else 0f) +
                     memory.confidence * 0.2f +
                     recency * 0.15f
-                mergedMemories.add(memory to score)
+                localScores.add(memory to score)
             }
+            // Competition/inhibition is scoped to this graph; a duplicate/weaker claim
+            // never suppresses a memory from another Scope.
+            val sortedLocal = localScores.sortedByDescending { it.second }
+            val accepted = ArrayList<Pair<HerMemory, Float>>()
+            val winnerByClaim = HashMap<String, String>()
+            val losersByWinner = HashMap<String, MutableList<String>>()
+            for ((memory, score) in sortedLocal) {
+                val inhibited = ephemeral.inhibitions[memory.id]?.takeIf {
+                    now - it.at <= 30 * 60_000L && it.winnerId in localIds
+                }
+                if (inhibited != null) continue
+                val claim = memory.normalizedKey.ifBlank { normalizeMemoryContentForHash(memory.content) }
+                val winner = winnerByClaim.getOrPut(claim) { memory.id }
+                if (winner != memory.id) {
+                    losersByWinner.getOrPut(winner) { ArrayList() }.add(memory.id)
+                    continue
+                }
+                accepted.add(memory to score)
+            }
+            if (losersByWinner.isNotEmpty()) {
+                for ((winner, losers) in losersByWinner) {
+                    PrologueHerRecallRuntime.noteCompetition(scopeId, winner, losers, now)
+                }
+            }
+            mergedMemories.addAll(accepted)
             val events = state.readableEvents(access)
                 .filter { it.scopeId == scopeId && it.summary.isNotBlank() && it.isRetrievableEvent(now) }
             for (event in events) {

@@ -115,6 +115,12 @@ class PrologueHerV16MemoryTest {
         assertEquals(1, saved.eventRevisions.count { it.eventId == saved.events.single().id })
         assertTrue(saved.memoryRevisions.any { it.memoryId == memory.id && it.action == HER_MEMORY_REVISION_ACTION_CREATE })
         assertEquals(scope.id, memory.scopeId)
+        val eventId = saved.events.single().id
+        val confirmedEvent = coordinator.confirmEvent(access, eventId, true, 700L)
+        assertTrue(confirmedEvent is HerStateCommitResult.Committed)
+        val eventAfter = (confirmedEvent as HerStateCommitResult.Committed).state.events.single { it.id == eventId }
+        assertEquals(HER_MEMORY_LIFECYCLE_ACTIVE, eventAfter.lifecycle)
+        assertTrue(eventAfter.userConfirmed)
     }
 
     @Test

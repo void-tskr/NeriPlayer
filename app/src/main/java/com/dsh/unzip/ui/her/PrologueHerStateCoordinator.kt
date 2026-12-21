@@ -1406,6 +1406,41 @@ internal class PrologueHerStateCoordinator(
         requiredScopeType = HER_SCOPE_TYPE_PRIVATE
     ) { state, _ -> transitionMemoryLifecycleInState(state, access, memoryId, lifecycle, reason, now) }
 
+    suspend fun confirmEvent(
+        access: HerAccessContext,
+        eventId: String,
+        confirmed: Boolean = true,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateMemoryGovernance(
+        access = access,
+        reason = "event.confirm",
+        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+    ) { state, _ ->
+        val scopeId = access.scopeId ?: error("missing private scope")
+        val event = state.events.firstOrNull { it.id == eventId && it.scopeId == scopeId }
+            ?: error("event not found")
+        if (event.lifecycle == HER_MEMORY_LIFECYCLE_REVOKED ||
+            event.lifecycle == HER_MEMORY_LIFECYCLE_EXPIRED
+        ) error("event is revoked or expired")
+        val updated = event.copy(
+            lifecycle = if (confirmed && event.lifecycle == HER_MEMORY_LIFECYCLE_CANDIDATE) {
+                HER_MEMORY_LIFECYCLE_ACTIVE
+            } else event.lifecycle,
+            userConfirmed = confirmed,
+            updatedAt = now,
+            updatedByRevision = event.updatedByRevision + 1
+        )
+        val revisions = (state.eventRevisions + updated.toEventRevision(
+            HER_MEMORY_REVISION_ACTION_EVENT_UPDATE, now, "user confirmation", state.stateRevision + 1
+        )).groupBy { it.eventId }.flatMap { (_, list) ->
+            list.takeLast(HER_EVENT_REVISION_MAX_PER_EVENT)
+        }.takeLast(2_000)
+        state.copy(
+            events = state.events.map { if (it.id == eventId) updated else it },
+            eventRevisions = revisions
+        )
+    }
+
     suspend fun revokeEvent(
         access: HerAccessContext,
         eventId: String,

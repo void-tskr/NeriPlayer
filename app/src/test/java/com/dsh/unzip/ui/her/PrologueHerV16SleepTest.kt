@@ -156,6 +156,43 @@ class PrologueHerV16SleepTest {
     }
 
     @Test
+    fun `L0 reflex memory is bounded ttl scope local and never persistent`() = runTest {
+        PrologueHerMemoryReflex.clear()
+        PrologueHerMemoryReflex.remember("scope-a", "短时上下文A", 0L)
+        assertEquals(1, PrologueHerMemoryReflex.snapshot("scope-a", 1L).size)
+        assertTrue(PrologueHerMemoryReflex.snapshot("scope-b", 1L).isEmpty())
+        assertTrue(PrologueHerMemoryReflex.snapshot("scope-a", PrologueHerMemoryReflex.TTL_MS + 1).isEmpty())
+        repeat(30) { PrologueHerMemoryReflex.remember("scope-a", "条目$it", 100L) }
+        assertTrue(PrologueHerMemoryReflex.snapshot("scope-a", 100L).size <= PrologueHerMemoryReflex.MAX_ENTRIES_PER_SCOPE)
+        PrologueHerMemoryReflex.clear()
+    }
+
+    @Test
+    fun `scope local competition inhibits duplicate weak memories only inside scope`() = runTest {
+        PrologueHerRecallRuntime.clear()
+        val base = baseState()
+        val scope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val state = base.copy(memories = listOf(
+            HerMemory(id = "strong", content = "用户喜欢咖啡", scopeId = scope.id, importance = 5,
+                confidence = 0.9f, userConfirmed = true, lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE, layer = HER_MEMORY_LAYER_L2),
+            HerMemory(id = "weak", content = "用户喜欢咖啡", scopeId = scope.id, importance = 1,
+                confidence = 0.3f, userConfirmed = false, lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE, layer = HER_MEMORY_LAYER_L1)
+        ))
+        val access = (
+            resolveScopeInState(state, state.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID)
+                as HerScopeResolution.Granted
+            ).access
+        val first = PrologueHerRetrieval.recall(state, access, "喜欢咖啡", queryVector = null, now = 100L)
+        assertEquals(listOf("strong"), first.memories.map { it.id })
+        val second = PrologueHerRetrieval.recall(state, access, "喜欢咖啡", queryVector = null, now = 101L)
+        assertEquals(listOf("strong"), second.memories.map { it.id })
+        val snap = PrologueHerRecallRuntime.snapshot(scope.id, 101L)
+        assertTrue("weak" in snap.inhibitions)
+        assertEquals("strong", snap.inhibitions["weak"]?.winnerId)
+        PrologueHerRecallRuntime.clear()
+    }
+
+    @Test
     fun `graph store rejects corrupted checksum and can rebuild from state`() = runTest {
         val base = baseState()
         val scope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
