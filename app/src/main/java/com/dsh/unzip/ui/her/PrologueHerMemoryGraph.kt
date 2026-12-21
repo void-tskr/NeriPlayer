@@ -240,6 +240,9 @@ internal object PrologueHerMemoryGraph {
         graph.copy(checksum = checksum(graph.copy(checksum = "")))
 }
 
+internal fun HerScopeMemoryGraph.withChecksum(): HerScopeMemoryGraph =
+    PrologueHerMemoryGraph.withChecksum(this)
+
 internal interface HerMemoryGraphStorage {
     suspend fun load(): Result<HerMemoryGraphBundle>
     suspend fun save(bundle: HerMemoryGraphBundle): Result<Unit>
@@ -312,8 +315,10 @@ internal object PrologueHerRecallRuntime {
     suspend fun snapshot(scopeId: String, now: Long = System.currentTimeMillis()): HerRecallEphemeralState =
         mutex.withLock {
             val state = stateByScope[scopeId] ?: return@withLock HerRecallEphemeralState()
-            val primed = state.primed.filterValues { now - it <= TTL_MS }.takeLast(MAX_ENTRIES_PER_SCOPE)
-            val tips = state.tips.filterValues { now - it <= TTL_MS }.takeLast(MAX_ENTRIES_PER_SCOPE)
+            val primed = state.primed.filterValues { now - it <= TTL_MS }.entries.toList()
+                .takeLast(MAX_ENTRIES_PER_SCOPE).associate { it.key to it.value }
+            val tips = state.tips.filterValues { now - it <= TTL_MS }.entries.toList()
+                .takeLast(MAX_ENTRIES_PER_SCOPE).associate { it.key to it.value }
             val normalized = state.copy(
                 primed = primed,
                 tips = tips,
@@ -334,7 +339,7 @@ internal object PrologueHerRecallRuntime {
         val old = stateByScope[scopeId] ?: HerRecallEphemeralState()
         val primed = (old.primed.filterValues { now - it <= TTL_MS } +
             memoryIds.distinct().take(MAX_ENTRIES_PER_SCOPE).associateWith { now })
-            .entries.takeLast(MAX_ENTRIES_PER_SCOPE).associate { it.key to it.value }
+            .entries.toList().takeLast(MAX_ENTRIES_PER_SCOPE).associate { it.key to it.value }
         stateByScope[scopeId] = old.copy(primed = primed, contextQuery = query.take(200), contextAt = now)
     }
 
@@ -386,7 +391,7 @@ internal object PrologueHerMemoryRecall {
                     } else 0f
                 )
                 memory to relevance
-            }.toMap()
+            }.associate { (memory, relevance) -> memory.id to relevance }
             val seeds = relevant.mapValues { it.value.coerceIn(0f, 1f) }
             val allowedIds = memories.mapTo(HashSet()) { it.id }
             val graph = graphForScope(scopeId)?.takeIf {
@@ -403,13 +408,13 @@ internal object PrologueHerMemoryRecall {
                 val graphBoost = (propagated[memory.id] ?: 0f) * 0.35f
                 val ageDays = ((now - (memory.occurredAt ?: memory.updatedAt)) / 86_400_000.0)
                     .coerceAtLeast(0.0)
-                val recency = 1.0 / (1.0 + ageDays / 30.0)
-                val score = relevance * 2.0f + graphBoost +
+                val recency = (1.0 / (1.0 + ageDays / 30.0)).toFloat()
+                val score = relevance.toFloat() * 2.0f + graphBoost.toFloat() +
                     memory.importance * 0.12f +
                     (if (memory.userConfirmed) 0.4f else 0f) +
                     memory.confidence * 0.2f +
                     recency * 0.15f
-                mergedMemories += memory to score
+                mergedMemories.add(memory to score)
             }
             val events = state.readableEvents(access)
                 .filter { it.scopeId == scopeId && it.summary.isNotBlank() && it.isRetrievableEvent(now) }
@@ -431,8 +436,8 @@ internal object PrologueHerMemoryRecall {
                 )
                 val ageDays = ((now - (event.occurredAt ?: event.extractedAt ?: event.updatedAt)) / 86_400_000.0)
                     .coerceAtLeast(0.0)
-                val recency = 1.0 / (1.0 + ageDays / 30.0)
-                mergedEvents += event to (relevance * 1.8f + event.importance * 0.12f + recency * 0.25f)
+                val recency = (1.0 / (1.0 + ageDays / 30.0)).toFloat()
+                mergedEvents.add(event to (relevance.toFloat() * 1.8f + event.importance * 0.12f + recency * 0.25f))
             }
         }
         val memories = mergedMemories.sortedByDescending { it.second }.map { it.first }.take(6)

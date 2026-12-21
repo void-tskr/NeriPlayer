@@ -65,12 +65,10 @@ internal data class HerLongTermCognitionInput(
  */
 internal object PrologueHerScopePrompt {
     private fun activeMemories(state: HerState, access: HerAccessContext): List<HerMemory> =
-        state.scopedMemories(access).filter {
-            it.revokedAt == null && it.supersededBy.isNullOrBlank()
-        }
+        state.scopedMemories(access).filter { it.isRetrievableMemory() }
 
     private fun activeEvents(state: HerState, access: HerAccessContext): List<HerEvent> =
-        state.scopedEvents(access).filter { it.summary.isNotBlank() }
+        state.scopedEvents(access).filter { it.summary.isNotBlank() && it.isRetrievableEvent() }
 
     private fun messageLine(message: HerChatMessage, herName: String): String =
         (if (message.role == "user") "用户" else herName.ifBlank { "她" }) +

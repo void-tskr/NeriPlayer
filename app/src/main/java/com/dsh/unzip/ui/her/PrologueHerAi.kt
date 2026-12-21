@@ -29,13 +29,13 @@ internal const val HER_DECISION_PROMPT_TOTAL_CHARS = 8_000
 internal const val HER_FORMAL_PROMPT_TOTAL_CHARS = 14_000
 
 private const val HER_DECISION_SYSTEM_CHARS = 1_000
-private const val HER_DECISION_PERSONA_CHARS = 1_800
-private const val HER_DECISION_GAP_CHARS = 150
-private const val HER_DECISION_DYNAMIC_CHARS = 400
-private const val HER_DECISION_RECALL_CHARS = 1_800
-private const val HER_DECISION_EVENTS_CHARS = 800
-private const val HER_DECISION_TRANSCRIPT_CHARS = 1_300
-private const val HER_DECISION_QUERY_CHARS = 750
+private const val HER_DECISION_PERSONA_CHARS = 1_600
+private const val HER_DECISION_GAP_CHARS = 100
+private const val HER_DECISION_DYNAMIC_CHARS = 300
+private const val HER_DECISION_RECALL_CHARS = 1_600
+private const val HER_DECISION_EVENTS_CHARS = 700
+private const val HER_DECISION_TRANSCRIPT_CHARS = 900
+private const val HER_DECISION_QUERY_CHARS = 700
 
 private const val HER_FORMAL_PERSONA_CHARS = 3_000
 private const val HER_FORMAL_MEMORY_CHARS = 2_000
@@ -337,7 +337,8 @@ internal object PrologueHerAi {
         val parseValid: Boolean = false,
         val error: String? = null,
         val durationMs: Long = 0L,
-        val warnings: List<String> = emptyList()
+        val warnings: List<String> = emptyList(),
+        val promptBudget: HerPromptBudgetReport? = null
     )
 
     internal suspend fun decide(

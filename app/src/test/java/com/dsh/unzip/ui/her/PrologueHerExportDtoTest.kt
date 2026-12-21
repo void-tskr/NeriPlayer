@@ -144,7 +144,7 @@ class PrologueHerExportDtoTest {
     }
 
     @Test
-    fun `export allowlist excludes identity permissions scopes and quarantine`() {
+    fun `export allowlist excludes identity permissions and quarantine while keeping scope map`() {
         val state = PrologueHerIdentityBootstrap.ensureLocalIdentity(
             HerState(
                 persona = HerPersona(name = "导出角色"),
@@ -166,8 +166,7 @@ class PrologueHerExportDtoTest {
         assertFalse(json.contains("ownerUserId"))
         assertFalse(json.contains("characterInstanceId"))
         assertFalse(json.contains("externalAccountId"))
-        assertFalse(json.contains("channelId"))
-        assertFalse(json.contains("scopeId"))
+        assertFalse(json.contains("provenanceEvidenceId"))
         assertFalse(json.contains("quarantine"))
         assertFalse(json.contains("migrationAudits"))
         assertFalse(json.contains("quarantineId"))

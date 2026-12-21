@@ -473,7 +473,7 @@ internal object PrologueHerExportMapper {
                 updatedAt = value.updatedAt,
                 provenanceStatus = when {
                     hasSource -> HER_PROVENANCE_UNAVAILABLE
-                    value.provenanceStatus in setOf(HER_PROVENANCE_LEGACY_QQ_UNVERIFIED, HER_PROVENANCE_QUARANTINED, HER_PROVENANCE_SOURCE_UNAVAILABLE) -> value.provenanceStatus
+                    value.provenanceStatus in setOf(HER_PROVENANCE_LEGACY_QQ_UNVERIFIED, HER_PROVENANCE_QUARANTINED, HER_PROVENANCE_UNAVAILABLE) -> value.provenanceStatus
                     else -> HER_PROVENANCE_UNKNOWN
                 },
                 layer = oldLayer,

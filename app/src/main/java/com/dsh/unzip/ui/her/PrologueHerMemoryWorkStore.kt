@@ -83,7 +83,7 @@ internal class PrologueHerMemoryTaskStore(
             }
             .groupBy { it.taskId }.map { (_, list) -> list.last() }
             .takeLast(1_000)
-        return state.copy(schemaVersion = 1, tasks = valid, checkpoints = state.checkpoints.entries.takeLast(500).associate { it.key to it.value })
+        return state.copy(schemaVersion = 1, tasks = valid, checkpoints = state.checkpoints.entries.toList().takeLast(500).associate { it.key to it.value })
     }
 }
 

@@ -998,7 +998,7 @@ internal class PrologueHerStateCoordinator(
         val newKind = normalizeMemoryKind(kind)
         val newImportance = importance.coerceIn(1, 5)
         val contentChanged = text != old.content || newKind != old.kind || newImportance != old.importance
-        if (!contentChanged && old.userConfirmed == confirmed) return@updateWithAccess state
+        if (!contentChanged && old.userConfirmed == confirmed) return@updateMemoryGovernance state
         val updated = old.copy(
             content = text.take(HER_MEMORY_CONTENT_MAX),
             kind = newKind,
@@ -1045,7 +1045,7 @@ internal class PrologueHerStateCoordinator(
         val old = state.memories.firstOrNull { it.id == id && it.scopeId == scopeId }
             ?: error("memory not found")
         check(old.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED && old.lifecycle != HER_MEMORY_LIFECYCLE_EXPIRED) { "memory is revoked or expired" }
-        if (old.userConfirmed == confirmed) return@updateWithAccess state
+        if (old.userConfirmed == confirmed) return@updateMemoryGovernance state
         val activate = confirmed && old.lifecycle == HER_MEMORY_LIFECYCLE_CANDIDATE
         val updated = old.copy(
             userConfirmed = confirmed,
@@ -1080,7 +1080,7 @@ internal class PrologueHerStateCoordinator(
         val scopeId = access.scopeId ?: error("missing private scope")
         val old = state.memories.firstOrNull { it.id == id && it.scopeId == scopeId }
             ?: error("memory not found")
-        if (old.lifecycle == HER_MEMORY_LIFECYCLE_REVOKED || old.revokedAt != null) return@updateWithAccess state
+        if (old.lifecycle == HER_MEMORY_LIFECYCLE_REVOKED || old.revokedAt != null) return@updateMemoryGovernance state
         val updated = old.copy(
             revokedAt = now,
             lifecycle = HER_MEMORY_LIFECYCLE_REVOKED,
@@ -1148,7 +1148,11 @@ internal class PrologueHerStateCoordinator(
                 draft.id
             } else newHerId("mem")
             val nature = draft.sourceNature.takeIf {
-                it in HER_MEMORY_SOURCE_NATURES && it != HER_MEMORY_SOURCE_USER_STATEMENT
+                it in setOf(
+                    HER_MEMORY_SOURCE_SOURCE_SUPPORTED,
+                    HER_MEMORY_SOURCE_SYSTEM_OBSERVATION,
+                    HER_MEMORY_SOURCE_MODEL_INFERENCE
+                )
             } ?: HER_MEMORY_SOURCE_MODEL_INFERENCE
             val proposal = HerMemoryProposal(
                 id = newHerId("prop"),
@@ -1241,7 +1245,11 @@ internal class PrologueHerStateCoordinator(
                 draft.id
             } else newHerId("evt")
             val nature = draft.sourceNature.takeIf {
-                it in HER_MEMORY_SOURCE_NATURES && it != HER_MEMORY_SOURCE_USER_STATEMENT
+                it in setOf(
+                    HER_MEMORY_SOURCE_SOURCE_SUPPORTED,
+                    HER_MEMORY_SOURCE_SYSTEM_OBSERVATION,
+                    HER_MEMORY_SOURCE_MODEL_INFERENCE
+                )
             } ?: HER_MEMORY_SOURCE_MODEL_INFERENCE
             val proposal = HerMemoryProposal(
                 id = newHerId("prop"),
@@ -1260,7 +1268,7 @@ internal class PrologueHerStateCoordinator(
                 occurredAt = draft.occurredAt,
                 extractedAt = draft.extractedAt ?: now,
                 importance = draft.importance.coerceIn(1, 5),
-                confidence = draft.confidence.takeIf { it > 0f }?.coerceIn(0f, 1f) ?: 0.8f,
+                confidence = if (source.messageIds.isNotEmpty()) 0.8f else 0.5f,
                 baseInputRevision = state.stateRevision,
                 governanceStatus = HER_MEMORY_PROPOSAL_STATUS_ACCEPTED,
                 createdBy = "model",

@@ -519,13 +519,12 @@ internal class PrologueHerMemoryManager(
         val addedEvents = events.count { draftEvent ->
             result.state.events.any { it.id == draftEvent.id }
         }
-        HerMemoryExtractionOutcome(
+        return HerMemoryExtractionOutcome(
             committed = true,
             addedMemories = addedMemories,
             addedEvents = addedEvents,
             message = if (force && addedMemories == 0 && addedEvents == 0) "没有整理出新的记忆" else null
         )
-    
     }
 
     private suspend fun completeAndParse(
