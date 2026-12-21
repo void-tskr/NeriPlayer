@@ -102,7 +102,7 @@ jobs:
             :playback:logic:testDebugUnitTest \
             :playback:runtime:testDebugUnitTest \
             :sync:testDebugUnitTest \
-            --no-daemon --stacktrace
+            --continue --no-daemon --stacktrace
           code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           exit 0
