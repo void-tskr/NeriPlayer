@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -199,10 +200,26 @@ internal fun HerAvatar(
     }
 }
 
+@Stable
 internal class HerDockHost {
     var selected by mutableStateOf(HerTab.Chat)
     var visible by mutableStateOf(true)
     var onSelect: (HerTab) -> Unit = {}
+}
+
+@Composable
+internal fun HerRootDockOverlay(
+    host: HerDockHost,
+    visibleRoute: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (visibleRoute && host.visible) {
+        HerDock(
+            selected = host.selected,
+            onSelected = { host.onSelect(it) },
+            modifier = modifier
+        )
+    }
 }
 
 @Composable

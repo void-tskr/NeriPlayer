@@ -2062,13 +2062,11 @@ private fun NeriAppContent(
                     }
                     }
                     }
-                    if (currentRoute == Destinations.Her.route && herDockHost.visible) {
-                        com.dsh.unzip.ui.her.HerDock(
-                            selected = herDockHost.selected,
-                            onSelected = { herDockHost.onSelect(it) },
-                            modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
-                        )
-                    }
+                    com.dsh.unzip.ui.her.HerRootDockOverlay(
+                        host = herDockHost,
+                        visibleRoute = currentRoute == Destinations.Her.route,
+                        modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+                    )
 
                     AppNowPlayingOverlay(
                         visible = showNowPlaying,
