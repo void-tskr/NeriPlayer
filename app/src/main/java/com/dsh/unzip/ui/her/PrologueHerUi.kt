@@ -210,14 +210,16 @@ internal fun HerDock(
             selectedIcon = tab.selectedIcon
         )
     }
-    // 完全复用全局 dock：玻璃、选中透镜、拖动动画、阴影、边距一致。
+    // 复用全局 dock 的玻璃、拖动、阴影和边距；房间内部处于导航场景变换中，
+    // 不走图形层透镜，直接绘制选中胶囊和标签，避免内容层被场景裁掉。
     CleanFloatingTabBar(
         items = items,
         selectedIndex = selected.ordinal,
         onItemSelected = { index ->
             if (index in HerTab.entries.indices) onSelected(HerTab.entries[index])
         },
-        modifier = modifier
+        modifier = modifier,
+        useLens = false
     )
 }
 
