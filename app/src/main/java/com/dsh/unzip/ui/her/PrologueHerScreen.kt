@@ -114,6 +114,9 @@ internal fun PrologueHerScreen(
     var tabIndex by rememberSaveable { mutableIntStateOf(HerTab.Chat.ordinal) }
     var subpage by rememberSaveable { mutableStateOf<String?>(null) }
     var input by rememberSaveable { mutableStateOf("") }
+    var memoryQuery by rememberSaveable { mutableStateOf("") }
+    var memoryKind by rememberSaveable { mutableStateOf(HER_MEMORY_FILTER_ALL) }
+    var memoryStatus by rememberSaveable { mutableStateOf(HER_MEMORY_FILTER_ALL) }
     var confirmClear by remember { mutableStateOf(false) }
     val tab = HerTab.entries.getOrElse(tabIndex) { HerTab.Chat }
     val imeVisible = WindowInsets.isImeVisible
@@ -152,6 +155,9 @@ internal fun PrologueHerScreen(
         tabIndex = HerTab.Chat.ordinal
         subpage = null
         input = ""
+        memoryQuery = ""
+        memoryKind = HER_MEMORY_FILTER_ALL
+        memoryStatus = HER_MEMORY_FILTER_ALL
         confirmClear = false
     }
     LaunchedEffect(controller.loaded, controller.state.settings.backgroundEnabled) {
@@ -213,7 +219,17 @@ internal fun PrologueHerScreen(
                             controller = controller,
                             onOpenDiaryArchive = { subpage = "diary" }
                         )
-                        HerTab.Memory -> HerMemoryTab(controller)
+                        HerTab.Memory -> HerMemoryTab(
+                            controller = controller,
+                            query = memoryQuery,
+                            onQueryChange = { memoryQuery = it },
+                            kind = memoryKind,
+                            onKindChange = { memoryKind = it },
+                            status = memoryStatus,
+                            onStatusChange = { memoryStatus = it },
+                            onOpenLayer = { layerId -> subpage = herMemoryLayerRoute(layerId) },
+                            onOpenMemory = { memoryId -> subpage = herMemoryDetailRoute(memoryId) }
+                        )
                         HerTab.Settings -> HerSettingsTab(
                             controller = controller,
                             onOpenSubpage = { subpage = it }
@@ -860,268 +876,6 @@ private fun HerSpaceTab(
             modifier = Modifier
         )
     }
-}
-
-@Composable
-private fun HerMemoryTab(controller: PrologueHerController) {
-    val colors = MaterialTheme.colorScheme
-    val state = controller.state
-    var query by rememberSaveable { mutableStateOf("") }
-    var kind by rememberSaveable { mutableStateOf("all") }
-    var memoryDialog by remember { mutableStateOf<HerMemory?>(null) }
-    val busy = controller.busyLabel != null || controller.streaming
-    val activeMemories = state.memories.filter {
-        it.revokedAt == null && it.supersededBy.isNullOrBlank()
-    }
-    val filtered = activeMemories
-        .filter { kind == "all" || it.kind == kind }
-        .filter {
-            query.isBlank() || it.content.contains(query, ignoreCase = true)
-        }
-        .sortedByDescending { it.updatedAt }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("她记得的", style = MaterialTheme.typography.headlineSmall, color = colors.onSurface)
-                    Text(
-                        "${activeMemories.size} 件事",
-                        fontSize = 11.5.sp,
-                        color = colors.onSurfaceVariant
-                    )
-                    Text(
-                        "主动消息只引用已确认的记忆",
-                        fontSize = 10.5.sp,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-                IconButton(onClick = { memoryDialog = HerMemory() }) {
-                    Icon(Icons.Outlined.Add, contentDescription = "添加记忆", tint = colors.onSurfaceVariant)
-                }
-                TextButton(onClick = { controller.extractMemories() }, enabled = !busy) {
-                    Text("整理记忆")
-                }
-            }
-        }
-        item {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("搜索记忆") },
-                leadingIcon = {
-                    Icon(Icons.Outlined.Search, contentDescription = null)
-                },
-                shape = RoundedCornerShape(18.dp)
-            )
-        }
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                HerChip("全部", kind == "all", { kind = "all" })
-                HerKindLabels.forEach { (key, label) ->
-                    HerChip(label, kind == key, { kind = key })
-                }
-            }
-        }
-        if (filtered.isEmpty()) {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        if (activeMemories.isEmpty()) "她还没记住什么" else "没有找到相关记忆",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onSurface
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        if (activeMemories.isEmpty()) "聊几句，或者点“整理记忆”" else "换个关键词或筛选条件",
-                        fontSize = 13.sp,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-            }
-        } else {
-            items(filtered, key = { it.id }) { memory ->
-                HerMemoryCard(memory = memory, onClick = { memoryDialog = memory })
-            }
-        }
-    }
-
-    memoryDialog?.let { editing ->
-        HerMemoryDialog(
-            memory = editing,
-            isNew = activeMemories.none { it.id == editing.id },
-            onDismiss = { memoryDialog = null },
-            onSave = { content, dialogKind, importance, confirmed ->
-                if (activeMemories.none { it.id == editing.id }) {
-                    controller.addMemory(content, dialogKind, importance, confirmed)
-                } else {
-                    controller.updateMemory(editing.id, content, dialogKind, importance, confirmed)
-                }
-                memoryDialog = null
-            },
-            onDelete = {
-                controller.deleteMemory(editing.id)
-                memoryDialog = null
-            }
-        )
-    }
-}
-
-@Composable
-private fun HerMemoryCard(memory: HerMemory, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(colors.surfaceContainerLow.copy(alpha = 0.58f))
-            .border(0.5.dp, colors.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp)
-    ) {
-        Text(
-            "“",
-            fontSize = 30.sp,
-            lineHeight = 26.sp,
-            color = colors.primary.copy(alpha = 0.25f)
-        )
-        Text(
-            memory.content,
-            fontSize = 15.sp,
-            lineHeight = 22.sp,
-            color = colors.onSurface
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                HerKindLabels[memory.kind] ?: "记忆",
-                fontSize = 10.5.sp,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(colors.secondaryContainer.copy(alpha = 0.7f))
-                    .padding(horizontal = 7.dp, vertical = 2.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                "重要度 ${memory.importance}",
-                fontSize = 10.5.sp,
-                color = colors.onSurfaceVariant
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (memory.userConfirmed) "已确认" else "未确认",
-                fontSize = 10.5.sp,
-                color = if (memory.userConfirmed) colors.primary else colors.onSurfaceVariant
-            )
-            Spacer(Modifier.weight(1f))
-            Text(herShortDate(memory.updatedAt), fontSize = 10.5.sp, color = colors.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun HerMemoryDialog(
-    memory: HerMemory,
-    isNew: Boolean,
-    onDismiss: () -> Unit,
-    onSave: (String, String, Int, Boolean) -> Unit,
-    onDelete: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    var content by remember(memory.id) { mutableStateOf(memory.content) }
-    var kind by remember(memory.id) { mutableStateOf(memory.kind) }
-    var importance by remember(memory.id) { mutableIntStateOf(memory.importance) }
-    var confirmed by remember(memory.id) {
-        mutableStateOf(if (isNew) true else memory.userConfirmed)
-    }
-    CleanAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "添加记忆" else "这件事") },
-        text = {
-            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("她记得什么") },
-                    minLines = 2,
-                    maxLines = 5
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HerKindLabels.forEach { (key, label) ->
-                        HerChip(label, kind == key, { kind = key })
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("重要度", fontSize = 12.sp, color = colors.onSurfaceVariant)
-                    Spacer(Modifier.width(8.dp))
-                    for (i in 1..5) {
-                        val active = i <= importance
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .clickable { importance = i },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(if (active) colors.primary else colors.outlineVariant.copy(alpha = 0.6f))
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("我确认这是真的", fontSize = 13.sp, color = colors.onSurface)
-                        Text(
-                            "只有确认过的记忆，主动消息才会引用",
-                            fontSize = 10.5.sp,
-                            color = colors.onSurfaceVariant
-                        )
-                    }
-                    Switch(checked = confirmed, onCheckedChange = { confirmed = it })
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onSave(content, kind, importance, confirmed) },
-                enabled = content.isNotBlank()
-            ) {
-                Text("保存")
-            }
-        },
-        neutralButton = if (!isNew) {
-            {
-                TextButton(onClick = onDelete) { Text("删除", color = colors.error) }
-            }
-        } else null,
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-        icon = null,
-        properties = DialogProperties(),
-        modifier = Modifier
-    )
 }
 
 @Composable

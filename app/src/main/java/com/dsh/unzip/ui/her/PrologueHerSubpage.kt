@@ -83,15 +83,20 @@ internal fun HerSubpage(
     onExport: () -> Unit,
     onImport: () -> Unit
 ) {
-    val title = when (page) {
-        "ai" -> "AI 连接"
-        "persona" -> "人格"
-        "examples" -> "风格样本"
-        "qq" -> "QQ 机器人"
-        "active" -> "主动提醒"
-        "data" -> "数据"
-        "debug" -> "调试日志"
-        "diary" -> "日记归档"
+    val memoryLayerId = parseHerMemoryLayerRoute(page)
+    val memoryId = parseHerMemoryDetailRoute(page)
+    val title = when {
+        memoryLayerId != null ->
+            herMemoryLayerById(memoryLayerId)?.let { "${it.id} · ${it.title}" } ?: "记忆层级"
+        memoryId != null -> "记忆详情"
+        page == "ai" -> "AI 连接"
+        page == "persona" -> "人格"
+        page == "examples" -> "风格样本"
+        page == "qq" -> "QQ 机器人"
+        page == "active" -> "主动提醒"
+        page == "data" -> "数据"
+        page == "debug" -> "调试日志"
+        page == "diary" -> "日记归档"
         else -> "设定"
     }
     Column(
@@ -119,15 +124,21 @@ internal fun HerSubpage(
         }
         HerErrorBanner(controller)
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (page) {
-                "ai" -> HerAiPage(controller)
-                "persona" -> HerPersonaPage(controller)
-                "examples" -> HerExamplesPage(controller)
-                "qq" -> HerQqPage(controller)
-                "active" -> HerActivePage(controller)
-                "data" -> HerDataPage(controller, onExport, onImport)
-                "debug" -> HerDebugPage(controller)
-                "diary" -> HerDiaryArchivePage(controller)
+            if (memoryLayerId != null) {
+                HerMemoryLayerPage(layerId = memoryLayerId, controller = controller, onBack = onBack)
+            } else if (memoryId != null) {
+                HerMemoryDetailPage(controller = controller, memoryId = memoryId, onBack = onBack)
+            } else {
+                when (page) {
+                    "ai" -> HerAiPage(controller)
+                    "persona" -> HerPersonaPage(controller)
+                    "examples" -> HerExamplesPage(controller)
+                    "qq" -> HerQqPage(controller)
+                    "active" -> HerActivePage(controller)
+                    "data" -> HerDataPage(controller, onExport, onImport)
+                    "debug" -> HerDebugPage(controller)
+                    "diary" -> HerDiaryArchivePage(controller)
+                }
             }
         }
     }

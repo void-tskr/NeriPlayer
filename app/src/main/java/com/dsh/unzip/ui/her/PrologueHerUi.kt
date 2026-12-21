@@ -14,8 +14,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,8 +59,6 @@ import android.util.Base64
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import moe.ouom.neriplayer.ui.component.navigation.CleanFloatingTabBar
-import moe.ouom.neriplayer.ui.component.navigation.CleanTabBarItem
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassRole
 import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassSurface
 import moe.ouom.neriplayer.ui.theme.LocalHasCustomBackground
@@ -203,24 +209,75 @@ internal fun HerDock(
     onSelected: (HerTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val items = HerTab.entries.map { tab ->
-        CleanTabBarItem(
-            label = tab.label,
-            icon = tab.icon,
-            selectedIcon = tab.selectedIcon
-        )
+    val colors = MaterialTheme.colorScheme
+    val tabs = HerTab.entries
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+    ) {
+        AdvancedGlassSurface(
+            role = AdvancedGlassRole.FloatingDock,
+            shape = CircleShape,
+            fallbackColor = colors.surfaceContainerLow,
+            tintColor = colors.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .shadow(18.dp, CircleShape, clip = false)
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize().padding(4.dp)
+            ) {
+                val itemWidth = maxWidth / tabs.size.toFloat()
+                val pillOffset by animateDpAsState(
+                    targetValue = itemWidth * selected.ordinal.toFloat(),
+                    label = "her_dock_pill"
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = pillOffset)
+                        .width(itemWidth)
+                        .fillMaxHeight()
+                        .padding(2.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.primary.copy(alpha = 0.12f))
+                )
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    tabs.forEach { tab ->
+                        val active = tab == selected
+                        val tint = if (active) colors.primary else colors.onSurface.copy(alpha = 0.72f)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(role = Role.Tab) { onSelected(tab) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = if (active) tab.selectedIcon else tab.icon,
+                                contentDescription = tab.label,
+                                tint = tint,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                tab.label,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = tint
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
-    // 复用全局 dock 的玻璃、拖动、阴影和边距；房间内部处于导航场景变换中，
-    // 不走图形层透镜，直接绘制选中胶囊和标签，避免内容层被场景裁掉。
-    CleanFloatingTabBar(
-        items = items,
-        selectedIndex = selected.ordinal,
-        onItemSelected = { index ->
-            if (index in HerTab.entries.indices) onSelected(HerTab.entries[index])
-        },
-        modifier = modifier,
-        useLens = false
-    )
 }
 
 @Composable

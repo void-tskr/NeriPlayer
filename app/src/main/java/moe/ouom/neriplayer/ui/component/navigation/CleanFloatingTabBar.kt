@@ -2,7 +2,6 @@ package moe.ouom.neriplayer.ui.component.navigation
 
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -99,8 +98,7 @@ internal fun CleanFloatingTabBar(
     currentDestination: NavDestination?,
     onItemSelected: (Destinations) -> Unit,
     modifier: Modifier = Modifier,
-    showLabels: Boolean = true,
-    useLens: Boolean = true
+    showLabels: Boolean = true
 ) {
     val selectedIndex = items.indexOfFirst { (dest, _) ->
         isNeriNavigationDestinationSelected(currentDestination, dest)
@@ -124,8 +122,7 @@ internal fun CleanFloatingTabBar(
             }
         },
         modifier = modifier,
-        showLabels = showLabels,
-        useLens = useLens
+        showLabels = showLabels
     )
 }
 
@@ -136,8 +133,7 @@ internal fun CleanFloatingTabBar(
     selectedIndex: Int,
     onItemSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    showLabels: Boolean = true,
-    useLens: Boolean = true
+    showLabels: Boolean = true
 ) {
     val labels = items.map { it.label }
     CleanFloatingTabBarImpl(
@@ -149,8 +145,7 @@ internal fun CleanFloatingTabBar(
         onItemSelected = onItemSelected,
         onItemPositioned = { _, _ -> },
         modifier = modifier,
-        showLabels = showLabels,
-        useLens = useLens
+        showLabels = showLabels
     )
 }
 
@@ -164,8 +159,7 @@ private fun CleanFloatingTabBarImpl(
     onItemSelected: (Int) -> Unit,
     onItemPositioned: (Int, LayoutCoordinates) -> Unit,
     modifier: Modifier = Modifier,
-    showLabels: Boolean = true,
-    useLens: Boolean = true
+    showLabels: Boolean = true
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -236,19 +230,13 @@ private fun CleanFloatingTabBarImpl(
                         if (index == latestSelectedIndex) return@cleanTabDragGesture
                         latestOnItemSelected(index)
                     }
-                    .then(
-                        if (useLens) {
-                            Modifier.drawWithContent {
-                                drawBarContentAroundIndicator(
-                                    layer = barLayer,
-                                    indicator = tabDrag.indicatorRect(barHeightPx, density, enhanced),
-                                    path = lensPath
-                                )
-                            }
-                        } else {
-                            Modifier
-                        }
-                    ),
+                    .drawWithContent {
+                        drawBarContentAroundIndicator(
+                            layer = barLayer,
+                            indicator = tabDrag.indicatorRect(barHeightPx, density, enhanced),
+                            path = lensPath
+                        )
+                    },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 for (index in 0 until itemCount) {
@@ -260,25 +248,6 @@ private fun CleanFloatingTabBarImpl(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .then(
-                                if (!useLens) {
-                                    Modifier.drawBehind {
-                                        if (selected) {
-                                            val inset = 6.dp.toPx()
-                                            val pillWidth = (size.width - inset * 2f).coerceAtLeast(0f)
-                                            val pillHeight = (size.height - inset * 2f).coerceAtLeast(0f)
-                                            drawRoundRect(
-                                                color = colors.primary.copy(alpha = 0.12f),
-                                                topLeft = Offset(inset, inset),
-                                                size = Size(pillWidth, pillHeight),
-                                                cornerRadius = CornerRadius(pillHeight / 2f)
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    Modifier
-                                }
-                            )
                             .onGloballyPositioned {
                                 tabDrag.reportItem(index, it)
                                 latestOnItemPositioned(index, it)
@@ -303,16 +272,14 @@ private fun CleanFloatingTabBarImpl(
             }
         }
 
-        if (useLens) {
-            CleanTabIndicator(
-                tabDrag = tabDrag,
-                hostCoordinates = { host.coordinates },
-                barLayer = barLayer,
-                barHeightPx = barHeightPx,
-                dark = dark,
-                enhanced = enhanced
-            )
-        }
+        CleanTabIndicator(
+            tabDrag = tabDrag,
+            hostCoordinates = { host.coordinates },
+            barLayer = barLayer,
+            barHeightPx = barHeightPx,
+            dark = dark,
+            enhanced = enhanced
+        )
     }
 }
 

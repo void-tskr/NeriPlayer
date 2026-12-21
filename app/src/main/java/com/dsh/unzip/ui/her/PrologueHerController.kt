@@ -643,6 +643,17 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
+    fun confirmMemory(id: String, confirmed: Boolean) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
+                return@launch
+            }
+            handleCommitResult(memoryManager.confirmMemory(access, id, confirmed))
+        }
+    }
+
     fun updateMemory(
         id: String,
         content: String,
