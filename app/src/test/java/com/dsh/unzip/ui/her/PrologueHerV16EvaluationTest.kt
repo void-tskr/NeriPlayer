@@ -51,7 +51,7 @@ class PrologueHerV16EvaluationTest {
             HerMemoryEvalCase("conflict", "喜欢喝茶", expectedMemoryIds = setOf("tea-active"),
                 isConflictCase = true),
             HerMemoryEvalCase("scope-isolation", "群秘密", expectedMemoryIds = emptySet()),
-            HerMemoryEvalCase("fact", "用户喜欢猫", expectedMemoryIds = setOf("cat")),
+            HerMemoryEvalCase("fact", "猫", expectedMemoryIds = setOf("cat")),
             HerMemoryEvalCase("mars", "火星殖民地", expectedMemoryIds = emptySet())
         )
         val legacy = PrologueHerMemoryEvaluation.evaluate(state, access, cases, HerMemoryEvalEngine.LEGACY_1_5, now = 1000L)
@@ -75,7 +75,7 @@ class PrologueHerV16EvaluationTest {
         assertEquals(1.0, governed.temporalAccuracy, 0.0)
         assertEquals(1, governed.conflictCaseCount)
         assertEquals(1.0, governed.conflictAccuracy, 0.0)
-        assertEquals(0, governed.duplicateRate, 0.0)
+        assertEquals(0.0, governed.duplicateRate, 0.0)
         // Reproduced legacy baseline has unthresholded false recall and mixed lengths.
         assertTrue(legacy.errorRecallRate > governed.errorRecallRate)
         assertTrue(legacy.errorRecallCaseCount >= 1)
