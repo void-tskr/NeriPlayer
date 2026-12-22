@@ -454,7 +454,7 @@ internal fun buildHerMemoryRunTraceUi(
             val base = resolveLinkedMemory(
                 state, access, scopeId, id,
                 score = audit?.memoryHits?.firstOrNull { it.memoryId == id }?.score,
-                temporaryRecall = false, injected = true, participation = "已注入模型请求上下文"
+                temporaryRecall = false, injected = true, participation = "已注入模型请求"
             )
             base
         }

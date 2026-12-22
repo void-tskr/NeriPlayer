@@ -148,10 +148,25 @@ internal data class HerMemoryStats(
     val pending: Int
 )
 
+/**
+ * Memories visible in the management list: pending candidates and disputed items
+ * stay reviewable/confirmable, while revoked/superseded/expired/archived history
+ * remains in layer history and detail only.
+ */
 internal fun activeHerMemories(
     memories: List<HerMemory>,
     now: Long = System.currentTimeMillis()
-): List<HerMemory> = memories.filter { it.isRetrievableMemory(now) }
+): List<HerMemory> = memories.filter { memory ->
+    memory.revokedAt == null &&
+        memory.supersededBy.isNullOrBlank() &&
+        memory.lifecycle !in setOf(
+            HER_MEMORY_LIFECYCLE_REVOKED,
+            HER_MEMORY_LIFECYCLE_SUPERSEDED,
+            HER_MEMORY_LIFECYCLE_EXPIRED,
+            HER_MEMORY_LIFECYCLE_ARCHIVED
+        ) &&
+        (memory.validUntil == null || memory.validUntil > now)
+}
 
 internal fun herMemoryStats(memories: List<HerMemory>): HerMemoryStats {
     val active = activeHerMemories(memories)
@@ -553,7 +568,7 @@ internal fun MemoryLayerCard(
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    if (card.empty) "0 条" else "${card.count} 条",
+                    if (card.empty) "0 条" else "${card.totalCount} 条",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = accent,
@@ -736,7 +751,14 @@ internal fun HerMemoryDetailPage(
 
     val memory = detail.memory
     val canWrite = access?.canWriteScope(memory.scopeId) == true
-    val canModify = detail.active && canWrite
+    val canModify = canWrite && memory.revokedAt == null &&
+        memory.supersededBy.isNullOrBlank() &&
+        memory.lifecycle !in setOf(
+            HER_MEMORY_LIFECYCLE_REVOKED,
+            HER_MEMORY_LIFECYCLE_SUPERSEDED,
+            HER_MEMORY_LIFECYCLE_EXPIRED,
+            HER_MEMORY_LIFECYCLE_ARCHIVED
+        )
     val canErase = canWrite
 
     LaunchedEffect(memory.id, state.stateRevision) {

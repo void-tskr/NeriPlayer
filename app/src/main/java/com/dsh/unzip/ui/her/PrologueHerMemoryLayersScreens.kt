@@ -611,7 +611,7 @@ internal fun HerMemoryDetailContent(
 
         if (!canModify) {
             Text(
-                "当前记忆为只读/非活动状态，或当前 Scope 没有写权限；不能在这里直接编辑或确认。",
+                "当前记忆已撤销/已被替代/已过期/已归档，或当前 Scope 没有写权限；不能在这里直接编辑或确认。",
                 fontSize = 11.5.sp,
                 color = colors.onSurfaceVariant
             )
