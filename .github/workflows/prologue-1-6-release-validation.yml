@@ -1,0 +1,190 @@
+name: Prologue 1.6 Release Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/prologue-1.6.0-memory
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prologue-1-6-release-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  full-unit-tests:
+    name: Full repository unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Cache Robolectric Android SDKs
+        uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-android-sdks-v1-${{ hashFiles('gradle/libs.versions.toml', 'build-logic/convention/src/main/kotlin/Version.kt', '**/src/test/resources/robolectric.properties') }}
+          restore-keys: robolectric-android-sdks-v1-
+
+      - name: Prepare CI Gradle wrapper and repositories
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+
+      - name: Install Android NDK
+        uses: ./.github/actions/android-ndk
+
+      - name: Run all module and app unit tests
+        env:
+          ROBOLECTRIC_DEPENDENCY_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2/
+        run: >-
+          ./gradlew testDebugUnitTest
+          --continue --no-daemon --stacktrace
+          --init-script .github/scripts/jvm_test_diagnostics.init.gradle
+
+      - name: Upload all unit test reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: full-unit-test-reports
+          path: |
+            **/build/test-results/**/*.xml
+            **/build/reports/tests/**
+            app/build/reports/problems/**
+          if-no-files-found: ignore
+
+  tooling-tests:
+    name: Build-logic and repository tooling tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Prepare CI Gradle wrapper and repositories
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+
+      - name: Run build-logic tests
+        run: ./gradlew -p build-logic :convention:test --no-daemon --stacktrace
+
+      - name: Run Python CI script tests
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+
+      - name: Run Node CI script tests
+        run: node --test .github/scripts/*.test.cjs
+
+      - name: Upload build-logic test reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-logic-test-reports
+          path: |
+            build-logic/convention/build/test-results/**
+            build-logic/convention/build/reports/tests/**
+          if-no-files-found: ignore
+
+  unsigned-release-build:
+    name: Unsigned Release build and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Prepare CI Gradle wrapper and repositories
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+
+      - name: Install Android NDK
+        uses: ./.github/actions/android-ndk
+
+      - name: Build unsigned Release (R8/resources/manifest)
+        run: >-
+          ./gradlew :app:assembleRelease
+          -PallowUnsignedRelease=true
+          --no-daemon --warning-mode all --stacktrace
+
+      - name: Run Release lint
+        run: >-
+          ./gradlew :app:lintRelease
+          --no-daemon --stacktrace
+
+      - name: Inspect Release APK identity, manifest permissions and R8 output
+        run: |
+          set -euo pipefail
+          apk="$(find app/build/outputs/apk/release -type f -name '*.apk' | sort | head -1)"
+          test -n "$apk"
+          echo "APK=$apk"
+          ls -lh "$apk"
+          sha256sum "$apk"
+          AAPT="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -type f -name aapt | sort | tail -1)"
+          echo "AAPT=$AAPT"
+          "$AAPT" dump badging "$apk" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|uses-permission:)" | head -100
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -type f -name apksigner | sort | tail -1)"
+          echo "APKSIGNER=$APKSIGNER"
+          "$APKSIGNER" verify --verbose "$apk" || true
+          echo "--- R8 mapping ---"
+          ls -lh app/build/outputs/mapping/release/mapping.txt
+          echo "--- Release BuildConfig ---"
+          find app/build/generated/source/buildConfig/release -type f -name 'BuildConfig.java' -exec grep -E "APPLICATION_ID|BUILD_TYPE|DEBUG|VERSION_NAME|VERSION_CODE" {} \;
+
+      - name: Upload Release validation artifacts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-validation-artifacts
+          path: |
+            app/build/outputs/apk/release/**
+            app/build/outputs/mapping/release/**
+            app/build/outputs/logs/**
+            app/build/reports/lint-results-release.*
+            app/build/reports/lint-results-*.html
+            app/build/intermediates/merged_manifests/release/**
+            app/build/intermediates/merged_manifest/release/**
+          if-no-files-found: ignore
