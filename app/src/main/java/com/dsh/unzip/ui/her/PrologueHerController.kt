@@ -243,7 +243,7 @@ internal class PrologueHerController(context: Context) {
         val access = localAccess() ?: return emptyList()
         val scopeId = access.scopeId ?: return emptyList()
         return PrologueHerRuntime.memoryTaskStore(appContext).load().getOrNull()
-            ?.tasks?.filter { it.scopeId == scopeId } ?: emptyList()
+            ?.tasks?.filter { it.scopeId == scopeId && isHerSleepBatchTask(it) } ?: emptyList()
     }
 
     suspend fun memoryRelatedTraceIds(memoryId: String): List<String> {

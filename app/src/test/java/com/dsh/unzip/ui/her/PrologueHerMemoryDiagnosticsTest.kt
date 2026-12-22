@@ -523,6 +523,133 @@ class PrologueHerMemoryDiagnosticsTest {
         })
         PrologueHerMemoryTrace.clear()
     }
+
+    @Test
+    fun `sleep diagnostics exclude extraction tasks and distinguish waiting failed missing phases`() = runTest {
+        PrologueHerMemoryTrace.clear()
+        val base = baseState()
+        val scope = privateScope(base)
+        val access = localAccess(base)
+        val coordinator = PrologueHerStateCoordinator(DiagStateStorage(base))
+        val taskStore = PrologueHerMemoryTaskStore(DiagTaskStorage())
+        val orchestrator = PrologueHerSleepOrchestrator(
+            coordinator = coordinator,
+            taskStore = taskStore,
+            graphStore = PrologueHerMemoryGraphStore(DiagGraphStorage()),
+            now = { 1_000L },
+            onVectorReindex = { HerVectorReindexResult.completed() }
+        )
+        val realSleep = orchestrator.run(access, dayKey = "2026-12-22-diag")
+        assertTrue(realSleep.errors.toString(), realSleep.errors.isEmpty())
+
+        // Screenshot case: a memory extraction task (mtask_...) lives in the same
+        // task sidecar and scope but is not a Sleep batch or Sleep phase.
+        val extractionTask = HerMemoryTask(
+            taskId = "mtask_c4cf2e5f3da64b5997de",
+            idempotencyKey = "extract:${scope.id}:fixture",
+            taskType = HER_MEMORY_TASK_TYPE_EXTRACT,
+            scopeId = scope.id,
+            status = HER_MEMORY_TASK_STATUS_COMPLETED,
+            createdAt = 900L,
+            completedAt = 1_500L
+        )
+        assertTrue(taskStore.upsert(extractionTask).isSuccess)
+        val storedTasks = taskStore.load().getOrThrow().tasks
+        assertFalse(isHerSleepBatchTask(extractionTask))
+        assertTrue(storedTasks.filter { it.taskId != extractionTask.taskId }.all(::isHerSleepBatchTask))
+        assertTrue(buildHerMemorySleepRuns(listOf(extractionTask), base, access).isEmpty())
+        val runs = buildHerMemorySleepRuns(storedTasks, base, access)
+        assertEquals(listOf(realSleep.sleepId), runs.map { it.sleepId })
+        assertEquals(HerDiagnosticState.SUCCESS, runs.single().overallState)
+        assertTrue(runs.single().phases.all { it.recorded && it.state == HerDiagnosticState.SUCCESS })
+        assertFalse(runs.single().sleepId.startsWith("mtask_"))
+
+        fun task(
+            sleepId: String,
+            phase: String,
+            status: String,
+            createdAt: Long,
+            lastError: String = ""
+        ) = HerMemoryTask(
+            taskId = "$sleepId:$phase",
+            idempotencyKey = "$sleepId:$phase",
+            taskType = HER_MEMORY_TASK_TYPE_SLEEP_STAGE,
+            scopeId = scope.id,
+            phase = phase,
+            status = status,
+            sleepId = sleepId,
+            traceId = sleepId,
+            createdAt = createdAt,
+            completedAt = if (status == HER_MEMORY_TASK_STATUS_COMPLETED ||
+                status == HER_MEMORY_TASK_STATUS_FAILED
+            ) createdAt + 100L else null,
+            lastError = lastError
+        )
+
+        // Waiting phase remains recorded as 待执行; later absent phases are truly not executed.
+        val waitingId = "sleep-${scope.id}-waiting"
+        val waiting = buildHerMemorySleepRuns(
+            listOf(
+                task(waitingId, "PLAN", HER_MEMORY_TASK_STATUS_COMPLETED, 10L),
+                task(waitingId, "ELIGIBILITY", HER_MEMORY_TASK_STATUS_PENDING, 20L)
+            ),
+            base,
+            access
+        ).single()
+        assertEquals("待执行", waiting.phases.first { it.phase == "ELIGIBILITY" }.statusLabel)
+        assertEquals(HerDiagnosticState.NOT_EXECUTED,
+            waiting.phases.first { it.phase == "ELIGIBILITY" }.state)
+        val waitingLater = waiting.phases.first { it.phase == "DEDUPE_CONSOLIDATE" }
+        assertFalse(waitingLater.recorded)
+        assertEquals("未执行", waitingLater.statusLabel)
+        assertEquals(HerDiagnosticState.NOT_EXECUTED, waitingLater.state)
+        assertEquals(HerDiagnosticState.NOT_EXECUTED, waiting.overallState)
+
+        // A gap after successful phases is a missing record, never success or fake execution.
+        val gapId = "sleep-${scope.id}-gap"
+        val gap = buildHerMemorySleepRuns(
+            listOf(task(gapId, "PLAN", HER_MEMORY_TASK_STATUS_COMPLETED, 30L)),
+            base,
+            access
+        ).single()
+        val gapEligibility = gap.phases.first { it.phase == "ELIGIBILITY" }
+        assertFalse(gapEligibility.recorded)
+        assertEquals("记录缺失", gapEligibility.statusLabel)
+        assertEquals(HerDiagnosticState.UNKNOWN, gapEligibility.state)
+        assertEquals(HerDiagnosticState.UNKNOWN, gap.overallState)
+
+        // Failed phase remains failure; later absent phases were not executed.
+        val failedId = "sleep-${scope.id}-failed"
+        val failed = buildHerMemorySleepRuns(
+            listOf(
+                task(failedId, "PLAN", HER_MEMORY_TASK_STATUS_COMPLETED, 40L),
+                task(failedId, "ELIGIBILITY", HER_MEMORY_TASK_STATUS_FAILED, 50L, "boom")
+            ),
+            base,
+            access
+        ).single()
+        assertEquals("失败", failed.phases.first { it.phase == "ELIGIBILITY" }.statusLabel)
+        assertEquals(HerDiagnosticState.FAILED, failed.phases.first { it.phase == "ELIGIBILITY" }.state)
+        val failedLater = failed.phases.first { it.phase == "DEDUPE_CONSOLIDATE" }
+        assertFalse(failedLater.recorded)
+        assertEquals("未执行", failedLater.statusLabel)
+        assertEquals(HerDiagnosticState.NOT_EXECUTED, failedLater.state)
+        assertEquals(HerDiagnosticState.FAILED, failed.overallState)
+
+        // Running phase remains explicit running; later absent phases are not executed yet.
+        val runningId = "sleep-${scope.id}-running"
+        val running = buildHerMemorySleepRuns(
+            listOf(task(runningId, "PLAN", HER_MEMORY_TASK_STATUS_RUNNING, 60L)),
+            base,
+            access
+        ).single()
+        assertEquals("执行中", running.phases.first { it.phase == "PLAN" }.statusLabel)
+        assertEquals(HerDiagnosticState.RUNNING, running.overallState)
+        assertEquals("未执行", running.phases.first { it.phase == "ELIGIBILITY" }.statusLabel)
+        assertFalse(running.phases.first { it.phase == "ELIGIBILITY" }.recorded)
+        PrologueHerMemoryTrace.clear()
+    }
+
 }
 
 /** Test helper: exposes the real scope_mismatch count stored in the audit map. */

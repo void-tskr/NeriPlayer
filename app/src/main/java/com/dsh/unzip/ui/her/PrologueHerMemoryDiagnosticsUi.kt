@@ -640,6 +640,14 @@ private fun sleepDiagnosticState(status: String): HerDiagnosticState = when (sta
     else -> HerDiagnosticState.UNKNOWN
 }
 
+private val HER_SLEEP_PHASE_LABELS: Set<String> =
+    HerSleepPhase.entries.mapTo(LinkedHashSet()) { it.label }
+
+/** True only for the seven persisted Sleep stage tasks; EXTRACT/other memory tasks never qualify. */
+internal fun isHerSleepBatchTask(task: HerMemoryTask): Boolean =
+    task.phase in HER_SLEEP_PHASE_LABELS ||
+        (task.taskId.contains(':') && task.taskId.substringAfterLast(':') in HER_SLEEP_PHASE_LABELS)
+
 internal fun buildHerMemorySleepRuns(
     tasks: List<HerMemoryTask>,
     state: HerState,
@@ -649,7 +657,8 @@ internal fun buildHerMemorySleepRuns(
     val scopeId = authorizedAccess.scopeId?.takeIf { it.isNotBlank() } ?: return emptyList()
     if (!authorizedAccess.canReadScope(scopeId)) return emptyList()
     val authorizedTasks = tasks.filter {
-        it.scopeId == scopeId && authorizedAccess.canReadScope(it.scopeId)
+        it.scopeId == scopeId && authorizedAccess.canReadScope(it.scopeId) &&
+            isHerSleepBatchTask(it)
     }
     if (authorizedTasks.isEmpty()) return emptyList()
     val pendingProposals = state.memoryProposals.filter {
@@ -665,16 +674,25 @@ internal fun buildHerMemorySleepRuns(
         val sortedTasks = group.sortedBy { it.createdAt }
         val traceId = sortedTasks.firstNotNullOfOrNull { it.traceId.takeIf { value -> value.isNotBlank() } }
             ?: sleepId
+        var blockedByEarlierPhase = false
         val phases = HerSleepPhase.entries.map { phase ->
             val task = group.firstOrNull { it.phase == phase.label } ?: group.firstOrNull {
                 it.taskId.substringAfterLast(':') == phase.label
             }
             if (task == null) {
+                // A missing record after a failed/running/waiting phase is a phase that
+                // never started. A gap after successful phases is a missing record, not
+                // proof of successful or merely unexecuted work.
+                val missingAfterBlocked = blockedByEarlierPhase
                 HerSleepPhaseUi(
                     phase = phase.label,
                     title = herSleepPhaseTitle(phase.label),
-                    state = HerDiagnosticState.NOT_EXECUTED,
-                    statusLabel = "未执行/未记录",
+                    state = if (missingAfterBlocked) {
+                        HerDiagnosticState.NOT_EXECUTED
+                    } else {
+                        HerDiagnosticState.UNKNOWN
+                    },
+                    statusLabel = if (missingAfterBlocked) "未执行" else "记录缺失",
                     recorded = false,
                     taskId = "$sleepId:${phase.label}",
                     startedAt = null,
@@ -688,10 +706,14 @@ internal fun buildHerMemorySleepRuns(
             } else {
                 val started = task.startedAt
                 val completed = task.completedAt
+                val state = sleepDiagnosticState(task.status)
+                if (state != HerDiagnosticState.SUCCESS && state != HerDiagnosticState.SKIPPED) {
+                    blockedByEarlierPhase = true
+                }
                 HerSleepPhaseUi(
                     phase = phase.label,
                     title = herSleepPhaseTitle(phase.label),
-                    state = sleepDiagnosticState(task.status),
+                    state = state,
                     statusLabel = sleepStatusLabel(task.status),
                     recorded = true,
                     taskId = task.taskId,

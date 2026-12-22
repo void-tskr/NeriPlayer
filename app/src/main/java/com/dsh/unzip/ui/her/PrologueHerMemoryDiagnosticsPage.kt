@@ -321,7 +321,7 @@ private fun HerSleepRunCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(phase.title, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = colors.onSurface, modifier = Modifier.weight(1f))
                     Text(
-                        if (phase.recorded) phase.statusLabel else "未执行/未记录",
+                        phase.statusLabel,
                         fontSize = 11.sp,
                         color = when (phase.state) {
                             HerDiagnosticState.SUCCESS -> colors.primary
