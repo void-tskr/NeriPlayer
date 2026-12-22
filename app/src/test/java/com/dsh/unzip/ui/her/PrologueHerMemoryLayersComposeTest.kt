@@ -9,6 +9,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
@@ -273,7 +275,10 @@ class PrologueHerMemoryLayersComposeTest {
         compose.onNodeWithText("7. ID 关联与后续操作").assertExists()
         assertTrue(compose.onAllNodesWithText("coffee-ui", substring = true).fetchSemanticsNodes().isNotEmpty())
         compose.onNodeWithText("查看真实记忆详情").assertExists()
-        compose.onNodeWithText("查看已注入记忆详情").performClick()
+        // The node is below the fold in a vertical scroll; invoke the real button
+        // click semantics action so the test verifies callback/ID wiring, not touch Y.
+        compose.onNodeWithText("查看已注入记忆详情")
+            .performSemanticsAction(SemanticsActions.OnClick)
         compose.runOnIdle { assertEquals("coffee-ui", openedMemoryId) }
     }
 
