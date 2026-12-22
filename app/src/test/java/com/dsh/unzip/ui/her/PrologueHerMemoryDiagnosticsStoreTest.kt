@@ -54,16 +54,20 @@ class PrologueHerMemoryDiagnosticsStoreTest {
         context = ApplicationProvider.getApplicationContext()
         cipher = AesGcmTestCipher()
         PrologueHerDebugStore.cipher = cipher
-        PrologueHerDebugStore.clear(context)
-        PrologueHerMemoryTrace.clear()
-        PrologueHerMemoryReflex.clear()
+        runBlocking {
+            PrologueHerDebugStore.clear(context)
+            PrologueHerMemoryTrace.clear()
+            PrologueHerMemoryReflex.clear()
+        }
     }
 
     @After
     fun tearDown() {
         PrologueHerDebugStore.cipher = PrologueHerCrypto
-        PrologueHerMemoryTrace.clear()
-        PrologueHerMemoryReflex.clear()
+        runBlocking {
+            PrologueHerMemoryTrace.clear()
+            PrologueHerMemoryReflex.clear()
+        }
     }
 
     private fun baseState(): HerState = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())

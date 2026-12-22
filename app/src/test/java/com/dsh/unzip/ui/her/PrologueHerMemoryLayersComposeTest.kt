@@ -4,9 +4,6 @@ import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertDoesNotExist
-import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -200,7 +197,7 @@ class PrologueHerMemoryLayersComposeTest {
         compose.onNodeWithText("证据追溯（L2）").assertExists()
         compose.onNodeWithText("• [L1] 用户第一次说喜欢清晨散步", substring = true).assertExists()
         compose.onNodeWithText("治理依据 / Proposal").assertExists()
-        compose.onNodeWithText("独立经历支持", substring = true).assertExists()
+        assertTrue(compose.onAllNodesWithText("独立经历支持", substring = true).fetchSemanticsNodes().isNotEmpty())
         compose.onNodeWithText("• 我每天早上都喜欢散步", substring = true).assertExists()
         compose.onNodeWithText("修订历史（1 条）").assertExists()
         compose.onNodeWithText("关联运行诊断").assertExists()

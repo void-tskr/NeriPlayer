@@ -429,5 +429,82 @@ class PrologueHerMemoryLayersRealDataTest {
         })
         assertTrue(afterErase.memoryRevisions.none { it.memoryId == l2Target.id })
     }
+    @Test
+    fun `pending rejected cancelled proposal states and large layer lists stay accurate and bounded`() = runTest {
+        val base = baseState()
+        val scope = privateScope(base)
+        val pending = HerMemoryProposal(
+            id = "p-pending", scopeId = scope.id, layer = HER_MEMORY_LAYER_L1,
+            targetMemoryId = "m-observe",
+            operation = HER_MEMORY_PROPOSAL_OP_CREATE, content = "待审核内容",
+            governanceStatus = HER_MEMORY_PROPOSAL_STATUS_PENDING,
+            createdAt = 100L
+        )
+        val rejected = HerMemoryProposal(
+            id = "p-rejected", scopeId = scope.id, layer = HER_MEMORY_LAYER_L2,
+            targetMemoryId = "m-observe",
+            operation = HER_MEMORY_PROPOSAL_OP_CREATE, content = "被拒绝的观察",
+            governanceStatus = HER_MEMORY_PROPOSAL_STATUS_REJECTED,
+            rejectionReason = "proposal_l2_insufficient_evidence_memories",
+            createdAt = 200L, decidedAt = 210L
+        )
+        val cancelled = HerMemoryProposal(
+            id = "p-cancelled", scopeId = scope.id, layer = HER_MEMORY_LAYER_L1,
+            operation = HER_MEMORY_PROPOSAL_OP_UPDATE, targetMemoryId = "m-observe",
+            content = "取消的更新", governanceStatus = HER_MEMORY_PROPOSAL_STATUS_CANCELLED,
+            createdAt = 300L
+        )
+        val observe = HerMemory(
+            id = "m-observe", content = "用户喜欢散步", layer = HER_MEMORY_LAYER_L2,
+            scopeId = scope.id, lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE, userConfirmed = true
+        )
+        val state = base.copy(
+            memories = listOf(observe),
+            memoryProposals = listOf(pending, rejected, cancelled)
+        )
+        val access = localAccess(state)
+        val detail = buildHerMemoryDetailUi(state, access, observe.id, now = 1_000L)!!
+        assertEquals(
+            setOf("待审核", "已拒绝", "已取消"),
+            detail.relatedProposals.map { herMemoryProposalStatusLabel(it.governanceStatus) }.toSet()
+        )
+        assertEquals("已拒绝", herMemoryProposalStatusLabel(rejected.governanceStatus))
+        assertEquals("待审核", herMemoryProposalStatusLabel(pending.governanceStatus))
+        assertTrue(rejected.rejectionReason.contains("insufficient"))
+        assertTrue(detail.relatedProposals.any { it.id == "p-rejected" && it.rejectionReason.isNotBlank() })
+
+        val largeMemories = (0 until 600).map { index ->
+            HerMemory(
+                id = "bulk-$index",
+                content = "记忆条目 $index 关于第 ${index % 7} 个主题",
+                kind = if (index % 2 == 0) "fact" else "preference",
+                layer = when (index % 3) {
+                    0 -> HER_MEMORY_LAYER_L1
+                    1 -> HER_MEMORY_LAYER_L2
+                    else -> HER_MEMORY_LAYER_L3
+                },
+                scopeId = scope.id,
+                lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE,
+                userConfirmed = index % 5 != 0,
+                importance = (index % 5) + 1,
+                confidence = 0.75f,
+                updatedAt = index.toLong()
+            )
+        }
+        val largeState = base.copy(memories = largeMemories)
+        val largeAccess = localAccess(largeState)
+        val startedNs = System.nanoTime()
+        val cards = buildHerMemoryLayerCards(largeState, largeAccess, emptyList(), now = 10_000L)
+        val l1 = buildHerMemoryLayerList(largeState, largeAccess, HER_MEMORY_LAYER_L1, emptyList(), now = 10_000L)
+        val l2 = buildHerMemoryLayerList(largeState, largeAccess, HER_MEMORY_LAYER_L2, emptyList(), now = 10_000L)
+        val l3 = buildHerMemoryLayerList(largeState, largeAccess, HER_MEMORY_LAYER_L3, emptyList(), now = 10_000L)
+        val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+        val totalCount = l1.entries.size + l2.entries.size + l3.entries.size
+        assertEquals(600, totalCount)
+        assertEquals(600, cards.sumOf { it.count })
+        assertTrue("large list adapter took ${elapsedMs}ms", elapsedMs < 5_000L)
+        assertTrue(l1.entries.first().content.startsWith("记忆条目"))
+    }
+
 }
 
