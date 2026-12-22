@@ -2555,12 +2555,20 @@ internal fun eraseMemoryFromState(
         ?: return state
     val sourceIds = (target.sourceMessageIds + listOfNotNull(target.sourceMessageId) +
         target.sources.map { it.messageId })
-        .filter { it.isNotBlank() }.toSet()
-    val needle = normalizeMemoryContentForHash(target.content)
-    fun containsTarget(text: String): Boolean {
-        if (needle.length < 2) return false
-        return normalizeMemoryContentForHash(text).contains(needle)
-    }
+        .filter { it.isNotBlank() }
+        .filter { id ->
+            // A source ID known only in another Scope cannot be used to propagate
+            // erasure into this Scope; unresolved/trimmed IDs remain usable only via
+            // same-Scope record relations checked in the closure below.
+            val messageScopes = state.messages.filter { it.id == id }.map { it.scopeId }
+            val evidenceScopes = state.memoryEvidences.filter { it.sourceId == id }.map { it.scopeId }
+            (messageScopes.isEmpty() || scopeId in messageScopes) &&
+                (evidenceScopes.isEmpty() || scopeId in evidenceScopes)
+        }
+        .toSet()
+    // Erasure relations are derived ONLY from stable IDs and validated scope-local
+    // source links. Never infer a relation from content substrings or approximate text:
+    // unrelated records may legally contain identical short/common text.
 
     val removedMemoryIds = LinkedHashSet<String>()
     removedMemoryIds += target.id
@@ -2579,8 +2587,7 @@ internal fun eraseMemoryFromState(
             if (memory.scopeId != scopeId || memory.id in removedMemoryIds) continue
             val related = memory.proposalId in relatedProposalIds ||
                 memory.supersededBy?.let { it in removedMemoryIds } == true ||
-                memory.mergedFromIds.any { it in removedMemoryIds } ||
-                containsTarget(memory.content)
+                memory.mergedFromIds.any { it in removedMemoryIds }
             if (related) {
                 removedMemoryIds += memory.id
                 changed = true
@@ -2588,14 +2595,21 @@ internal fun eraseMemoryFromState(
         }
         for (proposal in state.memoryProposals) {
             if (proposal.scopeId != scopeId || proposal.id in relatedProposalIds) continue
+            val targetRefRelated = when (proposal.targetType) {
+                HER_MEMORY_TARGET_EVENT ->
+                    proposal.targetMemoryId?.let { it in relatedEventIds } == true
+                HER_MEMORY_TARGET_MEMORY ->
+                    proposal.targetMemoryId?.let { it in removedMemoryIds } == true
+                else -> false
+            }
             val related = proposal.id == target.proposalId ||
-                proposal.targetMemoryId?.let { it in removedMemoryIds || it in relatedEventIds } == true ||
+                targetRefRelated ||
                 proposal.evidenceMemoryIds.any { it in removedMemoryIds } ||
                 proposal.conflictWithIds.any { it in removedMemoryIds } ||
-                proposal.sourceMessageIds.any { it in sourceIds } ||
+                (proposal.sourceMessageIds + proposal.sources.map { it.messageId })
+                    .any { it in sourceIds } ||
                 proposal.sourceEventIds.any { it in relatedEventIds } ||
-                (proposal.sourceMessageId != null && proposal.sourceMessageId in sourceIds) ||
-                containsTarget(proposal.content)
+                (proposal.sourceMessageId != null && proposal.sourceMessageId in sourceIds)
             if (related) {
                 relatedProposalIds += proposal.id
                 changed = true
@@ -2604,9 +2618,8 @@ internal fun eraseMemoryFromState(
         for (event in state.events) {
             if (event.scopeId != scopeId || event.id in relatedEventIds) continue
             val related = event.proposalId in relatedProposalIds ||
-                event.sourceMessageIds.any { it in sourceIds } ||
-                (event.sourceMessageId != null && event.sourceMessageId in sourceIds) ||
-                containsTarget(event.summary)
+                (event.sourceMessageIds + event.sources.map { it.messageId }).any { it in sourceIds } ||
+                (event.sourceMessageId != null && event.sourceMessageId in sourceIds)
             if (related) {
                 relatedEventIds += event.id
                 changed = true
@@ -2616,8 +2629,7 @@ internal fun eraseMemoryFromState(
             if (evidence.scopeId != scopeId || evidence.id in relatedEvidenceIds) continue
             val related = evidence.memoryIds.any { it in removedMemoryIds } ||
                 evidence.eventIds.any { it in relatedEventIds } ||
-                evidence.sourceId in sourceIds ||
-                containsTarget(evidence.excerpt)
+                evidence.sourceId in sourceIds
             if (related) {
                 relatedEvidenceIds += evidence.id
                 changed = true
@@ -2625,7 +2637,8 @@ internal fun eraseMemoryFromState(
         }
         for (diary in state.diaries) {
             if (diary.scopeId != scopeId || diary.id in relatedDiaryIds) continue
-            val related = diary.sourceMessageIds.any { it in sourceIds } || containsTarget(diary.content)
+            val related = (diary.sourceMessageIds + diary.sources.map { it.messageId })
+                .any { it in sourceIds }
             if (related) {
                 relatedDiaryIds += diary.id
                 changed = true
@@ -2634,8 +2647,7 @@ internal fun eraseMemoryFromState(
         for (reflection in state.reflections) {
             if (reflection.scopeId != scopeId || reflection.id in relatedReflectionIds) continue
             val related = reflection.sourceMemoryIds.any { it in removedMemoryIds } ||
-                reflection.sourceEventIds.any { it in relatedEventIds } ||
-                containsTarget(reflection.content)
+                reflection.sourceEventIds.any { it in relatedEventIds }
             if (related) {
                 relatedReflectionIds += reflection.id
                 changed = true
@@ -2646,8 +2658,7 @@ internal fun eraseMemoryFromState(
             val related = self.sourceMemoryIds.any { it in removedMemoryIds } ||
                 self.sourceEventIds.any { it in relatedEventIds } ||
                 self.sourceMessageIds.any { it in sourceIds } ||
-                (self.sourceDiaryId != null && self.sourceDiaryId in relatedDiaryIds) ||
-                containsTarget(self.content) || containsTarget(self.note)
+                (self.sourceDiaryId != null && self.sourceDiaryId in relatedDiaryIds)
             if (related) {
                 relatedSelfVersionIds += self.id
                 changed = true
@@ -2668,9 +2679,10 @@ internal fun eraseMemoryFromState(
         reason = reason.take(120),
         createdAt = now
     )
+    // Only messages explicitly referenced by the erased memory's validated source IDs
+    // are cleared; lookalike messages in the same Scope are never touched by text.
     val clearedMessageIds = state.messages.filter {
-        it.scopeId == scopeId &&
-            (it.id in sourceIds || (needle.length >= 2 && normalizeMemoryContentForHash(it.content).contains(needle)))
+        it.scopeId == scopeId && it.id in sourceIds
     }.mapTo(HashSet()) { it.id }
     return state.copy(
         memories = state.memories.filterNot { it.id in removedMemoryIds },

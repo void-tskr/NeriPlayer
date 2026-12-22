@@ -787,6 +787,343 @@ class PrologueHerV2FixTest {
         assertTrue(storage.eraseCalls >= 3)
     }
 
+    @Test
+    fun `A short common memory content never clears an unrelated message`() = runTest {
+        val base = baseState()
+        val scope = privateScope(base)
+        val channel = base.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }.id
+        val state = base.copy(
+            messages = listOf(
+                HerChatMessage(id = "linked-msg", content = "喜欢", scopeId = scope.id,
+                    channelId = channel, conversationId = channel),
+                HerChatMessage(id = "unrelated-msg", content = "我喜欢周末出去玩", scopeId = scope.id,
+                    channelId = channel, conversationId = channel)
+            ),
+            memories = listOf(
+                HerMemory(id = "target", content = "喜欢", scopeId = scope.id,
+                    sourceMessageId = "linked-msg", sourceMessageIds = listOf("linked-msg"),
+                    lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE),
+                HerMemory(id = "unrelated-memory", content = "喜欢周末", scopeId = scope.id,
+                    lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE)
+            )
+        )
+        val after = eraseMemoryFromState(state, scope.id, "target", "erasure", 100L)
+        assertTrue(after.memories.none { it.id == "target" })
+        assertTrue(after.memories.any { it.id == "unrelated-memory" && it.content == "喜欢周末" })
+        assertEquals("[已删除]", after.messages.first { it.id == "linked-msg" }.content)
+        assertEquals("我喜欢周末出去玩", after.messages.first { it.id == "unrelated-msg" }.content)
+    }
+
+    @Test
+    fun `B source-less target never deletes similar records by text guessing`() = runTest {
+        val base = baseState()
+        val scope = privateScope(base)
+        val channel = base.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }.id
+        val target = HerMemory(id = "target", content = "用户喜欢咖啡", scopeId = scope.id,
+            lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE)
+        val similar = HerMemory(id = "similar", content = "用户喜欢咖啡和茶", scopeId = scope.id,
+            lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE, proposalId = "p-decoy")
+        val state = base.copy(
+            messages = listOf(
+                HerChatMessage(id = "decoy-msg", content = "用户喜欢咖啡和茶", scopeId = scope.id,
+                    channelId = channel, conversationId = channel)
+            ),
+            memories = listOf(target, similar),
+            memoryRevisions = listOf(
+                target.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, 1L, "create"),
+                similar.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, 1L, "create")
+            ),
+            memoryProposals = listOf(
+                HerMemoryProposal(id = "p-decoy", scopeId = scope.id, targetMemoryId = "similar",
+                    operation = HER_MEMORY_PROPOSAL_OP_UPDATE, content = "用户喜欢咖啡和茶",
+                    sourceMessageIds = listOf("decoy-msg"), evidenceMemoryIds = listOf("similar"),
+                    governanceStatus = HER_MEMORY_PROPOSAL_STATUS_PENDING)
+            ),
+            memoryEvidences = listOf(
+                HerMemoryEvidence(id = "ev-decoy", sourceId = "decoy-msg", scopeId = scope.id,
+                    contentHash = "h", excerpt = "用户喜欢咖啡", memoryIds = listOf("similar"))
+            ),
+            events = listOf(
+                HerEvent(id = "e-decoy", summary = "用户喜欢咖啡", scopeId = scope.id,
+                    sourceMessageIds = listOf("decoy-msg"), proposalId = "p-decoy",
+                    lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE)
+            ),
+            eventRevisions = listOf(
+                HerEventRevision(id = "er-decoy", eventId = "e-decoy", scopeId = scope.id,
+                    summary = "用户喜欢咖啡", sourceMessageIds = listOf("decoy-msg"))
+            ),
+            diaries = listOf(
+                HerDiary(id = "d-decoy", date = "2026-01-01", content = "用户喜欢咖啡",
+                    scopeId = scope.id, sourceMessageIds = listOf("decoy-msg"))
+            ),
+            reflections = listOf(
+                HerReflection(id = "r-decoy", content = "用户喜欢咖啡", scopeId = scope.id,
+                    sourceMemoryIds = listOf("similar"), sourceEventIds = listOf("e-decoy"))
+            ),
+            selfVersions = listOf(
+                HerSelfVersion(id = "s-decoy", content = "用户喜欢咖啡", note = "用户喜欢咖啡",
+                    scopeId = scope.id, sourceMemoryIds = listOf("similar"),
+                    sourceEventIds = listOf("e-decoy"), sourceMessageIds = listOf("decoy-msg"),
+                    sourceDiaryId = "d-decoy")
+            )
+        )
+        val after = eraseMemoryFromState(state, scope.id, "target", "erasure", 100L)
+        assertTrue(after.memories.none { it.id == "target" })
+        assertTrue(after.memoryRevisions.none { it.memoryId == "target" })
+        assertEquals(listOf("similar"), after.memories.map { it.id })
+        assertEquals(listOf("similar"), after.memoryRevisions.map { it.memoryId })
+        assertEquals(listOf("p-decoy"), after.memoryProposals.map { it.id })
+        assertEquals(listOf("ev-decoy"), after.memoryEvidences.map { it.id })
+        assertEquals(listOf("e-decoy"), after.events.map { it.id })
+        assertEquals(listOf("er-decoy"), after.eventRevisions.map { it.id })
+        assertEquals(listOf("d-decoy"), after.diaries.map { it.id })
+        assertEquals(listOf("r-decoy"), after.reflections.map { it.id })
+        assertEquals(listOf("s-decoy"), after.selfVersions.map { it.id })
+        assertEquals("用户喜欢咖啡和茶", after.messages.single().content)
+        val tombstone = after.memoryErasureTombstones.single()
+        assertEquals(listOf("target"), tombstone.removedMemoryIds)
+        assertTrue(tombstone.removedEventIds.isEmpty())
+        assertTrue(tombstone.removedProposalIds.isEmpty())
+        assertTrue(tombstone.sourceMessageIds.isEmpty())
+    }
+
+    @Test
+    fun `C stable id derived records are erased while same-text unrelated records remain`() = runTest {
+        val base = baseState()
+        val scope = privateScope(base)
+        val channel = base.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }.id
+        val sharedText = "完全相同的文本"
+        val target = HerMemory(id = "target", content = sharedText, scopeId = scope.id,
+            sourceMessageId = "m1", sourceMessageIds = listOf("m1"), proposalId = "p-rel",
+            lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE)
+        val sibling = HerMemory(id = "sibling", content = sharedText, scopeId = scope.id,
+            lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE, proposalId = "p-decoy")
+        val state = base.copy(
+            messages = listOf(
+                HerChatMessage(id = "m1", content = sharedText, scopeId = scope.id,
+                    channelId = channel, conversationId = channel),
+                HerChatMessage(id = "m-decoy", content = sharedText, scopeId = scope.id,
+                    channelId = channel, conversationId = channel)
+            ),
+            memories = listOf(target, sibling),
+            memoryRevisions = listOf(
+                target.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, 1L, "create"),
+                sibling.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, 1L, "create")
+            ),
+            memoryProposals = listOf(
+                HerMemoryProposal(id = "p-rel", scopeId = scope.id, targetMemoryId = "target",
+                    operation = HER_MEMORY_PROPOSAL_OP_CREATE, content = sharedText,
+                    sourceMessageIds = listOf("m1"), evidenceMemoryIds = listOf("target"),
+                    governanceStatus = HER_MEMORY_PROPOSAL_STATUS_ACCEPTED),
+                HerMemoryProposal(id = "p-decoy", scopeId = scope.id, targetMemoryId = "sibling",
+                    operation = HER_MEMORY_PROPOSAL_OP_UPDATE, content = sharedText,
+                    sourceMessageIds = listOf("m-decoy"), evidenceMemoryIds = listOf("sibling"),
+                    governanceStatus = HER_MEMORY_PROPOSAL_STATUS_PENDING)
+            ),
+            memoryEvidences = listOf(
+                HerMemoryEvidence(id = "ev-rel", sourceId = "m1", scopeId = scope.id,
+                    contentHash = "h1", excerpt = sharedText, memoryIds = listOf("target"),
+                    eventIds = listOf("e-rel")),
+                HerMemoryEvidence(id = "ev-decoy", sourceId = "m-decoy", scopeId = scope.id,
+                    contentHash = "h2", excerpt = sharedText, memoryIds = listOf("sibling"))
+            ),
+            events = listOf(
+                HerEvent(id = "e-rel", summary = sharedText, scopeId = scope.id,
+                    sourceMessageIds = listOf("m1"), proposalId = "p-rel",
+                    lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE),
+                HerEvent(id = "e-decoy", summary = sharedText, scopeId = scope.id,
+                    sourceMessageIds = listOf("m-decoy"), proposalId = "p-decoy",
+                    lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE)
+            ),
+            eventRevisions = listOf(
+                HerEventRevision(id = "er-rel", eventId = "e-rel", scopeId = scope.id,
+                    summary = sharedText, sourceMessageIds = listOf("m1")),
+                HerEventRevision(id = "er-decoy", eventId = "e-decoy", scopeId = scope.id,
+                    summary = sharedText, sourceMessageIds = listOf("m-decoy"))
+            ),
+            diaries = listOf(
+                HerDiary(id = "d-rel", date = "2026-01-01", content = sharedText,
+                    scopeId = scope.id, sourceMessageIds = listOf("m1")),
+                HerDiary(id = "d-decoy", date = "2026-01-01", content = sharedText,
+                    scopeId = scope.id, sourceMessageIds = listOf("m-decoy"))
+            ),
+            reflections = listOf(
+                HerReflection(id = "r-rel", content = sharedText, scopeId = scope.id,
+                    sourceMemoryIds = listOf("target"), sourceEventIds = listOf("e-rel")),
+                HerReflection(id = "r-decoy", content = sharedText, scopeId = scope.id,
+                    sourceMemoryIds = listOf("sibling"), sourceEventIds = listOf("e-decoy"))
+            ),
+            selfVersions = listOf(
+                HerSelfVersion(id = "s-rel", content = sharedText, note = sharedText,
+                    scopeId = scope.id, sourceMemoryIds = listOf("target"),
+                    sourceEventIds = listOf("e-rel"), sourceMessageIds = listOf("m1"),
+                    sourceDiaryId = "d-rel"),
+                HerSelfVersion(id = "s-decoy", content = sharedText, note = sharedText,
+                    scopeId = scope.id, sourceMemoryIds = listOf("sibling"),
+                    sourceEventIds = listOf("e-decoy"), sourceMessageIds = listOf("m-decoy"),
+                    sourceDiaryId = "d-decoy")
+            )
+        )
+        val after = eraseMemoryFromState(state, scope.id, "target", "erasure", 100L)
+        assertTrue(after.memories.none { it.id == "target" })
+        assertTrue(after.memoryRevisions.none { it.memoryId == "target" })
+        assertTrue(after.memoryProposals.none { it.id == "p-rel" })
+        assertTrue(after.memoryEvidences.none { it.id == "ev-rel" })
+        assertTrue(after.events.none { it.id == "e-rel" })
+        assertTrue(after.eventRevisions.none { it.id == "er-rel" })
+        assertTrue(after.diaries.none { it.id == "d-rel" })
+        assertTrue(after.reflections.none { it.id == "r-rel" })
+        assertTrue(after.selfVersions.none { it.id == "s-rel" })
+        assertEquals("[已删除]", after.messages.first { it.id == "m1" }.content)
+
+        assertTrue(after.memories.any { it.id == "sibling" })
+        assertTrue(after.memoryRevisions.any { it.memoryId == "sibling" })
+        assertTrue(after.memoryProposals.any { it.id == "p-decoy" })
+        assertTrue(after.memoryEvidences.any { it.id == "ev-decoy" })
+        assertTrue(after.events.any { it.id == "e-decoy" })
+        assertTrue(after.eventRevisions.any { it.id == "er-decoy" })
+        assertTrue(after.diaries.any { it.id == "d-decoy" })
+        assertTrue(after.reflections.any { it.id == "r-decoy" })
+        assertTrue(after.selfVersions.any { it.id == "s-decoy" })
+        assertEquals(sharedText, after.messages.first { it.id == "m-decoy" }.content)
+        val tombstone = after.memoryErasureTombstones.single()
+        assertEquals(setOf("target", "e-rel"), tombstone.removedEventIds.toSet() + tombstone.removedMemoryIds.toSet())
+        assertTrue("p-rel" in tombstone.removedProposalIds)
+        assertTrue("d-rel" in tombstone.removedDiaryIds)
+        assertTrue("r-rel" in tombstone.removedReflectionIds)
+        assertTrue("s-rel" in tombstone.removedSelfVersionIds)
+    }
+
+    @Test
+    fun `D erasure keeps every record in another scope even with identical text`() = runTest {
+        val base = baseState()
+        val scopeA = privateScope(base)
+        val scopeB = HerScope(
+            id = "scope-b", type = HER_SCOPE_TYPE_PRIVATE,
+            characterInstanceId = base.characterInstanceId,
+            ownerUserId = base.identity.ownerUserId
+        )
+        val sharedText = "跨空间相同文本"
+        fun records(scope: String, prefix: String, memoryId: String, msgId: String): HerState {
+            val memory = HerMemory(id = memoryId, content = sharedText, scopeId = scope,
+                sourceMessageIds = listOf(msgId), proposalId = "p-$prefix",
+                lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE)
+            return base.copy(
+                messages = listOf(HerChatMessage(id = msgId, content = sharedText, scopeId = scope)),
+                memories = listOf(memory),
+                memoryRevisions = listOf(memory.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, 1L, "create")),
+                memoryProposals = listOf(HerMemoryProposal(id = "p-$prefix", scopeId = scope,
+                    targetMemoryId = memoryId, operation = HER_MEMORY_PROPOSAL_OP_CREATE,
+                    content = sharedText, sourceMessageIds = listOf(msgId),
+                    evidenceMemoryIds = listOf(memoryId), governanceStatus = HER_MEMORY_PROPOSAL_STATUS_ACCEPTED)),
+                memoryEvidences = listOf(HerMemoryEvidence(id = "ev-$prefix", sourceId = msgId,
+                    scopeId = scope, contentHash = "h", excerpt = sharedText, memoryIds = listOf(memoryId),
+                    eventIds = listOf("e-$prefix"))),
+                events = listOf(HerEvent(id = "e-$prefix", summary = sharedText, scopeId = scope,
+                    sourceMessageIds = listOf(msgId), proposalId = "p-$prefix",
+                    lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE)),
+                eventRevisions = listOf(HerEventRevision(id = "er-$prefix", eventId = "e-$prefix",
+                    scopeId = scope, summary = sharedText, sourceMessageIds = listOf(msgId))),
+                diaries = listOf(HerDiary(id = "d-$prefix", date = "2026-01-01", content = sharedText,
+                    scopeId = scope, sourceMessageIds = listOf(msgId))),
+                reflections = listOf(HerReflection(id = "r-$prefix", content = sharedText,
+                    scopeId = scope, sourceMemoryIds = listOf(memoryId), sourceEventIds = listOf("e-$prefix"))),
+                selfVersions = listOf(HerSelfVersion(id = "s-$prefix", content = sharedText,
+                    note = sharedText, scopeId = scope, sourceMemoryIds = listOf(memoryId),
+                    sourceEventIds = listOf("e-$prefix"), sourceMessageIds = listOf(msgId),
+                    sourceDiaryId = "d-$prefix"))
+            )
+        }
+        val a = records(scopeA.id, "a", "mem-a", "msg-a")
+        val b = records(scopeB.id, "b", "mem-b", "msg-b")
+        val combined = b.copy(
+            identity = base.identity.copy(scopes = base.identity.scopes + scopeB),
+            messages = a.messages + b.messages,
+            memories = a.memories + b.memories,
+            memoryRevisions = a.memoryRevisions + b.memoryRevisions,
+            memoryProposals = a.memoryProposals + b.memoryProposals,
+            memoryEvidences = a.memoryEvidences + b.memoryEvidences,
+            events = a.events + b.events,
+            eventRevisions = a.eventRevisions + b.eventRevisions,
+            diaries = a.diaries + b.diaries,
+            reflections = a.reflections + b.reflections,
+            selfVersions = a.selfVersions + b.selfVersions
+        )
+        val after = eraseMemoryFromState(combined, scopeA.id, "mem-a", "erasure", 100L)
+        assertEquals(b.messages, after.messages.filter { it.scopeId == scopeB.id })
+        assertEquals(b.memories, after.memories.filter { it.scopeId == scopeB.id })
+        assertEquals(b.memoryRevisions, after.memoryRevisions.filter { it.scopeId == scopeB.id })
+        assertEquals(b.memoryProposals, after.memoryProposals.filter { it.scopeId == scopeB.id })
+        assertEquals(b.memoryEvidences, after.memoryEvidences.filter { it.scopeId == scopeB.id })
+        assertEquals(b.events, after.events.filter { it.scopeId == scopeB.id })
+        assertEquals(b.eventRevisions, after.eventRevisions.filter { it.scopeId == scopeB.id })
+        assertEquals(b.diaries, after.diaries.filter { it.scopeId == scopeB.id })
+        assertEquals(b.reflections, after.reflections.filter { it.scopeId == scopeB.id })
+        assertEquals(b.selfVersions, after.selfVersions.filter { it.scopeId == scopeB.id })
+        assertTrue(after.memories.none { it.id == "mem-a" })
+        assertEquals("[已删除]", after.messages.first { it.id == "msg-a" }.content)
+        assertEquals(sharedText, after.messages.first { it.id == "msg-b" }.content)
+        assertTrue(after.memoryErasureTombstones.none { it.scopeId == scopeB.id })
+    }
+
+    @Test
+    fun `E failed cleanup retries idempotently without deleting unrelated lookalikes`() = runTest {
+        val base = baseState()
+        val scope = privateScope(base)
+        val target = HerMemory(id = "target", content = "喜欢", scopeId = scope.id,
+            sourceMessageIds = listOf("m1"), lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE)
+        val decoy = HerMemory(id = "decoy", content = "喜欢周末", scopeId = scope.id,
+            lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE, proposalId = "p-other")
+        val state = base.copy(
+            messages = listOf(
+                HerChatMessage(id = "m1", content = "喜欢", scopeId = scope.id,
+                    channelId = base.identity.channels.first().id),
+                HerChatMessage(id = "m-decoy", content = "我喜欢周末出去玩", scopeId = scope.id,
+                    channelId = base.identity.channels.first().id)
+            ),
+            memories = listOf(target, decoy),
+            memoryRevisions = listOf(
+                target.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, 1L, "create"),
+                decoy.toMemoryRevision(HER_MEMORY_REVISION_ACTION_CREATE, 1L, "create")
+            ),
+            memoryProposals = listOf(
+                HerMemoryProposal(id = "p-other", scopeId = scope.id, targetMemoryId = "decoy",
+                    operation = HER_MEMORY_PROPOSAL_OP_UPDATE, content = "喜欢周末",
+                    sourceMessageIds = listOf("m-decoy"), governanceStatus = HER_MEMORY_PROPOSAL_STATUS_PENDING)
+            ),
+            events = listOf(
+                HerEvent(id = "e-decoy", summary = "喜欢周末", scopeId = scope.id,
+                    sourceMessageIds = listOf("m-decoy"), proposalId = "p-other",
+                    lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE)
+            )
+        )
+        val storage = V2Storage(state, failCleanupTimes = 1)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(state)
+        assertTrue(coordinator.eraseMemory(access, "target", now = 100L) is HerStateCommitResult.Committed)
+        val after = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertTrue(after.memories.none { it.id == "target" })
+        assertTrue(after.memories.any { it.id == "decoy" && it.content == "喜欢周末" })
+        assertTrue(after.memoryRevisions.any { it.memoryId == "decoy" })
+        assertTrue(after.memoryProposals.any { it.id == "p-other" })
+        assertTrue(after.events.any { it.id == "e-decoy" })
+        assertEquals("我喜欢周末出去玩", after.messages.first { it.id == "m-decoy" }.content)
+        assertEquals("[已删除]", after.messages.first { it.id == "m1" }.content)
+        assertEquals(1, after.memoryErasureTombstones.size)
+        assertEquals(1, storage.eraseCalls)
+        // Cleanup failed once; tombstone-driven retry completes, then repeat erasure is a no-op.
+        assertTrue(coordinator.reconcileErasures().isSuccess)
+        assertEquals(2, storage.eraseCalls)
+        assertTrue(coordinator.eraseMemory(access, "target", now = 200L) is HerStateCommitResult.Committed)
+        val afterRepeat = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertEquals(1, afterRepeat.memoryErasureTombstones.size)
+        assertTrue(afterRepeat.memories.any { it.id == "decoy" && it.content == "喜欢周末" })
+        assertTrue(afterRepeat.memoryProposals.any { it.id == "p-other" })
+        assertTrue(afterRepeat.events.any { it.id == "e-decoy" })
+        assertEquals("我喜欢周末出去玩", afterRepeat.messages.first { it.id == "m-decoy" }.content)
+        assertTrue(storage.eraseCalls >= 3)
+    }
+
     // ---------------- P1-5: full export/import governance evidence ----------------
 
     @Test
