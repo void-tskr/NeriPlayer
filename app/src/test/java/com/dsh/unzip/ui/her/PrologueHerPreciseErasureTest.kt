@@ -309,12 +309,12 @@ class PrologueHerPreciseErasureTest {
         val scope = privateScope(s0)
         var state = applyCognition(s0, scope.id, "a", "m-a", mapOf("喜" to 0.5f), "猫", 1000L)
         val sc0 = scopeOf(state, scope.id)
-        // Remove the real care contribution and replace it with a corrupt anchor that
-        // does not resolve in this Scope.
+        // Add a second care target whose only evidence has a corrupt anchor that
+        // does not resolve in this Scope; the real source A care remains proven.
         val corruptScope = sc0.copy(
             psyche = sc0.psyche.copy(cares = sc0.psyche.cares + HerCareItem("鬼", 0.6f, 0f, 1, 1000L)),
             provenance = sc0.provenance.copy(
-                evidence = sc0.provenance.evidence.filterNot { it.targetType == HER_PROV_CARE } + HerCognitionEvidence(
+                evidence = sc0.provenance.evidence + HerCognitionEvidence(
                     id = "corrupt-care", targetType = HER_PROV_CARE, targetId = "鬼", sourceKey = "ghost",
                     anchors = listOf(HerCognitionSourceRef(HER_PROV_MEMORY, "ghost-memory")),
                     verified = true, contribution = mapOf("intensity" to 0.5f), recordedAt = 1000L
