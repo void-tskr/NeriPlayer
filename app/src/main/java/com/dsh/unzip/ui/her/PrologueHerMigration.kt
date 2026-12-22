@@ -164,7 +164,7 @@ internal object PrologueHerMigration {
             "rejected" -> "rejected"
             else -> "candidate"
         },
-        source = sample.source.trim().ifBlank { "manual" }
+        source = sample.source.trim().ifBlank { HER_SAMPLE_SOURCE_GENERIC }
     )
 
     private fun normalizeSettings(settings: HerSettings): HerSettings {

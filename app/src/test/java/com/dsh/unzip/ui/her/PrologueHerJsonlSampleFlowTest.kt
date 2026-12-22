@@ -518,6 +518,269 @@ class PrologueHerJsonlSampleFlowTest {
         ).map { it.id })
     }
 
+    @Test
+    fun `legacy curated batch source samples classify persist and stay scope isolated`() = runTest {
+        val storage = FakeStorage(bootstrap())
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val legacySource = "curated_v3_batch04_rewrite1"
+        val legacyApproved = HerDialogueSample(
+            id = "legacy-curated-approved",
+            userText = "legacy-user-approved",
+            herText = "legacy-reply-approved",
+            source = legacySource,
+            scenario = "curated_v3_batch04_rewrite1"
+        )
+        val legacyRejected = HerDialogueSample(
+            id = "legacy-curated-rejected",
+            userText = "legacy-user-rejected",
+            herText = "legacy-reply-rejected",
+            source = legacySource,
+            scenario = "curated_v3_batch04_rewrite1"
+        )
+        val legacyWrongAccess = HerDialogueSample(
+            id = "legacy-curated-access",
+            userText = "legacy-user-access",
+            herText = "legacy-reply-access",
+            source = legacySource
+        )
+        assertTrue(coordinator.updateCharacterSamples(
+            access, access.characterInstanceId, "historical-import"
+        ) {
+            it + listOf(legacyApproved, legacyRejected, legacyWrongAccess)
+        } is HerStateCommitResult.Committed)
+
+        val manual = HerDialogueSample(
+            id = "manual-restart",
+            userText = "manual-user-restart",
+            herText = "manual-reply-restart",
+            source = HER_SAMPLE_SOURCE_LOCAL_MANUAL
+        )
+        assertTrue(coordinator.createManualCharacterSample(access, "add", manual) is HerStateCommitResult.Committed)
+
+        val newImported = PrologueHerSampleImport.parseJsonl(
+            """{"id":"new-imported-restart","userText":"new-user","herText":"new-reply","source":"$legacySource"}"""
+        ).single()
+        assertEquals(HER_SAMPLE_SOURCE_JSONL, newImported.source)
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "import") {
+            it + newImported
+        } is HerStateCommitResult.Committed)
+
+        // Wrong character cannot classify a sample even if it knows the sample id.
+        val wrongClassify = coordinator.classifyCharacterSample(
+            access = access.copy(characterInstanceId = "other-character"),
+            characterInstanceId = "other-character",
+            sampleId = legacyWrongAccess.id,
+            sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+            privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS
+        )
+        assertFalse(wrongClassify is HerStateCommitResult.Committed)
+
+        for (sample in listOf(legacyApproved, legacyRejected, manual, newImported)) {
+            assertTrue("classify ${sample.id}", coordinator.classifyCharacterSample(
+                access = access,
+                characterInstanceId = access.characterInstanceId,
+                sampleId = sample.id,
+                sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+                privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS
+            ) is HerStateCommitResult.Committed)
+        }
+        assertTrue(coordinator.reviewCharacterSample(
+            access, access.characterInstanceId, legacyApproved.id,
+            HER_SAMPLE_REVIEW_APPROVED, "legacy curated approved"
+        ) is HerStateCommitResult.Committed)
+        assertTrue(coordinator.reviewCharacterSample(
+            access, access.characterInstanceId, legacyRejected.id,
+            HER_SAMPLE_REVIEW_REJECTED, "legacy curated rejected"
+        ) is HerStateCommitResult.Committed)
+        assertTrue(coordinator.reviewCharacterSample(
+            access, access.characterInstanceId, manual.id,
+            HER_SAMPLE_REVIEW_APPROVED, "manual approved"
+        ) is HerStateCommitResult.Committed)
+        assertTrue(coordinator.reviewCharacterSample(
+            access, access.characterInstanceId, newImported.id,
+            HER_SAMPLE_REVIEW_APPROVED, "new import approved"
+        ) is HerStateCommitResult.Committed)
+
+        val reloaded = PrologueHerStateCoordinator(storage)
+        assertTrue(reloaded.load() is HerStateReadResult.Success)
+        val state = snapshot(reloaded)
+        assertEquals(legacySource, state.dialogueSamples.first { it.id == legacyApproved.id }.source)
+        assertEquals(legacySource, state.dialogueSamples.first { it.id == legacyRejected.id }.source)
+        assertEquals(HER_SAMPLE_REVIEW_APPROVED, state.dialogueSamples.first { it.id == legacyApproved.id }.reviewStatus)
+        assertEquals(HER_SAMPLE_REVIEW_REJECTED, state.dialogueSamples.first { it.id == legacyRejected.id }.reviewStatus)
+        assertEquals(HER_SAMPLE_REVIEW_APPROVED, state.dialogueSamples.first { it.id == manual.id }.reviewStatus)
+        assertEquals(HER_SAMPLE_REVIEW_APPROVED, state.dialogueSamples.first { it.id == newImported.id }.reviewStatus)
+        val accessSample = state.dialogueSamples.first { it.id == legacyWrongAccess.id }
+        assertEquals(HER_SAMPLE_CLASS_UNKNOWN, accessSample.sampleClass)
+        assertNull(accessSample.provenanceEvidenceId)
+        assertEquals(4, state.sampleEvidence.size)
+        assertEquals(HER_EVIDENCE_SOURCE_OWNER_IMPORT_REVIEW, state.sampleEvidence.first {
+            it.evidenceId == state.dialogueSamples.first { sample -> sample.id == legacyApproved.id }.provenanceEvidenceId
+        }.sourceType)
+        assertEquals(HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION, state.sampleEvidence.first {
+            it.evidenceId == state.dialogueSamples.first { sample -> sample.id == manual.id }.provenanceEvidenceId
+        }.sourceType)
+        val policy = PrologueHerSamplePolicy()
+        assertTrue(policy.isEligibleForInjection(
+            state, access, state.dialogueSamples.first { it.id == legacyApproved.id }
+        ))
+        assertFalse(policy.isEligibleForInjection(
+            state, access, state.dialogueSamples.first { it.id == legacyRejected.id }
+        ))
+        val retrieved = PrologueHerRetrieval.selectSamples(
+            state, access, "legacy-user-approved", HerDecision(), null
+        ).map { it.id }
+        assertTrue(legacyApproved.id in retrieved)
+        assertFalse(legacyRejected.id in retrieved)
+        assertTrue(legacyWrongAccess.id !in retrieved)
+
+        // A different private Scope cannot reuse the approved sample.
+        val secondScope = HerScope(
+            id = "second-private-scope",
+            type = HER_SCOPE_TYPE_PRIVATE,
+            characterInstanceId = state.characterInstanceId,
+            ownerUserId = state.identity.ownerUserId
+        )
+        val otherAccess = access.copy(
+            scopeId = secondScope.id,
+            grants = listOf(HerScopeGrant(secondScope.id, setOf(HER_SCOPE_CAPABILITY_READ)))
+        )
+        val withSecondScope = state.copy(identity = state.identity.copy(scopes = state.identity.scopes + secondScope))
+        assertFalse(policy.isEligibleForInjection(
+            withSecondScope, otherAccess, withSecondScope.dialogueSamples.first { it.id == legacyApproved.id }
+        ))
+        assertTrue(PrologueHerRetrieval.selectSamples(
+            withSecondScope, otherAccess, "legacy-user-approved", HerDecision(), null
+        ).isEmpty())
+    }
+
+    @Test
+    fun `unproven sample sources remain blocked from classification`() = runTest {
+        val base = bootstrap()
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(base))
+        val access = localAccess(coordinator)
+        val blockedSources = listOf(
+            HER_SAMPLE_SOURCE_GENERIC,
+            "",
+            "unknown",
+            "unverified",
+            "none",
+            "unknown_batch",
+            "unverified_custom",
+            "generic-batch",
+            "has space"
+        )
+        val samples = blockedSources.mapIndexed { index, source ->
+            HerDialogueSample(
+                id = "blocked-source-$index",
+                userText = "blocked-user-$index",
+                herText = "blocked-reply-$index",
+                source = source
+            )
+        }
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "blocked-import") {
+            it + samples
+        } is HerStateCommitResult.Committed)
+        samples.forEach { sample ->
+            val result = coordinator.classifyCharacterSample(
+                access = access,
+                characterInstanceId = access.characterInstanceId,
+                sampleId = sample.id,
+                sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+                privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS
+            )
+            assertTrue("source ${sample.source} must stay blocked", result is HerStateCommitResult.TransformFailed)
+        }
+        val state = snapshot(coordinator)
+        assertTrue(state.sampleEvidence.isEmpty())
+        assertTrue(state.dialogueSamples.all { it.sampleClass == HER_SAMPLE_CLASS_UNKNOWN })
+        assertTrue(state.dialogueSamples.all { it.provenanceEvidenceId == null })
+
+        // Missing source on a loaded historical sample normalizes to unverified generic, never manual.
+        val migrated = PrologueHerMigration.migrate(base.copy(
+            dialogueSamples = listOf(HerDialogueSample(id = "missing-source", userText = "u", herText = "h"))
+                .map { it.copy(source = "") }
+        ))
+        assertEquals(HER_SAMPLE_SOURCE_GENERIC, migrated.dialogueSamples.single().source)
+    }
+
+    @Test
+    fun `batch importing 120 samples preserves all content and classification states`() = runTest {
+        val storage = FakeStorage(bootstrap())
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val batch = "curated_v3_batch04_rewrite1"
+        val lines = (1..120).joinToString("\n") { index ->
+            """{"id":"bulk-$index","userText":"bulk-user-$index","herText":"bulk-reply-$index","scenario":"$batch","source":"$batch","tags":["bulk","tag-$index"],"intensity":4,"rarity":2,"createdAt":${1_710_000_000_000L + index}}"""
+        }
+        val parsed = PrologueHerSampleImport.parseJsonl(lines)
+        assertEquals(120, parsed.size)
+        assertTrue(parsed.all { it.source == HER_SAMPLE_SOURCE_JSONL })
+        assertTrue(parsed.all { it.reviewStatus == HER_SAMPLE_REVIEW_CANDIDATE })
+        assertTrue(coordinator.updateCharacterSamples(access, access.characterInstanceId, "import-120") {
+            it + parsed
+        } is HerStateCommitResult.Committed)
+        val imported = snapshot(coordinator)
+        assertEquals(120, imported.dialogueSamples.size)
+        (1..120).forEach { index ->
+            val sample = imported.dialogueSamples.first { it.id == "bulk-$index" }
+            assertEquals("bulk-user-$index", sample.userText)
+            assertEquals("bulk-reply-$index", sample.herText)
+            assertEquals(batch, sample.scenario)
+            assertEquals(listOf("bulk", "tag-$index"), sample.tags)
+            assertEquals(1_710_000_000_000L + index, sample.createdAt)
+            assertEquals(HER_SAMPLE_REVIEW_CANDIDATE, sample.reviewStatus)
+            assertEquals(HER_SAMPLE_CLASS_UNKNOWN, sample.sampleClass)
+            assertEquals(HER_PRIVACY_UNKNOWN, sample.privacyStatus)
+        }
+        assertEquals(120, imported.dialogueSamples.map { PrologueHerMigration.sampleKey(it) }.distinct().size)
+
+        imported.dialogueSamples.forEach { sample ->
+            assertTrue("classify ${sample.id}", coordinator.classifyCharacterSample(
+                access = access,
+                characterInstanceId = access.characterInstanceId,
+                sampleId = sample.id,
+                sampleClass = HER_SAMPLE_CLASS_PRIVATE,
+                privacyStatus = HER_PRIVACY_NO_PRIVATE_FACTS
+            ) is HerStateCommitResult.Committed)
+        }
+        (1..120).forEach { index ->
+            val status = if (index <= 60) HER_SAMPLE_REVIEW_APPROVED else HER_SAMPLE_REVIEW_REJECTED
+            assertTrue("review bulk-$index", coordinator.reviewCharacterSample(
+                access = access,
+                characterInstanceId = access.characterInstanceId,
+                sampleId = "bulk-$index",
+                decision = status,
+                basis = "bulk review $status"
+            ) is HerStateCommitResult.Committed)
+        }
+        val reloaded = PrologueHerStateCoordinator(storage)
+        assertTrue(reloaded.load() is HerStateReadResult.Success)
+        val afterRestart = snapshot(reloaded)
+        assertEquals(120, afterRestart.dialogueSamples.size)
+        assertEquals(120, afterRestart.sampleEvidence.size)
+        assertEquals(60, afterRestart.dialogueSamples.count { it.reviewStatus == HER_SAMPLE_REVIEW_APPROVED })
+        assertEquals(60, afterRestart.dialogueSamples.count { it.reviewStatus == HER_SAMPLE_REVIEW_REJECTED })
+        assertEquals(120, afterRestart.dialogueSamples.count { it.provenanceEvidenceId != null })
+        val sample120 = afterRestart.dialogueSamples.first { it.id == "bulk-120" }
+        assertEquals("bulk-user-120", sample120.userText)
+        assertEquals("bulk-reply-120", sample120.herText)
+        assertEquals(listOf("bulk", "tag-120"), sample120.tags)
+        val reloadedAccess = localAccess(reloaded)
+        val policy = PrologueHerSamplePolicy()
+        val approvedSample = afterRestart.dialogueSamples.first { it.id == "bulk-1" }
+        val rejectedSample = afterRestart.dialogueSamples.first { it.id == "bulk-120" }
+        assertTrue(policy.isEligibleForInjection(afterRestart, reloadedAccess, approvedSample))
+        assertFalse(policy.isEligibleForInjection(afterRestart, reloadedAccess, rejectedSample))
+        val retrieved = PrologueHerRetrieval.selectSamples(
+            afterRestart, reloadedAccess, "bulk-user-1", HerDecision(), null
+        )
+        assertTrue(retrieved.isNotEmpty())
+        assertTrue(retrieved.all { it.reviewStatus == HER_SAMPLE_REVIEW_APPROVED })
+        assertFalse(retrieved.any { it.id == "bulk-120" })
+    }
+
     private suspend fun importSample(
         coordinator: PrologueHerStateCoordinator,
         access: HerAccessContext,

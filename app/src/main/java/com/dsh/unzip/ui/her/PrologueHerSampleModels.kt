@@ -36,8 +36,31 @@ internal val HER_SAMPLE_IMPORTED_SOURCES = setOf(
     HER_SAMPLE_SOURCE_LEGACY_STATE
 )
 
+private val HER_SAMPLE_LEGACY_SOURCE_PATTERN = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+private val HER_SAMPLE_UNPROVEN_SOURCE_MARKERS = setOf(
+    "", HER_SAMPLE_SOURCE_GENERIC, "unknown", "unverified", "none", "manual"
+)
+
+/**
+ * Historical pre-fix JSONL imports could persist the dataset's own source/batch
+ * marker (for example curated_v3_batch04_rewrite1) instead of the canonical
+ * imported_jsonl marker. Such tokens are accepted only when they have a bounded,
+ * clean identifier shape and are not explicit unproven markers. Generic, blank,
+ * unknown, unverified and malformed values remain unproven and stay blocked.
+ */
+internal fun isLegacyImportedSampleSource(source: String): Boolean {
+    val normalized = source.trim()
+    if (normalized.isEmpty() || normalized in HER_SAMPLE_IMPORTED_SOURCES) return false
+    val lower = normalized.lowercase()
+    if (lower in HER_SAMPLE_UNPROVEN_SOURCE_MARKERS) return false
+    if (lower.startsWith("unknown") || lower.startsWith("unverified") ||
+        lower.startsWith("generic") || lower.startsWith("manual")
+    ) return false
+    return HER_SAMPLE_LEGACY_SOURCE_PATTERN.matches(normalized)
+}
+
 internal fun isImportedSampleSource(source: String): Boolean =
-    source in HER_SAMPLE_IMPORTED_SOURCES
+    source in HER_SAMPLE_IMPORTED_SOURCES || isLegacyImportedSampleSource(source)
 internal const val HER_EVIDENCE_STATUS_ACTIVE = "ACTIVE"
 internal const val HER_EVIDENCE_STATUS_REVOKED = "REVOKED"
 internal const val HER_EVIDENCE_VERSION = 1
