@@ -252,6 +252,7 @@ internal object PrologueHerDebugStore {
                                     trace.traceId in proposalIds))
                         if (hit) runCatching { file.delete() }
                     }
+                Unit
             }
         }
     }

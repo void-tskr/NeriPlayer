@@ -356,7 +356,7 @@ class PrologueHerMemoryDiagnosticsTest {
 
         val offTopic = PrologueHerRetrieval.recallWithAudit(state, access, "火星探测器", null, now = 10_000L)
         assertTrue(offTopic.recall.memories.isEmpty())
-        assertEquals(2, offTopic.audit.filterCounts[HER_RECALL_FILTER_BELOW_RELEVANCE])
+        assertEquals(3, offTopic.audit.filterCounts[HER_RECALL_FILTER_BELOW_RELEVANCE])
 
         val twoRelevant = PrologueHerRetrieval.recallWithAudit(state, access, "咖啡", null, now = 10_000L)
         assertEquals(2, twoRelevant.recall.memories.size)

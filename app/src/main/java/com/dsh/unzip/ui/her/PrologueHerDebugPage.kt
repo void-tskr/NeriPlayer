@@ -110,6 +110,7 @@ internal fun HerDebugPage(controller: PrologueHerController) {
 
     LaunchedEffect(refreshKey, controller.state.stateRevision) {
         traces = controller.debugTracesForCurrentAccess()
+        selectedTrace = selectedTrace?.let { current -> controller.debugTraceForCurrentAccess(current.traceId) }
     }
     BackHandler(enabled = selectedTrace != null) { selectedTrace = null }
 

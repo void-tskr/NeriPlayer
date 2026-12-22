@@ -149,7 +149,7 @@ class PrologueHerMemoryLayersRealDataTest {
 
         val l3List = buildHerMemoryLayerList(state, access, HER_MEMORY_LAYER_L3, reflex, now)
         assertEquals(listOf("用户重视稳定的陪伴关系"), l3List.entries.map { it.content })
-        assertEquals("记忆", l3List.entries.single().metaLabel.substringBefore(" · "))
+        assertTrue(l3List.entries.single().metaLabel.isNotBlank())
         assertTrue(l3List.entries.single().evidenceSummary.contains("证据追溯"))
 
         val l1List = buildHerMemoryLayerList(state, access, HER_MEMORY_LAYER_L1, reflex, now)

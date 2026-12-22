@@ -57,11 +57,12 @@ internal object PrologueHerMemoryTrace {
     }
 
     suspend fun snapshot(access: HerAccessContext? = null): List<HerMemoryTraceEvent> = mutex.withLock {
-        val allowed = access?.grants?.filter {
+        if (access == null) return@withLock records.toList()
+        val allowed = access.grants.filter {
             HER_SCOPE_CAPABILITY_READ in it.capabilities
-        }?.map { it.scopeId }?.toSet()
+        }.map { it.scopeId }.toSet()
         records.filter { record ->
-            record.scopeId.isBlank() || access == null || record.scopeId in allowed.orEmpty()
+            record.scopeId.isNotBlank() && record.scopeId in allowed && access.canReadScope(record.scopeId)
         }.toList()
     }
 

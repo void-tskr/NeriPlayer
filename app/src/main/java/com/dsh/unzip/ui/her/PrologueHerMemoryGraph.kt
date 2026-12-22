@@ -526,7 +526,7 @@ internal object PrologueHerRecallRuntime {
 }
 
 internal object PrologueHerMemoryRecall {
-    private data class Counters {
+    private class Counters {
         val values = LinkedHashMap<String, Int>()
         fun add(key: String, amount: Int = 1) {
             if (amount != 0) values[key] = (values[key] ?: 0) + amount

@@ -881,7 +881,6 @@ internal class PrologueHerController(context: Context) {
         val now = System.currentTimeMillis()
         val userMessage = HerChatMessage(role = "user", content = trimmed)
         val assistantMessage = HerChatMessage(role = "assistant", content = "")
-        trace?.contextMessageIds = (trace?.contextMessageIds.orEmpty() + assistantMessage.id).distinct()
         streaming = true
         val debugConfig = baseState.settings.debug
         val trace = if (debugConfig.enabled) {
@@ -902,6 +901,7 @@ internal class PrologueHerController(context: Context) {
                 dynamicStateBefore = baseState.dynamicState
             )
         } else null
+        trace?.contextMessageIds = (trace?.contextMessageIds.orEmpty() + assistantMessage.id).distinct()
         streamJob = scope.launch {
             val builder = StringBuilder()
             var committed = false

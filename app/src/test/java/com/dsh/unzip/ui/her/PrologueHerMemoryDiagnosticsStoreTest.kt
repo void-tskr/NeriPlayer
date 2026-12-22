@@ -203,6 +203,6 @@ class PrologueHerMemoryDiagnosticsStoreTest {
         assertTrue(PrologueHerMemoryReflex.snapshot(scope, 1_000L).isEmpty())
         val remainingTrace = PrologueHerMemoryTrace.snapshot(access)
         assertTrue(remainingTrace.none { it.scopeId == scope && it.memoryId == "mem-target" })
-        assertNotNull(remainingTrace.firstOrNull { it.scopeId == otherScope })
+        assertNotNull(PrologueHerMemoryTrace.snapshot(otherAccess).firstOrNull { it.scopeId == otherScope })
     }
 }

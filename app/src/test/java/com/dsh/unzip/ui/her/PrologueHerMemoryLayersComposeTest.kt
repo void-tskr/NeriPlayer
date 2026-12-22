@@ -274,7 +274,7 @@ class PrologueHerMemoryLayersComposeTest {
         compose.onNodeWithText("5. Prompt 注入与预算裁剪").assertExists()
         compose.onNodeWithText("6. 模型请求 / 响应").assertExists()
         compose.onNodeWithText("7. ID 关联与后续操作").assertExists()
-        compose.onNodeWithText("coffee-ui", substring = true).assertExists()
+        assertTrue(compose.onAllNodesWithText("coffee-ui", substring = true).fetchSemanticsNodes().isNotEmpty())
         compose.onNodeWithText("查看真实记忆详情").assertExists()
         compose.onNodeWithText("查看已注入记忆详情").performClick()
         compose.runOnIdle { assertEquals("coffee-ui", openedMemoryId) }

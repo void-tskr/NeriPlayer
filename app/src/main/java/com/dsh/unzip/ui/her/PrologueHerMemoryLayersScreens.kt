@@ -284,6 +284,7 @@ private fun HerMemoryRuntimeDetailDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("关闭") }
         },
+        dismissButton = null,
         icon = null,
         properties = DialogProperties(),
         modifier = Modifier
