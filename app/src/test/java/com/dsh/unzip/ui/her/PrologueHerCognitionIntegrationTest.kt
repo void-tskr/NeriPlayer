@@ -383,8 +383,13 @@ class PrologueHerCognitionIntegrationTest {
         assertTrue(loaded is HerStateReadResult.Success)
         val state = (loaded as HerStateReadResult.Success).state
         assertEquals(HER_SCHEMA_VERSION, state.schemaVersion)
-        assertEquals(9, state.schemaVersion)
+        assertEquals(10, state.schemaVersion)
         assertTrue(state.migrationAudits.any { it.kind == HER_MIGRATION_KIND_COGNITION && it.toSchema == 9 })
+        assertTrue(state.migrationAudits.any {
+            it.kind == HER_MIGRATION_KIND_COGNITION_PROVENANCE &&
+                it.fromSchema == HER_COGNITION_MIGRATION_SCHEMA_VERSION &&
+                it.toSchema == HER_COGNITION_PROVENANCE_SCHEMA_VERSION
+        })
         assertEquals("旧记忆保留", state.memories.single().content)
         assertEquals("旧事件保留", state.events.single().summary)
         assertEquals("legacy-sample", state.dialogueSamples.single().id)

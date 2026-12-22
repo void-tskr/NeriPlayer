@@ -1838,7 +1838,8 @@ private fun migrationKindLabel(kind: String): String = when (kind) {
     HER_MIGRATION_KIND_LEGACY -> "旧记录迁移"
     HER_MIGRATION_KIND_SAMPLE_SECURITY -> "样本安全迁移"
     HER_MIGRATION_KIND_QQ_RELIABILITY -> "QQ 可靠性迁移"
-    HER_MIGRATION_KIND_COGNITION -> "情绪与自我认知迁移"
+    HER_MIGRATION_KIND_COGNITION -> "情绪与自我认知迁移",
+    HER_MIGRATION_KIND_COGNITION_PROVENANCE -> "认知来源证据迁移"
     else -> kind
 }
 

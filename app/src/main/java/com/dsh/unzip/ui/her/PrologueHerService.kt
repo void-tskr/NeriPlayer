@@ -647,7 +647,8 @@ class PrologueHerService : Service() {
                         val scopeId = currentAccess.scopeId.orEmpty()
                         next = PrologueHerCognition.noteAgency(
                             PrologueHerCognition.markUnderstood(next, scopeId, successAt),
-                            scopeId, "reply", "完成一次回应", true, successAt
+                            scopeId, "reply", "完成一次回应", true, successAt,
+                            sourceMessageId = userMessage.id
                         )
                     }
                     next

@@ -2,7 +2,8 @@ package com.dsh.unzip.ui.her
 
 import java.util.UUID
 
-internal const val HER_SCHEMA_VERSION = 9
+internal const val HER_SCHEMA_VERSION = 10
+internal const val HER_COGNITION_PROVENANCE_SCHEMA_VERSION = 10
 internal const val HER_STAGE3A_SCHEMA_VERSION = 4
 internal const val HER_STAGE3B_SCHEMA_VERSION = 5
 internal const val HER_PHASE4_SCHEMA_VERSION = 6

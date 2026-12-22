@@ -138,9 +138,9 @@ class PrologueHerStateRepositoryTest {
         assertEquals(HER_MIGRATION_STATUS_COMPLETED, journal.current?.status)
         // Schema 8 -> 9 cognition migration is the final chained audit; the
         // Phase 6 memory-governance audit and earlier started audit are retained.
-        assertEquals(HER_MIGRATION_KIND_COGNITION, journal.current?.kind)
-        assertEquals(HER_PHASE6_SCHEMA_VERSION, journal.current?.fromSchema)
-        assertEquals(HER_COGNITION_MIGRATION_SCHEMA_VERSION, journal.current?.toSchema)
+        assertEquals(HER_MIGRATION_KIND_COGNITION_PROVENANCE, journal.current?.kind)
+        assertEquals(HER_COGNITION_MIGRATION_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_COGNITION_PROVENANCE_SCHEMA_VERSION, journal.current?.toSchema)
         assertTrue(journal.history.any {
             it.id == "started-id" && it.toSchema == HER_STAGE3A_SCHEMA_VERSION
         })
@@ -148,6 +148,11 @@ class PrologueHerStateRepositoryTest {
             it.kind == HER_MIGRATION_KIND_MEMORY_GOVERNANCE &&
                 it.fromSchema == HER_PHASE5_SCHEMA_VERSION &&
                 it.toSchema == HER_PHASE6_SCHEMA_VERSION
+        })
+        assertTrue(journal.history.any {
+            it.kind == HER_MIGRATION_KIND_COGNITION &&
+                it.fromSchema == HER_PHASE6_SCHEMA_VERSION &&
+                it.toSchema == HER_COGNITION_MIGRATION_SCHEMA_VERSION
         })
         assertEquals(journal.current?.id, result.state.lastMigrationId)
     }
@@ -210,15 +215,20 @@ class PrologueHerStateRepositoryTest {
                 it.toSchema == HER_STAGE3B_SCHEMA_VERSION &&
                 it.fromLegacyVersion == 1 && it.toLegacyVersion == 1
         })
-        assertEquals(HER_MIGRATION_KIND_COGNITION, journal.current?.kind)
-        assertEquals(HER_PHASE6_SCHEMA_VERSION, journal.current?.fromSchema)
-        assertEquals(HER_COGNITION_MIGRATION_SCHEMA_VERSION, journal.current?.toSchema)
+        assertEquals(HER_MIGRATION_KIND_COGNITION_PROVENANCE, journal.current?.kind)
+        assertEquals(HER_COGNITION_MIGRATION_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_COGNITION_PROVENANCE_SCHEMA_VERSION, journal.current?.toSchema)
         assertEquals(1, journal.current?.fromLegacyVersion)
         assertEquals(1, journal.current?.toLegacyVersion)
         assertTrue(journal.history.any {
             it.kind == HER_MIGRATION_KIND_MEMORY_GOVERNANCE &&
                 it.fromSchema == HER_PHASE5_SCHEMA_VERSION &&
                 it.toSchema == HER_PHASE6_SCHEMA_VERSION
+        })
+        assertTrue(journal.history.any {
+            it.kind == HER_MIGRATION_KIND_COGNITION &&
+                it.fromSchema == HER_PHASE6_SCHEMA_VERSION &&
+                it.toSchema == HER_COGNITION_MIGRATION_SCHEMA_VERSION
         })
     }
 
@@ -260,15 +270,20 @@ class PrologueHerStateRepositoryTest {
         val journal = PrologueHerMigrationAuditStore(
             File(temp.root, "migration.enc"), cipher = cipher
         ).read().getOrThrow()
-        assertEquals(HER_MIGRATION_KIND_COGNITION, journal.current?.kind)
-        assertEquals(HER_PHASE6_SCHEMA_VERSION, journal.current?.fromSchema)
-        assertEquals(HER_COGNITION_MIGRATION_SCHEMA_VERSION, journal.current?.toSchema)
+        assertEquals(HER_MIGRATION_KIND_COGNITION_PROVENANCE, journal.current?.kind)
+        assertEquals(HER_COGNITION_MIGRATION_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_COGNITION_PROVENANCE_SCHEMA_VERSION, journal.current?.toSchema)
         assertEquals(1, journal.current?.fromLegacyVersion)
         assertEquals(1, journal.current?.toLegacyVersion)
         assertTrue(journal.history.any {
             it.kind == HER_MIGRATION_KIND_MEMORY_GOVERNANCE &&
                 it.fromSchema == HER_PHASE5_SCHEMA_VERSION &&
                 it.toSchema == HER_PHASE6_SCHEMA_VERSION
+        })
+        assertTrue(journal.history.any {
+            it.kind == HER_MIGRATION_KIND_COGNITION &&
+                it.fromSchema == HER_PHASE6_SCHEMA_VERSION &&
+                it.toSchema == HER_COGNITION_MIGRATION_SCHEMA_VERSION
         })
     }
 
@@ -339,15 +354,20 @@ class PrologueHerStateRepositoryTest {
         val journal = PrologueHerMigrationAuditStore(
             File(temp.root, "migration.enc"), cipher = cipher
         ).read().getOrThrow()
-        assertEquals(HER_MIGRATION_KIND_COGNITION, journal.current?.kind)
-        assertEquals(HER_PHASE6_SCHEMA_VERSION, journal.current?.fromSchema)
-        assertEquals(HER_COGNITION_MIGRATION_SCHEMA_VERSION, journal.current?.toSchema)
+        assertEquals(HER_MIGRATION_KIND_COGNITION_PROVENANCE, journal.current?.kind)
+        assertEquals(HER_COGNITION_MIGRATION_SCHEMA_VERSION, journal.current?.fromSchema)
+        assertEquals(HER_COGNITION_PROVENANCE_SCHEMA_VERSION, journal.current?.toSchema)
         assertEquals(1, journal.current?.fromLegacyVersion)
         assertEquals(1, journal.current?.toLegacyVersion)
         assertTrue(journal.history.any {
             it.kind == HER_MIGRATION_KIND_MEMORY_GOVERNANCE &&
                 it.fromSchema == HER_PHASE5_SCHEMA_VERSION &&
                 it.toSchema == HER_PHASE6_SCHEMA_VERSION
+        })
+        assertTrue(journal.history.any {
+            it.kind == HER_MIGRATION_KIND_COGNITION &&
+                it.fromSchema == HER_PHASE6_SCHEMA_VERSION &&
+                it.toSchema == HER_COGNITION_MIGRATION_SCHEMA_VERSION
         })
         assertFalse(journal.history.any {
             it.kind == HER_MIGRATION_KIND_LEGACY ||
@@ -457,14 +477,20 @@ class PrologueHerStateRepositoryTest {
         assertTrue(result.migrated)
         val journal = auditStore.read().getOrThrow()
         val current = journal.current!!
-        assertEquals(HER_MIGRATION_KIND_COGNITION, current.kind)
-        assertEquals(HER_COGNITION_MIGRATION_SCHEMA_VERSION, current.toSchema)
+        assertEquals(HER_MIGRATION_KIND_COGNITION_PROVENANCE, current.kind)
+        assertEquals(HER_COGNITION_MIGRATION_SCHEMA_VERSION, current.fromSchema)
+        assertEquals(HER_COGNITION_PROVENANCE_SCHEMA_VERSION, current.toSchema)
         assertEquals(HER_MIGRATION_STATUS_COMPLETED, current.status)
         assertTrue(journal.history.any { it.id == "stage3b-started" })
         assertTrue(journal.history.any {
             it.kind == HER_MIGRATION_KIND_MEMORY_GOVERNANCE &&
                 it.fromSchema == HER_PHASE5_SCHEMA_VERSION &&
                 it.toSchema == HER_PHASE6_SCHEMA_VERSION
+        })
+        assertTrue(journal.history.any {
+            it.kind == HER_MIGRATION_KIND_COGNITION &&
+                it.fromSchema == HER_PHASE6_SCHEMA_VERSION &&
+                it.toSchema == HER_COGNITION_MIGRATION_SCHEMA_VERSION
         })
         assertEquals(1, current.fromLegacyVersion)
         assertEquals(1, current.toLegacyVersion)
@@ -550,7 +576,12 @@ class PrologueHerStateRepositoryTest {
                 it.fromSchema == HER_PHASE5_SCHEMA_VERSION &&
                 it.toSchema == HER_PHASE6_SCHEMA_VERSION
         })
-        assertEquals(HER_MIGRATION_KIND_COGNITION, journal.current?.kind)
+        assertTrue(journal.history.any {
+            it.kind == HER_MIGRATION_KIND_COGNITION &&
+                it.fromSchema == HER_PHASE6_SCHEMA_VERSION &&
+                it.toSchema == HER_COGNITION_MIGRATION_SCHEMA_VERSION
+        })
+        assertEquals(HER_MIGRATION_KIND_COGNITION_PROVENANCE, journal.current?.kind)
     }
 
     @Test

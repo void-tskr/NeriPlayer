@@ -381,4 +381,27 @@ class PrologueHerMemoryDiagnosticsStoreTest {
         assertEquals(1, PrologueHerDebugStore.list(context).count { it.traceId == "trace-corrupt-foreign" })
     }
 
+
+    @Test
+    fun `cognition trace reevoked memory reference is cleaned by erasure`() = runBlocking {
+        val base = baseState()
+        val scope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }.id
+        val access = localAccess(base)
+        val trace = HerDebugTrace(
+            traceId = "trace-cognition-only",
+            scopeId = scope,
+            startedAt = 1_000L,
+            finishedAt = 1_100L,
+            channel = "local",
+            status = "completed",
+            cognition = HerCognitionTrace(reevokedMemoryIds = listOf("mem-cog-only"))
+        )
+        assertTrue(PrologueHerDebugStore.record(context, trace).isSuccess)
+        assertNotNull(PrologueHerDebugStore.loadForAccess(context, "trace-cognition-only", access))
+        val tombstone = HerMemoryErasureTombstone(
+            scopeId = scope, memoryId = "mem-cog-only", removedMemoryIds = listOf("mem-cog-only")
+        )
+        assertTrue(PrologueHerDebugStore.eraseReferences(context, tombstone).isSuccess)
+        assertTrue(PrologueHerDebugStore.listForAccess(context, access).none { it.traceId == "trace-cognition-only" })
+    }
 }

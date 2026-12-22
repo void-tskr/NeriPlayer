@@ -418,6 +418,14 @@ internal object PrologueHerCognitionEngine {
         scope: HerPsycheState, key: String, peak: Float, valence: Float, now: Long
     ): Pair<HerPsycheState, Float> {
         val old = scope.habits[key] ?: HerHabitState(at = now)
+        val newHabit = habitStimulus(old, peak, valence, now)
+        val habitScale = (1f / (1f + newHabit.n * 0.25f)).coerceAtLeast(0.35f)
+        val senseScale = 1f + newHabit.s * 0.12f
+        val scale = (habitScale * senseScale).coerceIn(0.35f, 2.5f)
+        return scope.copy(habits = (scope.habits - key + (key to newHabit)).entries.toList().takeLast(MAX_HABITS).associate { it.key to it.value }) to scale
+    }
+
+    internal fun habitStimulus(old: HerHabitState, peak: Float, valence: Float, now: Long): HerHabitState {
         val direction = if (valence >= 0f) 1 else -1
         val same = old.direction != 0 && old.direction == direction
         val otherSame = old.otherDirection == direction
@@ -429,11 +437,7 @@ internal object PrologueHerCognitionEngine {
         val effective = peak * fresh
         val newN = clamp(n + effective * 0.35f, 0f, 10f)
         val newS = if (effective >= 0.6f) clamp(s + effective * 0.15f, 0f, 10f) else s
-        // Habitual suppression set by repetition; sensitization competes for strong events.
-        val habitScale = (1f / (1f + newN * 0.25f)).coerceAtLeast(0.35f)
-        val senseScale = 1f + newS * 0.12f
-        val scale = (habitScale * senseScale).coerceIn(0.35f, 2.5f)
-        val newHabit = HerHabitState(
+        return HerHabitState(
             n = newN, s = newS, at = now, direction = direction,
             burst = clamp(usedBurst + effective * 0.55f),
             peak = max(usedPeak, effective),
@@ -442,7 +446,15 @@ internal object PrologueHerCognitionEngine {
             otherPeak = if (old.direction == direction) old.otherPeak else max(usedPeak, effective),
             otherAt = if (old.direction == direction) old.otherAt else now
         )
-        return scope.copy(habits = (scope.habits - key + (key to newHabit)).entries.toList().takeLast(MAX_HABITS).associate { it.key to it.value }) to scale
+    }
+
+    /** Rebuild a habit from surviving evidence in original chronological order. */
+    internal fun replayHabit(contributions: List<Triple<Float, Float, Long>>): HerHabitState {
+        var state = HerHabitState()
+        for ((peak, valence, at) in contributions.sortedBy { it.third }) {
+            state = habitStimulus(state, peak, valence, at)
+        }
+        return state
     }
 
     internal fun closeness(scope: HerCognitionScopeState): Float {
@@ -456,7 +468,8 @@ internal object PrologueHerCognitionEngine {
         scope: HerCognitionScopeState,
         appraisal: HerCognitiveAppraisal,
         now: Long,
-        energy: Float = 1f
+        energy: Float = 1f,
+        source: HerCognitionSourceDraft? = null
     ): HerCognitionScopeState {
         val safe = normalizeAppraisal(appraisal) ?: ruleAppraisal("")
         val effects = effects(scope)
@@ -547,11 +560,24 @@ internal object PrologueHerCognitionEngine {
         // Need/agency update: input is contact; novelty from cues; needs stay internal only.
         val nextNeeds = noteNeedsInput(scope.selfModel.needs, safe.cues.size, now)
         val nextSelf = scope.selfModel.copy(needs = nextNeeds)
-        var nextPsyche = updateCare(newPsyche, safe.about, combined.values.maxOrNull() ?: 0f, NATURE[dominant]?.valence ?: 0f, now)
+        val careIntensity = combined.values.maxOrNull() ?: 0f
+        val careValence = NATURE[dominant]?.valence ?: 0f
+        var nextPsyche = updateCare(newPsyche, safe.about, careIntensity, careValence, now)
         nextPsyche = nextPsyche.copy(turns = nextPsyche.turns + 1, chatDays = (nextPsyche.chatDays + LocalDate.now().toString()).distinct().takeLast(120))
+        var nextProv = PrologueHerProvenance.recordEvidence(
+            scope.provenance, HER_PROV_HABIT, habitKey, source,
+            mapOf("peak" to (combined.values.maxOrNull() ?: 0f), "valenceVal" to if ((NATURE[dominant]?.valence ?: 0f) >= 0f) 1f else -1f),
+            "", now
+        )
+        if (safe.about.isNotBlank() && careIntensity > 0.02f) {
+            nextProv = PrologueHerProvenance.recordEvidence(
+                nextProv, HER_PROV_CARE, PrologueHerProvenance.careTargetId(safe.about), source,
+                mapOf("intensity" to careIntensity, "valence" to careValence), "", now
+            )
+        }
         val result = scope.copy(
             emotion = nextEmotion, neurochem = nextNeuro, psyche = nextPsyche,
-            selfModel = nextSelf, updatedAt = now
+            selfModel = nextSelf, provenance = nextProv, updatedAt = now
         )
         return result
     }
@@ -699,7 +725,10 @@ internal object PrologueHerCognitionEngine {
     internal fun feelingOfKnowing(scope: HerCognitionScopeState, seed: Float): Float =
         clamp(clamp(seed) + scope.selfModel.knowledge.bias)
 
-    internal fun noteKnowing(scope: HerCognitionScopeState, text: String, fok: Float, got: Boolean, now: Long): HerCognitionScopeState {
+    internal fun noteKnowing(
+        scope: HerCognitionScopeState, text: String, fok: Float, got: Boolean, now: Long,
+        source: HerCognitionSourceDraft? = null
+    ): HerCognitionScopeState {
         val k = scope.selfModel.knowledge
         val f = clamp(fok)
         val g = if (got) 1f else 0f
@@ -712,15 +741,24 @@ internal object PrologueHerCognitionEngine {
                     bias = bias, count = k.count + 1, right = k.right + if (right) 1 else 0,
                     lastText = text.trim().take(40), lastFok = f, lastGot = got, lastAt = now
                 )
-            ), updatedAt = now
+            ),
+            provenance = PrologueHerProvenance.recordEvidence(
+                scope.provenance, HER_PROV_KNOWLEDGE, "knowledge", source,
+                mapOf("fok" to f, "got" to g, "right" to if (right) 1f else 0f),
+                text.trim().take(40), now
+            ),
+            updatedAt = now
         )
         if (felt && !got) {
-            next = addConflict(next, "觉得知道却想不起来", f)
+            next = addConflict(next, "觉得知道却想不起来", f, source = source, now = now)
         }
         return next
     }
 
-    internal fun noteAgency(scope: HerCognitionScopeState, name: String, label: String, success: Boolean, now: Long): HerCognitionScopeState {
+    internal fun noteAgency(
+        scope: HerCognitionScopeState, name: String, label: String, success: Boolean, now: Long,
+        source: HerCognitionSourceDraft? = null
+    ): HerCognitionScopeState {
         val key = name.trim().take(40).ifBlank { "act" }
         val old = scope.selfModel.agency[key] ?: HerAgencyBelief(key, label.ifBlank { key }, 0.5f, 0, 0)
         val actual = if (success) 1f else 0f
@@ -730,29 +768,55 @@ internal object PrologueHerCognitionEngine {
             expected = clamp(old.expected + 0.25f * (actual - old.expected)),
             count = old.count + 1, hit = old.hit + if (success) 1 else 0
         )
-        val log = (scope.selfModel.agencyLog + HerAgencyLogEntry("${if (success) "做到了" else "没做成"}：${updated.label}", now)).takeLast(40)
+        val entry = HerAgencyLogEntry("${if (success) "做到了" else "没做成"}：${updated.label}", now, newHerId("alog"))
+        val log = (scope.selfModel.agencyLog + entry).takeLast(40)
+        var prov = PrologueHerProvenance.recordEvidence(
+            scope.provenance, HER_PROV_AGENCY, key, source, mapOf("actual" to actual), updated.label, now
+        )
+        prov = PrologueHerProvenance.recordEvidence(
+            prov, HER_PROV_AGENCY_LOG, PrologueHerProvenance.agencyLogTargetId(entry), source,
+            emptyMap(), "", now
+        )
         var next = scope.copy(
             selfModel = scope.selfModel.copy(agency = scope.selfModel.agency + (key to updated), agencyLog = log),
-            updatedAt = now
+            provenance = prov, updatedAt = now
         )
-        if (surprise > 0.5f) next = addConflict(next, "做法结果和预料不同", surprise)
+        if (surprise > 0.5f) {
+            next = addConflict(
+                next, "做法结果和预料不同", surprise,
+                dependsOn = listOf(PrologueHerProvenance.targetKey(HER_PROV_AGENCY, key)), now = now
+            )
+        }
         return next
     }
 
-    internal fun addConflict(scope: HerCognitionScopeState, label: String, pull: Float): HerCognitionScopeState {
+    internal fun addConflict(
+        scope: HerCognitionScopeState, label: String, pull: Float,
+        source: HerCognitionSourceDraft? = null,
+        dependsOn: List<String> = emptyList(),
+        now: Long = scope.updatedAt
+    ): HerCognitionScopeState {
         if (!pull.isFinite() || pull <= 0f || label.isBlank()) return scope
         val c = HerCognitiveConflict(
             label = "不对劲：${label.take(60)}", pull = clamp(pull), at = scope.updatedAt,
-            advancedAt = scope.updatedAt
+            advancedAt = scope.updatedAt, id = newHerId("conf")
         )
-        return scope.copy(selfModel = scope.selfModel.copy(conflicts = (scope.selfModel.conflicts + c).takeLast(MAX_CONFLICTS)))
+        val prov = PrologueHerProvenance.recordEvidence(
+            scope.provenance, HER_PROV_CONFLICT, PrologueHerProvenance.conflictTargetId(c),
+            source, mapOf("pull" to clamp(pull)), "", now, dependsOn = dependsOn
+        )
+        return scope.copy(
+            selfModel = scope.selfModel.copy(conflicts = (scope.selfModel.conflicts + c).takeLast(MAX_CONFLICTS)),
+            provenance = prov
+        )
     }
 
     internal fun foresee(
         scope: HerCognitionScopeState,
         kind: String, text: String = "", emotion: String? = null,
         hours: Float = 1f, sure: Float = 0.5f, yes: Boolean = true,
-        now: Long, calibrate: Boolean = false
+        now: Long, calibrate: Boolean = false,
+        source: HerCognitionSourceDraft? = null
     ): Pair<HerCognitionScopeState, HerSelfPrediction?> {
         if (kind !in setOf("tired", "feel", "want", "do")) return scope to null
         if (kind == "feel" && (emotion == null || emotion !in NATURE)) return scope to null
@@ -782,7 +846,12 @@ internal object PrologueHerCognitionEngine {
             selfModel = scope.selfModel.copy(
                 predictions = trimmed.takeLast(MAX_PREDICTIONS),
                 nextPredictionId = idNum
-            ), updatedAt = now
+            ),
+            provenance = PrologueHerProvenance.recordEvidence(
+                scope.provenance, HER_PROV_PREDICTION, pred.id, source,
+                mapOf("at" to pred.at.toFloat()), "", now
+            ),
+            updatedAt = now
         )
         return next to pred
     }
@@ -835,9 +904,21 @@ internal object PrologueHerCognitionEngine {
         var next = scope.copy(selfModel = scope.selfModel.copy(predictions = predictions))
         for (p in checked) {
             val c = calib[p.kind] ?: HerCalibrationCount()
-            calib[p.kind] = c.copy(count = c.count + 1, hit = c.hit + if (p.done == "right") 1 else 0)
+            val hit = if (p.done == "right") 1 else 0
+            calib[p.kind] = c.copy(count = c.count + 1, hit = c.hit + hit)
+            val predKey = PrologueHerProvenance.targetKey(HER_PROV_PREDICTION, p.id)
+            next = next.copy(
+                provenance = PrologueHerProvenance.recordEvidence(
+                    next.provenance, HER_PROV_CALIBRATION, p.kind, null,
+                    mapOf("count" to 1f, "hit" to hit.toFloat()), "", now,
+                    dependsOn = listOf(predKey)
+                )
+            )
             if (p.done == "wrong") {
-                next = addConflict(next, "预料落空：${p.say}", 0.5f * p.sure)
+                next = addConflict(
+                    next, "预料落空：${p.say}", 0.5f * p.sure,
+                    dependsOn = listOf(predKey), now = now
+                )
                 next = addEmotionGain(next, "惊", 0.12f * p.sure)
             }
         }
@@ -925,11 +1006,18 @@ internal object PrologueHerCognitionEngine {
         val link = scope.memoryLinks.filter { link ->
             link.dims.entries.any { it.key in NEGATIVE_EMOTIONS && it.value > 0.1f }
         }.maxByOrNull { it.intensity }
+        val ruminationId = if (load >= 1f) null else link?.id
+        val prov = if (ruminationId != null && link != null) {
+            PrologueHerProvenance.recordEvidence(
+                scope.provenance, HER_PROV_RUMINATION, ruminationId, null, emptyMap(), "", now,
+                dependsOn = listOf(PrologueHerProvenance.targetKey(HER_PROV_EMOTION_LINK, link.id))
+            )
+        } else scope.provenance
         val next = scope.copy(
             emotion = em.copy(
-                ruminationId = if (load >= 1f) null else link?.id,
+                ruminationId = ruminationId,
                 ruminationLoad = load, lastTickAt = now
-            ), updatedAt = now
+            ), provenance = prov, updatedAt = now
         )
         return drainRumination(next, now)
     }
@@ -1004,7 +1092,8 @@ internal object PrologueHerCognitionEngine {
 
     internal fun createLinkForEvent(
         scope: HerCognitionScopeState, state: HerState, sourceMessageId: String?,
-        dims: Map<String, Float>, now: Long
+        dims: Map<String, Float>, now: Long,
+        source: HerCognitionSourceDraft? = null
     ): HerCognitionScopeState {
         if (dims.values.maxOrNull() ?: 0f <= 0.001f) return scope
         val memoryIds = state.memories.filter {
@@ -1024,7 +1113,21 @@ internal object PrologueHerCognitionEngine {
             dims = dims, intensity = (dims.values.maxOrNull() ?: 0f).coerceIn(0f, 1f),
             confidence = 1f, createdAt = now, updatedAt = now
         )
-        return scope.copy(memoryLinks = (scope.memoryLinks + link).takeLast(MAX_LINKS))
+        val effectiveSource = source ?: sourceMessageId?.takeIf { it.isNotBlank() }?.let {
+            PrologueHerProvenance.sourceDraft(state, scope.scopeId, it, it)
+        }
+        val contribution = LinkedHashMap<String, Float>()
+        for ((name, value) in dims) contribution["d:$name"] = value
+        contribution["intensity"] = link.intensity
+        contribution["confidence"] = link.confidence
+        val prov = PrologueHerProvenance.recordEvidence(
+            scope.provenance, HER_PROV_EMOTION_LINK, link.id, effectiveSource,
+            contribution, "", now
+        )
+        return scope.copy(
+            memoryLinks = (scope.memoryLinks + link).takeLast(MAX_LINKS),
+            provenance = prov
+        )
     }
 
     internal fun syncLinks(scope: HerCognitionScopeState, state: HerState): HerCognitionScopeState {

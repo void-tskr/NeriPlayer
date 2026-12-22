@@ -11,8 +11,25 @@ package com.dsh.unzip.ui.her
  * Simulation values are role-behaviour parameters, never claims of real physiology.
  */
 
-internal const val HER_COGNITION_SCHEMA_VERSION = 1
+internal const val HER_COGNITION_SCHEMA_VERSION = 2
 internal const val HER_COGNITION_DISCLAIMER = "role_simulation_only"
+internal const val HER_PROVENANCE_SCHEMA_VERSION = 1
+
+internal const val HER_PROV_MESSAGE = "MESSAGE"
+internal const val HER_PROV_MEMORY = "MEMORY"
+internal const val HER_PROV_EVENT = "EVENT"
+
+internal const val HER_PROV_EMOTION_LINK = "EMOTION_LINK"
+internal const val HER_PROV_RUMINATION = "RUMINATION"
+internal const val HER_PROV_CARE = "CARE"
+internal const val HER_PROV_HABIT = "HABIT"
+internal const val HER_PROV_PREDICTION = "PREDICTION"
+internal const val HER_PROV_CONFLICT = "CONFLICT"
+internal const val HER_PROV_AGENCY = "AGENCY"
+internal const val HER_PROV_AGENCY_LOG = "AGENCY_LOG"
+internal const val HER_PROV_KNOWLEDGE = "KNOWLEDGE"
+internal const val HER_PROV_CALIBRATION = "CALIBRATION"
+internal const val HER_PROV_USED_ACT = "USED_ACT"
 
 internal data class HerCognitionState(
     val schemaVersion: Int = HER_COGNITION_SCHEMA_VERSION,
@@ -41,6 +58,8 @@ internal data class HerCognitionScopeState(
     val selfModel: HerSelfModelState = HerSelfModelState(),
     /** Emotion experiences bound to real message / memory / event IDs. */
     val memoryLinks: List<HerEmotionMemoryLink> = emptyList(),
+    /** 1.7.0-precise: per-source evidence for recoverable derived state. */
+    val provenance: HerCognitionProvenance = HerCognitionProvenance(),
     /** Idempotent input-processed keys, bounded; survives process restart. */
     val processedEvents: List<String> = emptyList(),
     val lastSleepAt: Long? = null,
@@ -104,6 +123,59 @@ internal data class HerHabitState(
     val otherAt: Long = 0L
 )
 
+/** One concrete, verifiable source identity (no inference from text). */
+internal data class HerCognitionSourceRef(
+    val kind: String = "",
+    val id: String = ""
+)
+
+internal data class HerCognitionSourceDraft(
+    val sourceKey: String = "",
+    val anchors: List<HerCognitionSourceRef> = emptyList()
+)
+
+/**
+ * One contribution to one derived target from one independent source key.
+ * `anchors` are concrete message/memory/event IDs; deleting any anchor of a
+ * direct contribution invalidates that contribution. `dependsOn` supports
+ * cascades such as Prediction -> Conflict or Prediction -> Calibration and is
+ * re-evaluated after direct source contributions are updated.
+ */
+internal data class HerCognitionEvidence(
+    val id: String = newHerId("cev"),
+    val targetType: String = "",
+    val targetId: String = "",
+    val sourceKey: String = "",
+    val anchors: List<HerCognitionSourceRef> = emptyList(),
+    /** false = legacy/unattributed downgrade path; never treated as precise. */
+    val verified: Boolean = true,
+    val contribution: Map<String, Float> = emptyMap(),
+    val text: String = "",
+    val dependsOn: List<String> = emptyList(),
+    val recordedAt: Long = 0L
+)
+
+internal data class HerCognitionErasureAudit(
+    val id: String = newHerId("cerase"),
+    val tombstoneId: String = "",
+    /** PRECISE / PRECISE_WITH_DOWNGRADE / LEGACY_FALLBACK */
+    val mode: String = "PRECISE",
+    val preciseRemoved: Int = 0,
+    val recomputed: Int = 0,
+    val downgradedCleared: Int = 0,
+    val removedByType: Map<String, Int> = emptyMap(),
+    val recomputedByType: Map<String, Int> = emptyMap(),
+    val at: Long = 0L
+)
+
+internal data class HerCognitionProvenance(
+    val schemaVersion: Int = HER_PROVENANCE_SCHEMA_VERSION,
+    val evidence: List<HerCognitionEvidence> = emptyList(),
+    /** Target keys that existed before provenance tracking; kept until audited downgrade. */
+    val legacyUnverifiedTargets: List<String> = emptyList(),
+    val erasureAudits: List<HerCognitionErasureAudit> = emptyList()
+)
+
 internal data class HerPsycheState(
     val cares: List<HerCareItem> = emptyList(),
     val habits: Map<String, HerHabitState> = emptyMap(),
@@ -124,7 +196,8 @@ internal data class HerAgencyBelief(
 
 internal data class HerAgencyLogEntry(
     val text: String = "",
-    val at: Long = 0L
+    val at: Long = 0L,
+    val id: String = ""
 )
 
 internal data class HerNeedsState(
@@ -175,7 +248,8 @@ internal data class HerCognitiveConflict(
     val at: Long = 0L,
     val advancedAt: Long = 0L,
     val reflected: Boolean = false,
-    val settled: Int = 0
+    val settled: Int = 0,
+    val id: String = ""
 )
 
 internal data class HerSelfModelState(

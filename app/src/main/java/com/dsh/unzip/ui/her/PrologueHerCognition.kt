@@ -32,7 +32,8 @@ internal object PrologueHerCognition {
             scopes = scopes
         ))
         val synced = scopes.mapValues { (_, scope) ->
-            PrologueHerCognitionEngine.syncLinks(scope, base)
+            val linked = PrologueHerCognitionEngine.syncLinks(scope, base)
+            PrologueHerProvenance.reconcile(linked, base)
         }
         return base.copy(cognition = base.cognition.copy(scopes = synced))
     }
@@ -60,6 +61,7 @@ internal object PrologueHerCognition {
         if (scopeId.isBlank() || eventId.isBlank()) return state
         val existing = state.cognition.scopes[scopeId] ?: HerCognitionScopeState(scopeId = scopeId)
         if (eventId in existing.processedEvents) return state
+        val source = PrologueHerProvenance.sourceDraft(state, scopeId, eventId, sourceMessageId)
         var scope = PrologueHerCognitionEngine.tick(existing, now)
         // Check due self-predictions against authoritative context before adding another.
         scope = PrologueHerCognitionEngine.checkForesee(scope, now, state).first
@@ -72,25 +74,28 @@ internal object PrologueHerCognition {
         scope = afterReevoke
         if (recalledMemoryIds.isNotEmpty() || recalledEventIds.isNotEmpty()) {
             scope = PrologueHerCognitionEngine.noteKnowing(
-                scope, safe.about.ifBlank { "记忆检索" }, 0.6f, got = reevoked.isNotEmpty(), now = now
+                scope, safe.about.ifBlank { "记忆检索" }, 0.6f, got = reevoked.isNotEmpty(),
+                now = now, source = source
             )
         }
         val before = scope.emotion.dims
-        scope = PrologueHerCognitionEngine.applyEvent(scope, safe, now)
+        scope = PrologueHerCognitionEngine.applyEvent(scope, safe, now, source = source)
         val gainDims = PrologueHerCognitionEngine.normalizeEmotions(
             scope.emotion.dims.mapValues { (name, after) ->
                 ((after - (before[name] ?: 0f)).coerceAtLeast(0f))
             }.filterValues { it > 0.0001f }
         )
         val linkedState = state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to scope)))
-        scope = PrologueHerCognitionEngine.createLinkForEvent(scope, linkedState, sourceMessageId, gainDims, now)
+        scope = PrologueHerCognitionEngine.createLinkForEvent(
+            scope, linkedState, sourceMessageId, gainDims, now, source = source
+        )
         // Bounded automatic self-prediction (one hour) is checked on the next event/Sleep.
         val dominant = scope.emotion.dims.entries.maxByOrNull { it.value }?.takeIf { it.value > 0.05f }
         if (dominant != null) {
             scope = PrologueHerCognitionEngine.foresee(
                 scope, "feel", emotion = dominant.key, hours = 1f,
                 sure = (0.5f + 0.25f * (dominant.value / 0.5f)).coerceIn(0.5f, 0.85f),
-                yes = true, now = now, calibrate = true
+                yes = true, now = now, calibrate = true, source = source
             ).first
         }
         scope = scope.copy(processedEvents = PrologueHerCognitionEngine.appendProcessed(scope, eventId), updatedAt = now)
@@ -118,21 +123,31 @@ internal object PrologueHerCognition {
         return normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to updated))))
     }
 
-    internal fun noteAgency(state: HerState, scopeId: String, name: String, label: String, success: Boolean, now: Long): HerState {
+    internal fun noteAgency(
+        state: HerState, scopeId: String, name: String, label: String, success: Boolean, now: Long,
+        sourceMessageId: String? = null
+    ): HerState {
         val current = state.cognition.scopes[scopeId] ?: HerCognitionScopeState(scopeId = scopeId)
         val ticked = PrologueHerCognitionEngine.tick(current, now)
-        val updated = PrologueHerCognitionEngine.noteAgency(ticked, name, label, success, now)
+        val source = sourceMessageId?.takeIf { it.isNotBlank() }?.let {
+            PrologueHerProvenance.sourceDraft(state, scopeId, it, it)
+        }
+        val updated = PrologueHerCognitionEngine.noteAgency(ticked, name, label, success, now, source)
         return normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to updated))))
     }
 
     internal fun foresight(
         state: HerState, scopeId: String, kind: String, text: String, emotion: String?,
-        hours: Float, sure: Float, yes: Boolean, now: Long, calibrate: Boolean = false
+        hours: Float, sure: Float, yes: Boolean, now: Long, calibrate: Boolean = false,
+        sourceMessageId: String? = null
     ): Pair<HerState, HerSelfPrediction?> {
         val current = state.cognition.scopes[scopeId] ?: HerCognitionScopeState(scopeId = scopeId)
         val ticked = PrologueHerCognitionEngine.tick(current, now)
+        val source = sourceMessageId?.takeIf { it.isNotBlank() }?.let {
+            PrologueHerProvenance.sourceDraft(state, scopeId, it, it)
+        }
         val (scope, prediction) = PrologueHerCognitionEngine.foresee(
-            ticked, kind, text, emotion, hours, sure, yes, now, calibrate
+            ticked, kind, text, emotion, hours, sure, yes, now, calibrate, source = source
         )
         val next = normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to scope))))
         return next to prediction
@@ -147,11 +162,15 @@ internal object PrologueHerCognition {
     }
 
     internal fun noteKnowing(
-        state: HerState, scopeId: String, text: String, fok: Float, got: Boolean, now: Long
+        state: HerState, scopeId: String, text: String, fok: Float, got: Boolean, now: Long,
+        sourceMessageId: String? = null
     ): HerState {
         val current = state.cognition.scopes[scopeId] ?: HerCognitionScopeState(scopeId = scopeId)
         val ticked = PrologueHerCognitionEngine.tick(current, now)
-        val updated = PrologueHerCognitionEngine.noteKnowing(ticked, text, fok, got, now)
+        val source = sourceMessageId?.takeIf { it.isNotBlank() }?.let {
+            PrologueHerProvenance.sourceDraft(state, scopeId, it, it)
+        }
+        val updated = PrologueHerCognitionEngine.noteKnowing(ticked, text, fok, got, now, source)
         return normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to updated))))
     }
 
@@ -170,7 +189,7 @@ internal object PrologueHerCognition {
     internal fun interruptRumination(state: HerState, scopeId: String): HerState {
         val scope = state.cognition.scopes[scopeId] ?: return state
         val nextScope = PrologueHerCognitionEngine.interruptRumination(scope)
-        return state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to nextScope)))
+        return normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to nextScope))))
     }
 
     internal fun sleepMaintenance(state: HerState, scopeId: String, now: Long): HerState {
@@ -182,35 +201,20 @@ internal object PrologueHerCognition {
     }
 
     internal fun eraseReferences(state: HerState, tombstone: HerMemoryErasureTombstone): HerState {
-        val removedMemories = (tombstone.removedMemoryIds + tombstone.memoryId).filter { it.isNotBlank() }.toSet()
-        val removedEvents = tombstone.removedEventIds.toSet()
-        val removedSources = tombstone.sourceMessageIds.toSet()
+        if (tombstone.scopeId.isBlank()) return state
+        val erasedIds = buildSet {
+            add(tombstone.memoryId)
+            addAll(tombstone.removedMemoryIds)
+            addAll(tombstone.removedEventIds)
+            addAll(tombstone.sourceMessageIds)
+        }.filter { it.isNotBlank() }.toSet()
         val scopes = state.cognition.scopes.mapValues { (scopeId, scope) ->
             if (scopeId != tombstone.scopeId) return@mapValues scope
-            val keptLinks = scope.memoryLinks.filterNot { link ->
-                link.sourceMessageId in removedSources ||
-                    link.memoryIds.any { it in removedMemories } ||
-                    link.eventIds.any { it in removedEvents } ||
-                    (removedMemories.contains(tombstone.memoryId) && link.memoryIds.isEmpty() &&
-                        link.sourceMessageId == null)
-            }
-            val removedLinkIds = scope.memoryLinks.map { it.id }.toSet() - keptLinks.map { it.id }.toSet()
-            val ruminationCleared = scope.emotion.ruminationId == null || scope.emotion.ruminationId in removedLinkIds
-            val selfModel = scope.selfModel.copy(
-                predictions = emptyList(),
-                conflicts = emptyList(),
-                agencyLog = emptyList(),
-                knowledge = scope.selfModel.knowledge.copy(lastText = "")
-            )
-            scope.copy(
-                emotion = scope.emotion.copy(
-                    ruminationId = if (ruminationCleared) null else scope.emotion.ruminationId,
-                    ruminationLoad = if (ruminationCleared) 0f else scope.emotion.ruminationLoad
-                ),
-                psyche = scope.psyche.copy(cares = emptyList(), habits = emptyMap()),
-                selfModel = selfModel,
-                memoryLinks = keptLinks
-            )
+            // Validate corrupted provenance before selection, while treating tombstone
+            // IDs as still-resolvable so precise removal is classified correctly.
+            val sanitized = PrologueHerProvenance.reconcile(scope, state, allowIds = erasedIds)
+            val updated = PrologueHerProvenance.eraseScope(sanitized, state, tombstone, tombstone.createdAt)
+            if (updated == scope) scope else updated.copy(updatedAt = tombstone.createdAt)
         }
         return normalize(state.copy(cognition = state.cognition.copy(scopes = scopes)))
     }
