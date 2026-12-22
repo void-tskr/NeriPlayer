@@ -108,8 +108,8 @@ internal fun HerDebugPage(controller: PrologueHerController) {
         }
     }
 
-    LaunchedEffect(refreshKey) {
-        traces = PrologueHerDebugStore.list(context)
+    LaunchedEffect(refreshKey, controller.state.stateRevision) {
+        traces = controller.debugTracesForCurrentAccess()
     }
     BackHandler(enabled = selectedTrace != null) { selectedTrace = null }
 
@@ -259,9 +259,9 @@ internal fun HerDebugPage(controller: PrologueHerController) {
                     val id = traceQuery.trim()
                     if (id.isNotEmpty()) {
                         scope.launch {
-                            val loaded = PrologueHerDebugStore.load(context, id)
+                            val loaded = controller.debugTraceForCurrentAccess(id)
                             if (loaded == null) {
-                                Toast.makeText(context, "未找到这个 traceId", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "未找到这个 traceId 或当前 Scope 无权访问", Toast.LENGTH_SHORT).show()
                             } else {
                                 selectedTrace = loaded
                             }
@@ -285,10 +285,10 @@ internal fun HerDebugPage(controller: PrologueHerController) {
                 DebugTraceRow(meta = meta, onClick = {
                     scope.launch {
                         loadingTrace = true
-                        val loaded = PrologueHerDebugStore.load(context, meta.traceId)
+                        val loaded = controller.debugTraceForCurrentAccess(meta.traceId)
                         loadingTrace = false
                         if (loaded == null) {
-                            Toast.makeText(context, "读取日志失败", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "读取日志失败、记录已清理或当前 Scope 无权访问", Toast.LENGTH_SHORT).show()
                         } else {
                             selectedTrace = loaded
                         }
@@ -313,7 +313,7 @@ internal fun HerDebugPage(controller: PrologueHerController) {
                 TextButton(onClick = {
                     confirmClear = false
                     scope.launch {
-                        PrologueHerDebugStore.clear(context)
+                        scope.launch { controller.clearDebugForCurrentAccess() }
                         traces = emptyList()
                         refreshKey++
                     }

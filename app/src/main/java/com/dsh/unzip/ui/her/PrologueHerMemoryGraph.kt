@@ -526,27 +526,45 @@ internal object PrologueHerRecallRuntime {
 }
 
 internal object PrologueHerMemoryRecall {
-    internal suspend fun recall(
+    private data class Counters {
+        val values = LinkedHashMap<String, Int>()
+        fun add(key: String, amount: Int = 1) {
+            if (amount != 0) values[key] = (values[key] ?: 0) + amount
+        }
+        fun snapshot(): Map<String, Int> = values.toMap()
+    }
+
+    internal suspend fun recallWithAudit(
         state: HerState,
         access: HerAccessContext,
         query: String,
         queryVector: List<Float>?,
         graphForScope: (String) -> HerScopeMemoryGraph? = { null },
         now: Long = System.currentTimeMillis()
-    ): HerRecall {
+    ): HerRecallResult {
         if (query.isBlank()) {
             PrologueHerMemoryTrace.record(HerMemoryTraceEvent(
                 event = "retrieval_completed", scopeId = access.scopeId.orEmpty(),
                 reasonCode = "empty_query", resultCount = 0
             ))
-            return HerRecall()
+            return HerRecallResult(
+                recall = HerRecall(),
+                audit = HerRecallAudit(
+                    retrievalExecuted = false, queryBlank = true, accessValid = true
+                )
+            )
         }
         if (validateAccessInState(state, access) !is HerAccessValidation.Valid) {
             PrologueHerMemoryTrace.record(HerMemoryTraceEvent(
                 event = "acl_rejected", scopeId = access.scopeId.orEmpty(),
                 reasonCode = "access_invalid"
             ))
-            return HerRecall()
+            return HerRecallResult(
+                recall = HerRecall(),
+                audit = HerRecallAudit(
+                    retrievalExecuted = false, queryBlank = false, accessValid = false
+                )
+            )
         }
         val cache = PrologueHerStores.vectorCacheOrEmpty()
         val model = state.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
@@ -558,11 +576,39 @@ internal object PrologueHerMemoryRecall {
         val authorizedScopes = access.grants.filter {
             HER_SCOPE_CAPABILITY_READ in it.capabilities
         }.map { it.scopeId }.distinct().filter { it.isNotBlank() }
+        val counters = Counters()
+        val readableMemories = state.readableMemories(access)
+        val readableEvents = state.readableEvents(access)
+        // Scope mismatch count only: unauthorized Scope content/IDs never enter retrieval.
+        val authorizedScopeSet = authorizedScopes.toSet()
+        val scopeMismatch = state.memories.count {
+            !access.canReadScope(it.scopeId) || it.scopeId !in authorizedScopeSet
+        } + state.events.count {
+            !access.canReadScope(it.scopeId) || it.scopeId !in authorizedScopeSet
+        }
+        counters.add(HER_RECALL_FILTER_SCOPE_MISMATCH, scopeMismatch)
+        var scannedMemories = 0
+        var scannedEvents = 0
+        var eligibleMemories = 0
+        var eligibleEvents = 0
+        var relevantMemories = 0
+        var relevantEvents = 0
         val mergedMemories = ArrayList<Pair<HerMemory, Float>>()
         val mergedEvents = ArrayList<Pair<HerEvent, Float>>()
         for (scopeId in authorizedScopes) {
-            val memories = state.readableMemories(access)
-                .filter { it.scopeId == scopeId && it.content.isNotBlank() && it.isRetrievableMemory(now) }
+            val scopeMemories = readableMemories.filter { it.scopeId == scopeId }
+            val memories = ArrayList<HerMemory>()
+            for (memory in scopeMemories) {
+                scannedMemories++
+                when {
+                    memory.content.isBlank() -> counters.add(HER_RECALL_FILTER_BLANK)
+                    !memory.isRetrievableMemory(now) -> counters.add(HER_RECALL_FILTER_NOT_RETRIEVABLE)
+                    else -> {
+                        eligibleMemories++
+                        memories += memory
+                    }
+                }
+            }
             val relevant = memories.mapNotNull { memory ->
                 val keyword = PrologueHerRetrieval.keywordScore(query, memory.content)
                 val similarity = if (vectorOk) {
@@ -571,7 +617,11 @@ internal object PrologueHerMemoryRecall {
                 } else 0f
                 if (keyword < HER_RECALL_MIN_KEYWORD_RELEVANCE &&
                     similarity < HER_RECALL_MIN_VECTOR_SIMILARITY
-                ) return@mapNotNull null
+                ) {
+                    counters.add(HER_RECALL_FILTER_BELOW_RELEVANCE)
+                    return@mapNotNull null
+                }
+                relevantMemories++
                 val relevance = maxOf(
                     keyword,
                     if (similarity >= HER_RECALL_MIN_VECTOR_SIMILARITY) {
@@ -617,10 +667,14 @@ internal object PrologueHerMemoryRecall {
                 val inhibited = ephemeral.inhibitions[memory.id]?.takeIf {
                     now - it.at <= 30 * 60_000L && it.winnerId in localIds
                 }
-                if (inhibited != null) continue
+                if (inhibited != null) {
+                    counters.add(HER_RECALL_FILTER_INHIBITED)
+                    continue
+                }
                 val claim = memory.normalizedKey.ifBlank { normalizeMemoryContentForHash(memory.content) }
                 val winner = winnerByClaim.getOrPut(claim) { memory.id }
                 if (winner != memory.id) {
+                    counters.add(HER_RECALL_FILTER_DUPLICATE_CLAIM)
                     losersByWinner.getOrPut(winner) { ArrayList() }.add(memory.id)
                     continue
                 }
@@ -632,9 +686,20 @@ internal object PrologueHerMemoryRecall {
                 }
             }
             mergedMemories.addAll(accepted)
-            val events = state.readableEvents(access)
-                .filter { it.scopeId == scopeId && it.summary.isNotBlank() && it.isRetrievableEvent(now) }
-            for (event in events) {
+            val scopeEvents = readableEvents.filter { it.scopeId == scopeId }
+            for (event in scopeEvents) {
+                scannedEvents++
+                when {
+                    event.summary.isBlank() -> {
+                        counters.add(HER_RECALL_FILTER_BLANK)
+                        continue
+                    }
+                    !event.isRetrievableEvent(now) -> {
+                        counters.add(HER_RECALL_FILTER_NOT_RETRIEVABLE)
+                        continue
+                    }
+                    else -> eligibleEvents++
+                }
                 val keyword = PrologueHerRetrieval.keywordScore(query, event.summary)
                 val similarity = if (vectorOk) {
                     PrologueHerVector.vectorFor(cache, "event", event.id, PrologueHerVector.eventHash(event))
@@ -642,7 +707,11 @@ internal object PrologueHerMemoryRecall {
                 } else 0f
                 if (keyword < HER_RECALL_MIN_KEYWORD_RELEVANCE &&
                     similarity < HER_RECALL_MIN_VECTOR_SIMILARITY
-                ) continue
+                ) {
+                    counters.add(HER_RECALL_FILTER_BELOW_RELEVANCE)
+                    continue
+                }
+                relevantEvents++
                 val relevance = maxOf(
                     keyword,
                     if (similarity >= HER_RECALL_MIN_VECTOR_SIMILARITY) {
@@ -656,13 +725,37 @@ internal object PrologueHerMemoryRecall {
                 mergedEvents.add(event to (relevance.toFloat() * 1.8f + event.importance * 0.12f + recency * 0.25f))
             }
         }
-        val memories = mergedMemories.sortedByDescending { it.second }.map { it.first }.take(6)
-        val events = mergedEvents.sortedByDescending { it.second }.map { it.first }.take(3)
+        val sortedMergedMemories = mergedMemories.sortedByDescending { it.second }
+        val selectedMemories = sortedMergedMemories.take(6)
+        val sortedMergedEvents = mergedEvents.sortedByDescending { it.second }
+        val selectedEvents = sortedMergedEvents.take(3)
+        counters.add(HER_RECALL_FILTER_OVER_LIMIT, sortedMergedMemories.size - selectedMemories.size)
+        counters.add(HER_RECALL_FILTER_OVER_LIMIT, sortedMergedEvents.size - selectedEvents.size)
+        val memories = selectedMemories.map { it.first }
+        val events = selectedEvents.map { it.first }
         // Primed state is recorded per Scope only; retrieval itself never uses another
         // Scope's primed/context/inhibition values.
         for (scopeId in authorizedScopes) {
             val ids = memories.filter { it.scopeId == scopeId }.map { it.id }
             if (ids.isNotEmpty()) PrologueHerRecallRuntime.noteRecalled(scopeId, ids, query, now)
+        }
+        for (memory in memories) {
+            PrologueHerMemoryReflex.remember(
+                scopeId = memory.scopeId,
+                content = memory.content,
+                now = now,
+                sourceType = HER_REFLEX_SOURCE_RECALL,
+                sourceId = memory.id
+            )
+        }
+        for (event in events) {
+            PrologueHerMemoryReflex.remember(
+                scopeId = event.scopeId,
+                content = event.summary,
+                now = now,
+                sourceType = HER_REFLEX_SOURCE_EVENT_RECALL,
+                sourceId = event.id
+            )
         }
         PrologueHerMemoryTrace.record(HerMemoryTraceEvent(
             event = "retrieval_completed",
@@ -670,6 +763,53 @@ internal object PrologueHerMemoryRecall {
             reasonCode = if (memories.isEmpty() && events.isEmpty()) "no_relevant_candidates" else "ok",
             resultCount = memories.size + events.size
         ))
-        return HerRecall(memories = memories, events = events)
+        val audit = HerRecallAudit(
+            retrievalExecuted = true,
+            queryBlank = false,
+            accessValid = true,
+            authorizedScopes = authorizedScopes.size,
+            vectorUsed = vectorOk,
+            keywordUsed = true,
+            scannedMemories = scannedMemories,
+            scannedEvents = scannedEvents,
+            eligibleMemories = eligibleMemories,
+            eligibleEvents = eligibleEvents,
+            relevantMemories = relevantMemories,
+            relevantEvents = relevantEvents,
+            recalledMemories = memories.size,
+            recalledEvents = events.size,
+            filterCounts = counters.snapshot(),
+            memoryHits = selectedMemories.map { (memory, score) ->
+                HerRecallMemoryHit(
+                    memoryId = memory.id,
+                    scopeId = memory.scopeId,
+                    layer = memory.layer,
+                    importance = memory.importance,
+                    confidence = memory.confidence,
+                    score = score
+                )
+            },
+            eventHits = selectedEvents.map { (event, score) ->
+                HerRecallEventHit(
+                    eventId = event.id,
+                    scopeId = event.scopeId,
+                    importance = event.importance,
+                    score = score
+                )
+            }
+        )
+        return HerRecallResult(
+            recall = HerRecall(memories = memories, events = events),
+            audit = audit
+        )
     }
+
+    internal suspend fun recall(
+        state: HerState,
+        access: HerAccessContext,
+        query: String,
+        queryVector: List<Float>?,
+        graphForScope: (String) -> HerScopeMemoryGraph? = { null },
+        now: Long = System.currentTimeMillis()
+    ): HerRecall = recallWithAudit(state, access, query, queryVector, graphForScope, now).recall
 }

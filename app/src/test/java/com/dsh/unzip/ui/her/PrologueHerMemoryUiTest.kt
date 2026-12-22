@@ -26,16 +26,17 @@ class PrologueHerMemoryUiTest {
     }
 
     @Test
-    fun `four memory layers are planning-only and have no memory counts`() {
+    fun `four memory layers describe real connected sources and never plan-only placeholders`() {
         assertEquals(listOf("L3", "L2", "L1", "L0"), HerMemoryLayers.map { it.id })
         assertEquals(4, HerMemoryLayers.size)
-        assertEquals("规划中 · 尚未接入", HER_MEMORY_LAYER_STATUS)
         HerMemoryLayers.forEach { layer ->
             assertTrue(layer.title.isNotBlank())
             assertTrue(layer.positioning.isNotBlank())
-            assertTrue(layer.futureContent.isNotBlank())
+            assertTrue(layer.sourceDescription.isNotBlank())
             assertTrue(layer.tag.isNotBlank())
-            assertFalse(layer.futureContent.contains("事实"))
+            assertFalse(layer.sourceDescription.contains("规划中"))
+            assertFalse(layer.sourceDescription.contains("尚未接入"))
+            assertFalse(layer.sourceDescription.contains("未来目标"))
         }
         assertEquals("核心记忆", herMemoryLayerById("L3")?.title)
         assertEquals("观察记忆", herMemoryLayerById("L2")?.title)

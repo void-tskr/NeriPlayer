@@ -65,9 +65,11 @@ internal object PrologueHerMemoryErasure {
             PrologueHerStores.memoryGraphs = PrologueHerStores.memoryGraphs - tombstone.scopeId +
                 (tombstone.scopeId to targetGraph)
 
-            // 3. TTL recall runtime and diagnostic trace references.
+            // 3. TTL recall runtime, L0 reflex and diagnostic trace references.
             PrologueHerRecallRuntime.clearScope(tombstone.scopeId)
+            PrologueHerMemoryReflex.clearScope(tombstone.scopeId)
             PrologueHerMemoryTrace.eraseReferences(tombstone)
+            PrologueHerDebugStore.eraseReferences(context, tombstone).getOrThrow()
 
             // 4. Encrypted backups are rewritten, never globally deleted, so other
             //    Scopes remain restorable and erased content cannot be resurrected.

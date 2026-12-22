@@ -249,6 +249,12 @@ class PrologueHerService : Service() {
                 .ifBlank { state.settings.cloud.model }
             it.embeddingModel = state.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
             it.stateProjected = null
+            it.scopeId = access.scopeId.orEmpty()
+            it.characterInstanceId = access.characterInstanceId
+            it.accessChannelType = HER_CHANNEL_QQ_PRIVATE
+            it.accessBindingStatus = access.bindingStatus
+            it.accessGranted = true
+            it.accessFailureReason = ""
         }
         try {
             val embeddingStarted = System.currentTimeMillis()
@@ -277,7 +283,10 @@ class PrologueHerService : Service() {
             currentStage = "retrieval"
             val recallStarted = System.currentTimeMillis()
             val history = state.contextMessages(access).takeLast(HER_CHAT_CONTEXT_TURNS)
-            val recall = PrologueHerRetrieval.recall(state, access, query, queryVector)
+            trace?.contextMessageIds = history.map { it.id }
+            val recallResult = PrologueHerRetrieval.recallWithAudit(state, access, query, queryVector)
+            val recall = recallResult.recall
+            trace?.recallAudit = recallResult.audit
             addPhase(
                 HerDebugPhase(
                     name = "retrieval",
@@ -504,7 +513,13 @@ class PrologueHerService : Service() {
                 embeddingModel = base.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
                 userInput = content,
                 contextBefore = debugContextBefore(base, access),
-                dynamicStateBefore = base.dynamicState
+                dynamicStateBefore = base.dynamicState,
+                scopeId = access.scopeId.orEmpty(),
+                characterInstanceId = access.characterInstanceId,
+                accessChannelType = HER_CHANNEL_QQ_PRIVATE,
+                accessBindingStatus = access.bindingStatus,
+                accessGranted = true,
+                contextMessageIds = base.contextMessages(access).takeLast(HER_CHAT_CONTEXT_TURNS).map { it.id }
             )
         } else null
         val userMessage = HerChatMessage(
@@ -514,6 +529,7 @@ class PrologueHerService : Service() {
             images = message.images,
             externalMessageId = message.msgId
         )
+        trace?.contextMessageIds = (trace.contextMessageIds + userMessage.id).distinct()
         try {
             val userCommit = coordinator.appendQqInboundUserMessage(
                 access = access,
@@ -561,6 +577,7 @@ class PrologueHerService : Service() {
                 }
             val successAt = System.currentTimeMillis()
             val assistant = HerChatMessage(role = "assistant", content = reply, source = "qq")
+            trace?.contextMessageIds = (trace.contextMessageIds + assistant.id).distinct()
             val replyOutcome = outcome
             val outbox = HerQqOutboxRecord(
                 idempotencyKey = "qq-reply:${message.eventId}",
@@ -1129,7 +1146,11 @@ class PrologueHerService : Service() {
                     embeddingModel = state.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
                     userInput = content,
                     contextBefore = history.map { it.toDebugMessage() },
-                    dynamicStateBefore = groupDynamic
+                    dynamicStateBefore = groupDynamic,
+                    accessChannelType = HER_CHANNEL_QQ_GROUP,
+                    accessGranted = false,
+                    accessFailureReason = "群聊 Scope 与私聊记忆隔离，不读取私聊记忆",
+                    contextMessageIds = history.map { it.id }
                 )
             } else null
             fun groupPhase(phase: HerDebugPhase) {

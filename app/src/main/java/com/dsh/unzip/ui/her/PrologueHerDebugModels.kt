@@ -166,7 +166,18 @@ internal data class HerDebugTrace(
     var usedEventIds: List<String> = emptyList(),
     var usedSampleIds: List<String> = emptyList(),
     var phases: List<HerDebugPhase> = emptyList(),
-    var truncated: Boolean = false
+    var truncated: Boolean = false,
+    /** Scope/access snapshot for permission-filtered memory diagnostics. */
+    var scopeId: String = "",
+    var characterInstanceId: String = "",
+    var accessChannelType: String = "",
+    var accessBindingStatus: String = "",
+    var accessGranted: Boolean? = null,
+    var accessFailureReason: String = "",
+    /** Structured retrieval/candidate-filter/recall audit (IDs/scores; no raw content). */
+    var recallAudit: HerRecallAudit? = null,
+    /** Real message IDs that the trace context was built from (for erasure matching). */
+    var contextMessageIds: List<String> = emptyList()
 )
 
 internal data class HerDebugTraceMeta(
@@ -174,7 +185,8 @@ internal data class HerDebugTraceMeta(
     val startedAt: Long,
     val mode: String,
     val status: String,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val scopeId: String = ""
 )
 
 internal fun HerPromptMessage.toDebugMessage(): HerDebugMessage =

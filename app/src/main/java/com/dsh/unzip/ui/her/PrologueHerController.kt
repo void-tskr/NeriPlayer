@@ -49,6 +49,9 @@ internal class PrologueHerController(context: Context) {
         get() = pendingSelf?.content
     var migrationReport by mutableStateOf(HerMigrationJournalFile())
         private set
+    /** L0 reflex process-local snapshot for the current local Scope; never persisted. */
+    var reflexEntries by mutableStateOf<List<HerReflexEntry>>(emptyList())
+        private set
 
     private var apiKey: String = ""
     private var qqAppSecret: String = ""
@@ -136,6 +139,7 @@ internal class PrologueHerController(context: Context) {
                     PrologueHerService.stop(appContext)
                 }
             }
+            runCatching { refreshReflexEntries() }
             // 文档向量在后台补算，不进普通聊天的固定调用计数。
             if (readable) scheduleVectorBackfill()
         }
@@ -159,6 +163,92 @@ internal class PrologueHerController(context: Context) {
             HER_CHANNEL_LOCAL,
             HER_LOCAL_EXTERNAL_ID
         ) as? HerScopeResolution.Granted)?.access
+    }
+
+    private suspend fun refreshReflexEntries() {
+        val access = localAccess()
+        if (access == null) {
+            reflexEntries = emptyList()
+            return
+        }
+        val scopeId = access.scopeId.orEmpty()
+        val snapshotState = state
+        val valid = PrologueHerMemoryReflex.snapshot(scopeId).filter { entry ->
+            when (entry.sourceType) {
+                HER_REFLEX_SOURCE_RECALL -> snapshotState.memories.any {
+                    it.id == entry.sourceId && it.scopeId == scopeId &&
+                        it.isRetrievableMemory() &&
+                        PrologueHerMemoryReflex.sanitizeForRuntime(it.content) == entry.content
+                }
+                HER_REFLEX_SOURCE_EVENT_RECALL -> snapshotState.events.any {
+                    it.id == entry.sourceId && it.scopeId == scopeId &&
+                        it.isRetrievableEvent() &&
+                        PrologueHerMemoryReflex.sanitizeForRuntime(it.summary) == entry.content
+                }
+                else -> true
+            }
+        }
+        val validIds = valid.mapTo(HashSet()) { it.id }
+        PrologueHerMemoryReflex.retain(scopeId) { it.id in validIds }
+        reflexEntries = valid
+    }
+
+    /** Access-controlled reads used by the memory structure UI. */
+    suspend fun memoryReflexSnapshot(): List<HerReflexEntry> {
+        val access = localAccess() ?: return emptyList()
+        val scopeId = access.scopeId.orEmpty()
+        val snapshotState = state
+        return PrologueHerMemoryReflex.snapshot(scopeId).filter { entry ->
+            when (entry.sourceType) {
+                HER_REFLEX_SOURCE_RECALL -> snapshotState.memories.any {
+                    it.id == entry.sourceId && it.scopeId == scopeId &&
+                        it.isRetrievableMemory() &&
+                        PrologueHerMemoryReflex.sanitizeForRuntime(it.content) == entry.content
+                }
+                HER_REFLEX_SOURCE_EVENT_RECALL -> snapshotState.events.any {
+                    it.id == entry.sourceId && it.scopeId == scopeId &&
+                        it.isRetrievableEvent() &&
+                        PrologueHerMemoryReflex.sanitizeForRuntime(it.summary) == entry.content
+                }
+                else -> true
+            }
+        }
+    }
+
+    suspend fun memoryDiagnosticsTraces(): List<HerDebugTraceMeta> {
+        val access = localAccess() ?: return emptyList()
+        return PrologueHerDebugStore.listForAccess(appContext, access)
+    }
+
+    suspend fun memoryDiagnosticsTrace(traceId: String): HerDebugTrace? {
+        if (traceId.isBlank()) return null
+        val identity = coordinator.snapshot() as? HerStateReadResult.Success ?: return null
+        val access = localAccess() ?: return null
+        if (validateAccessInState(identity.state, access) !is HerAccessValidation.Valid) return null
+        return PrologueHerDebugStore.loadForAccess(appContext, traceId, access)
+    }
+
+    suspend fun debugTracesForCurrentAccess(): List<HerDebugTraceMeta> = memoryDiagnosticsTraces()
+
+    suspend fun debugTraceForCurrentAccess(traceId: String): HerDebugTrace? =
+        memoryDiagnosticsTrace(traceId)
+
+    suspend fun clearDebugForCurrentAccess() {
+        val access = localAccess() ?: return
+        PrologueHerDebugStore.clearForAccess(appContext, access)
+    }
+
+    suspend fun memoryDiagnosticsSleepTasks(): List<HerMemoryTask> {
+        val access = localAccess() ?: return emptyList()
+        val scopeId = access.scopeId ?: return emptyList()
+        return PrologueHerRuntime.memoryTaskStore(appContext).load().getOrNull()
+            ?.tasks?.filter { it.scopeId == scopeId } ?: emptyList()
+    }
+
+    suspend fun memoryRelatedTraceIds(memoryId: String): List<String> {
+        if (memoryId.isBlank()) return emptyList()
+        val access = localAccess() ?: return emptyList()
+        return PrologueHerDebugStore.relatedTraces(appContext, access, memoryId).map { it.traceId }
     }
 
     private suspend fun commitState(
@@ -264,6 +354,8 @@ internal class PrologueHerController(context: Context) {
                 error = null
                 invalidateVectorIndex(result.state)
                 PrologueHerMemoryGraphRuntime.invalidateChanged(result.state)
+                reflexEntries = emptyList()
+                scope.launch { runCatching { refreshReflexEntries() } }
                 if (previousBackground != result.state.settings.backgroundEnabled) {
                     PrologueHerMemoryWorkScheduler.applyBackgroundSetting(
                         appContext, result.state.settings.backgroundEnabled
@@ -391,6 +483,7 @@ internal class PrologueHerController(context: Context) {
                 when (latest) {
                     is HerStateReadResult.Success -> {
                         if (latest.state != state) state = latest.state
+                        runCatching { refreshReflexEntries() }
                     }
                     is HerStateReadResult.DecryptionFailed,
                     is HerStateReadResult.JsonParseFailed,
@@ -788,6 +881,7 @@ internal class PrologueHerController(context: Context) {
         val now = System.currentTimeMillis()
         val userMessage = HerChatMessage(role = "user", content = trimmed)
         val assistantMessage = HerChatMessage(role = "assistant", content = "")
+        trace?.contextMessageIds = (trace?.contextMessageIds.orEmpty() + assistantMessage.id).distinct()
         streaming = true
         val debugConfig = baseState.settings.debug
         val trace = if (debugConfig.enabled) {
@@ -821,7 +915,22 @@ internal class PrologueHerController(context: Context) {
             }
             try {
                 val access = localAccess()
-                    ?: throw IllegalStateException("本地业主读取权限不可用")
+                if (access == null) {
+                    trace?.let {
+                        it.accessChannelType = HER_CHANNEL_LOCAL
+                        it.accessGranted = false
+                        it.accessFailureReason = "本地业主读取权限不可用"
+                    }
+                    throw IllegalStateException("本地业主读取权限不可用")
+                }
+                trace?.let {
+                    it.scopeId = access.scopeId.orEmpty()
+                    it.characterInstanceId = access.characterInstanceId
+                    it.accessChannelType = HER_CHANNEL_LOCAL
+                    it.accessBindingStatus = access.bindingStatus
+                    it.accessGranted = true
+                    it.accessFailureReason = ""
+                }
                 trace?.contextBefore = debugContextBefore(baseState, access)
                 currentStage = "persist_user"
                 val initial = commitState("sendMessage.start") {
@@ -865,7 +974,12 @@ internal class PrologueHerController(context: Context) {
                 val recallStarted = System.currentTimeMillis()
                 val history = baseState.contextMessages(access)
                     .takeLast(HER_CHAT_CONTEXT_TURNS)
-                recall = PrologueHerRetrieval.recall(baseState, access, trimmed, queryVector)
+                trace?.contextMessageIds = (history.map { it.id } + userMessage.id).distinct()
+                val recallResult = PrologueHerRetrieval.recallWithAudit(
+                    baseState, access, trimmed, queryVector
+                )
+                recall = recallResult.recall
+                trace?.recallAudit = recallResult.audit
                 addPhase(
                     HerDebugPhase(
                         name = "retrieval",

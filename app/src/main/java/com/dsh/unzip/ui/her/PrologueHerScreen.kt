@@ -194,6 +194,10 @@ internal fun PrologueHerScreen(
                 },
                 onImport = {
                     importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                },
+                onOpenMemoryReview = {
+                    subpage = null
+                    tabIndex = HerTab.Memory.ordinal
                 }
             )
         } else {
@@ -229,7 +233,8 @@ internal fun PrologueHerScreen(
                             kindState = memoryKindState,
                             statusState = memoryStatusState,
                             onOpenLayer = { layerId -> subpage = herMemoryLayerRoute(layerId) },
-                            onOpenMemory = { memoryId -> subpage = herMemoryDetailRoute(memoryId) }
+                            onOpenMemory = { memoryId -> subpage = herMemoryDetailRoute(memoryId) },
+                            onOpenSubpage = { route -> subpage = route }
                         )
                         HerTab.Settings -> HerSettingsTab(
                             controller = controller,

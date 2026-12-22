@@ -40,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -68,46 +69,48 @@ import moe.ouom.neriplayer.ui.effect.glass.AdvancedGlassSurface
 internal const val HER_MEMORY_FILTER_ALL = "all"
 internal const val HER_MEMORY_FILTER_CONFIRMED = "confirmed"
 internal const val HER_MEMORY_FILTER_PENDING = "pending"
-internal const val HER_MEMORY_LAYER_STATUS = "规划中 · 尚未接入"
 internal const val HER_MEMORY_PRIVACY_NOT_RECORDED = "未记录"
 internal const val HER_MEMORY_LAYER_ROUTE_PREFIX = "memory-layer:"
 internal const val HER_MEMORY_DETAIL_ROUTE_PREFIX = "memory-detail:"
+internal const val HER_MEMORY_EVENT_DETAIL_ROUTE_PREFIX = "memory-event:"
+internal const val HER_MEMORY_DIAGNOSTICS_ROUTE = "memory-diagnostics"
 
 internal data class HerMemoryLayerSpec(
     val id: String,
     val title: String,
     val positioning: String,
-    val futureContent: String,
+    /** Real data source rendered in the card; not a planned/future placeholder. */
+    val sourceDescription: String,
     val tag: String
 )
 
 internal val HerMemoryLayers = listOf(
     HerMemoryLayerSpec(
-        id = "L3",
+        id = HER_MEMORY_LAYER_L3,
         title = "核心记忆",
         positioning = "长期稳定的信息。",
-        futureContent = "身份认知、重要关系、长期确定的信息。",
+        sourceDescription = "State 权威存储：经治理确认晋升的 L3 记忆",
         tag = "长期稳定"
     ),
     HerMemoryLayerSpec(
-        id = "L2",
+        id = HER_MEMORY_LAYER_L2,
         title = "观察记忆",
         positioning = "从多次经历中总结出的规律。",
-        futureContent = "偏好、习惯、行为规律。",
+        sourceDescription = "State 权威存储：由独立经历证据归纳的 L2 观察",
         tag = "规律与认知"
     ),
     HerMemoryLayerSpec(
-        id = "L1",
+        id = HER_MEMORY_LAYER_L1,
         title = "经历记忆",
         positioning = "具体发生过的事情。",
-        futureContent = "重要对话、共同经历、事件记录。",
+        sourceDescription = "State 权威存储：L1 经历记忆与经历事件",
         tag = "经历与事件"
     ),
     HerMemoryLayerSpec(
-        id = "L0",
+        id = HER_MEMORY_LAYER_L0,
         title = "即时记忆",
         positioning = "短期上下文和临时状态。",
-        futureContent = "当前话题、临时状态、短期信息。",
+        sourceDescription = "运行时接入：进程内 Reflex TTL 缓冲 + 当前会话短期上下文",
         tag = "短期上下文"
     )
 )
@@ -131,14 +134,24 @@ internal fun parseHerMemoryDetailRoute(page: String): String? =
         ?.removePrefix(HER_MEMORY_DETAIL_ROUTE_PREFIX)
         ?.takeIf { it.isNotBlank() }
 
+internal fun herMemoryEventDetailRoute(eventId: String): String =
+    HER_MEMORY_EVENT_DETAIL_ROUTE_PREFIX + eventId
+
+internal fun parseHerMemoryEventDetailRoute(page: String): String? =
+    page.takeIf { it.startsWith(HER_MEMORY_EVENT_DETAIL_ROUTE_PREFIX) }
+        ?.removePrefix(HER_MEMORY_EVENT_DETAIL_ROUTE_PREFIX)
+        ?.takeIf { it.isNotBlank() }
+
 internal data class HerMemoryStats(
     val total: Int,
     val confirmed: Int,
     val pending: Int
 )
 
-internal fun activeHerMemories(memories: List<HerMemory>): List<HerMemory> =
-    memories.filter { it.revokedAt == null && it.supersededBy.isNullOrBlank() }
+internal fun activeHerMemories(
+    memories: List<HerMemory>,
+    now: Long = System.currentTimeMillis()
+): List<HerMemory> = memories.filter { it.isRetrievableMemory(now) }
 
 internal fun herMemoryStats(memories: List<HerMemory>): HerMemoryStats {
     val active = activeHerMemories(memories)
@@ -168,8 +181,12 @@ internal fun filterHerMemories(
     .sortedByDescending { it.updatedAt }
 
 internal fun herMemoryStatusLabel(memory: HerMemory): String = when {
-    memory.revokedAt != null -> "已撤销"
-    !memory.supersededBy.isNullOrBlank() -> "已被替代"
+    memory.lifecycle == HER_MEMORY_LIFECYCLE_REVOKED || memory.revokedAt != null -> "已撤销"
+    memory.lifecycle == HER_MEMORY_LIFECYCLE_SUPERSEDED || !memory.supersededBy.isNullOrBlank() -> "已被替代"
+    memory.lifecycle == HER_MEMORY_LIFECYCLE_EXPIRED -> "已过期"
+    memory.lifecycle == HER_MEMORY_LIFECYCLE_ARCHIVED -> "已归档"
+    memory.lifecycle == HER_MEMORY_LIFECYCLE_CANDIDATE -> "候选"
+    memory.lifecycle == HER_MEMORY_LIFECYCLE_DISPUTED -> "有争议"
     memory.userConfirmed -> "已确认"
     else -> "待确认"
 }
@@ -227,7 +244,8 @@ internal fun HerMemoryTab(
     kindState: MutableState<String>,
     statusState: MutableState<String>,
     onOpenLayer: (String) -> Unit,
-    onOpenMemory: (String) -> Unit
+    onOpenMemory: (String) -> Unit,
+    onOpenSubpage: (String) -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     val query = queryState.value
@@ -237,20 +255,23 @@ internal fun HerMemoryTab(
     val onKindChange: (String) -> Unit = { kindState.value = it }
     val onStatusChange: (String) -> Unit = { statusState.value = it }
     val state = controller.state
+    val access = state.localOwnerMemoryAccess()
     val busy = controller.busyLabel != null || controller.streaming
-    val stats = herMemoryStats(state.memories)
-    val filtered = filterHerMemories(state.memories, query, kind, status)
-    val localScopeId = state.identity.scopes.firstOrNull {
-        it.type == HER_SCOPE_TYPE_PRIVATE &&
-            it.ownerUserId == state.identity.ownerUserId &&
-            it.characterInstanceId == state.characterInstanceId
-    }?.id
-    val pendingProposals = state.memoryProposals.filter {
-        it.scopeId == localScopeId && it.governanceStatus == HER_MEMORY_PROPOSAL_STATUS_PENDING
+    val visibleMemories = if (access == null) emptyList() else state.memories.filter {
+        it.scopeId == access.scopeId && access.canReadScope(it.scopeId)
+    }
+    val stats = herMemoryStats(visibleMemories)
+    val filtered = filterHerMemories(visibleMemories, query, kind, status)
+    val localScopeId = access?.scopeId
+    val pendingProposals = if (localScopeId == null) emptyList() else state.memoryProposals.filter {
+        it.scopeId == localScopeId && it.governanceStatus == HER_MEMORY_PROPOSAL_STATUS_PENDING &&
+            access!!.canReadScope(it.scopeId)
     }.sortedByDescending { it.createdAt }
-    val recentDecisions = state.memoryProposals.filter {
-        it.scopeId == localScopeId && it.governanceStatus != HER_MEMORY_PROPOSAL_STATUS_PENDING
+    val recentDecisions = if (localScopeId == null) emptyList() else state.memoryProposals.filter {
+        it.scopeId == localScopeId && it.governanceStatus != HER_MEMORY_PROPOSAL_STATUS_PENDING &&
+            access!!.canReadScope(it.scopeId)
     }.sortedByDescending { it.decidedAt ?: it.createdAt }.take(3)
+    val layerCards = buildHerMemoryLayerCards(state, access, controller.reflexEntries)
     val hasActiveMemories = stats.total > 0
     val hasFilters = query.isNotBlank() ||
         kind != HER_MEMORY_FILTER_ALL ||
@@ -276,6 +297,9 @@ internal fun HerMemoryTab(
                         fontSize = 11.5.sp,
                         color = colors.onSurfaceVariant
                     )
+                }
+                TextButton(onClick = { onOpenSubpage(HER_MEMORY_DIAGNOSTICS_ROUTE) }) {
+                    Text("运行诊断")
                 }
                 TextButton(onClick = { controller.extractMemories() }, enabled = !busy) {
                     Text("整理记忆")
@@ -325,17 +349,21 @@ internal fun HerMemoryTab(
                 Text("记忆结构", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "四层记忆 · 未来目标结构",
+                    "四层记忆 · 当前 Scope 真实数据",
                     fontSize = 11.5.sp,
                     color = colors.onSurfaceVariant
                 )
             }
         }
         items(HerMemoryLayers, key = { "layer-${it.id}" }) { layer ->
-            MemoryLayerCard(
-                layer = layer,
-                onClick = { onOpenLayer(layer.id) }
-            )
+            val card = layerCards.firstOrNull { it.layer.id == layer.id }
+            if (card != null) {
+                MemoryLayerCard(
+                    layer = layer,
+                    card = card,
+                    onClick = { onOpenLayer(layer.id) }
+                )
+            }
         }
         item {
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.35f))
@@ -391,13 +419,21 @@ internal fun HerMemoryTab(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            if (!hasActiveMemories) "她还没记住什么" else "没有找到匹配的记忆",
+                            when {
+                                access == null -> "当前 Scope 无读取权限"
+                                !hasActiveMemories -> "她还没记住什么"
+                                else -> "没有找到匹配的记忆"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.onSurface
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            if (!hasActiveMemories) "聊几句，或者点“整理记忆”" else "换个关键词或筛选条件",
+                            when {
+                                access == null -> "本地业主 Scope 权限不可用，已隐藏所有记忆内容"
+                                !hasActiveMemories -> "当前 Scope 暂无有效记忆，聊几句或点“整理记忆”"
+                                else -> "换个关键词或筛选条件"
+                            },
                             fontSize = 12.sp,
                             color = colors.onSurfaceVariant
                         )
@@ -478,6 +514,7 @@ private fun MemoryFilterRow(
 @Composable
 internal fun MemoryLayerCard(
     layer: HerMemoryLayerSpec,
+    card: HerMemoryLayerCardUi,
     onClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
@@ -516,12 +553,23 @@ internal fun MemoryLayerCard(
                     modifier = Modifier.weight(1f)
                 )
                 Text(
+                    if (card.empty) "0 条" else "${card.count} 条",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
                     layer.tag,
                     fontSize = 10.5.sp,
                     color = accent,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(accent.copy(alpha = 0.14f))
+                        .background(accent.copy(alpha = 0.10f))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
@@ -534,7 +582,14 @@ internal fun MemoryLayerCard(
             )
             Spacer(Modifier.height(3.dp))
             Text(
-                "未来内容：${layer.futureContent}",
+                "数据来源：${card.sourceLabel}",
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                color = colors.onSurfaceVariant
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                card.breakdownLabel,
                 fontSize = 11.5.sp,
                 lineHeight = 17.sp,
                 color = colors.onSurfaceVariant
@@ -542,19 +597,27 @@ internal fun MemoryLayerCard(
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    HER_MEMORY_LAYER_STATUS,
+                    card.statusLabel,
                     fontSize = 11.sp,
-                    color = colors.onSurfaceVariant
+                    color = if (card.denied) colors.error else if (card.empty) colors.onSurfaceVariant else accent
                 )
                 if (onClick != null) {
                     Spacer(Modifier.weight(1f))
-                    Text("查看", fontSize = 11.5.sp, color = accent)
+                    Text("查看", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = accent)
                 }
+            }
+            if (card.runtimeOnly) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "非持久记忆：TTL 到期即清除，不进入 State/导出/备份",
+                    fontSize = 10.5.sp,
+                    lineHeight = 15.sp,
+                    color = colors.onSurfaceVariant
+                )
             }
         }
     }
 }
-
 @Composable
 private fun memoryLayerAccent(layerId: String): Color {
     val colors = MaterialTheme.colorScheme
@@ -627,8 +690,7 @@ internal fun HerMemoryLayerPage(
     onBack: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val layer = herMemoryLayerById(layerId)
-    if (layer == null) {
+    if (herMemoryLayerById(layerId) == null) {
         Column(
             modifier = Modifier.fillMaxSize().padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -640,50 +702,8 @@ internal fun HerMemoryLayerPage(
         }
         return
     }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        MemoryLayerCard(layer = layer, onClick = null)
-        HerGlassCard {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    "${layer.id} · ${layer.title}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onSurface
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "这一层尚未接入实际记忆。",
-                    fontSize = 13.sp,
-                    color = colors.onSurfaceVariant
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "当前只展示四层记忆的规划结构，不会用事实、偏好等其他类型填充这一层。",
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    color = colors.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    HER_MEMORY_LAYER_STATUS,
-                    fontSize = 11.5.sp,
-                    color = colors.primary
-                )
-                Spacer(Modifier.height(14.dp))
-                OutlinedButton(onClick = onBack) { Text("返回全部记忆") }
-            }
-        }
-    }
+    HerMemoryLayerPageReal(layerId = layerId, controller = controller, onBack = onBack)
 }
-
 @Composable
 internal fun HerMemoryDetailPage(
     controller: PrologueHerController,
@@ -692,131 +712,50 @@ internal fun HerMemoryDetailPage(
 ) {
     val colors = MaterialTheme.colorScheme
     val state = controller.state
-    val memory = state.memories.firstOrNull { it.id == memoryId }
+    val access = state.localOwnerMemoryAccess()
+    val detail = buildHerMemoryDetailUi(state, access, memoryId)
     var editing by remember { mutableStateOf(false) }
     var deleteConfirm by remember { mutableStateOf(false) }
     var eraseConfirm by remember { mutableStateOf(false) }
+    var relatedTraceIds by remember(memoryId) { mutableStateOf<List<String>>(emptyList()) }
 
-    if (memory == null) {
+    if (detail == null) {
         Column(
             modifier = Modifier.fillMaxSize().padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Text("记忆不存在", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+            Text("记忆不存在或无权访问", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
             Spacer(Modifier.height(8.dp))
-            Text("这条记忆可能已被移除或尚未同步。", fontSize = 12.sp, color = colors.onSurfaceVariant)
+            Text("这条记忆可能已被移除、尚未同步，或不属于当前可访问的 Scope。", fontSize = 12.sp, color = colors.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = onBack) { Text("返回全部记忆") }
         }
         return
     }
 
-    val canModify = memory.revokedAt == null && memory.supersededBy.isNullOrBlank()
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        HerGlassCard {
-            Text(
-                memory.content,
-                fontSize = 15.5.sp,
-                lineHeight = 23.sp,
-                color = colors.onSurface
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    herMemoryKindLabel(memory),
-                    fontSize = 11.sp,
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(colors.secondaryContainer.copy(alpha = 0.65f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    herMemoryStatusLabel(memory),
-                    fontSize = 11.sp,
-                    color = if (memory.userConfirmed) colors.primary else colors.onSurfaceVariant,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            if (memory.userConfirmed) colors.primary.copy(alpha = 0.12f)
-                            else colors.secondaryContainer.copy(alpha = 0.65f)
-                        )
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "重要度 ${memory.importance} / 5",
-                    fontSize = 11.sp,
-                    color = colors.onSurfaceVariant
-                )
-            }
-        }
+    val memory = detail.memory
+    val canWrite = access?.canWriteScope(memory.scopeId) == true
+    val canModify = detail.active && canWrite
+    val canErase = canWrite
 
-        HerGlassCard {
-            Text("记忆信息", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-            Spacer(Modifier.height(8.dp))
-            MemoryMetaRow("创建时间", formatHerMemoryTime(memory.createdAt) ?: "未知")
-            MemoryMetaRow("更新时间", formatHerMemoryTime(memory.updatedAt) ?: "未知")
-            memory.occurredAt?.let { MemoryMetaRow("发生时间", formatHerMemoryTime(it) ?: "未知") }
-            memory.lastUsedAt?.let { MemoryMetaRow("最近使用", formatHerMemoryTime(it) ?: "未知") }
-            memory.extractedAt?.let { MemoryMetaRow("提取时间", formatHerMemoryTime(it) ?: "未知") }
-            MemoryMetaRow("来源追溯", herMemoryProvenanceLabel(memory))
-            val sourceCount = herMemorySourceMessageCount(memory)
-            MemoryMetaRow("来源消息", if (sourceCount > 0) "$sourceCount 条" else "未记录")
-            MemoryMetaRow("来源渠道", herMemoryChannelLabel(memory.sourceChannelId, state))
-            MemoryMetaRow("来源会话", herMemoryConversationLabel(memory.sourceConversationId))
-            MemoryMetaRow("Scope", herMemoryScopeLabel(memory.scopeId, state))
-            MemoryMetaRow("隐私状态", HER_MEMORY_PRIVACY_NOT_RECORDED)
-            MemoryMetaRow("Confidence", String.format(Locale.US, "%.2f", memory.confidence))
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedButton(
-                onClick = { editing = true },
-                enabled = canModify,
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("编辑")
-            }
-            Button(
-                onClick = { controller.confirmMemory(memory.id, !memory.userConfirmed) },
-                enabled = canModify,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(if (memory.userConfirmed) "取消确认" else "确认")
-            }
-        }
-        OutlinedButton(
-            onClick = { deleteConfirm = true },
-            enabled = canModify,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("撤销记忆（保留历史修订）", color = colors.error)
-        }
-        OutlinedButton(
-            onClick = { eraseConfirm = true },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("彻底删除（不可恢复）", color = colors.error)
-        }
+    LaunchedEffect(memory.id, state.stateRevision) {
+        relatedTraceIds = controller.memoryRelatedTraceIds(memory.id)
     }
+
+    HerMemoryDetailContent(
+        detail = detail,
+        state = state,
+        access = access,
+        relatedTraceIds = relatedTraceIds,
+        canModify = canModify,
+        canErase = canErase,
+        onEdit = { editing = true },
+        onConfirm = { controller.confirmMemory(memory.id, !memory.userConfirmed) },
+        onRevoke = { deleteConfirm = true },
+        onErase = { eraseConfirm = true },
+        onBack = onBack
+    )
 
     if (editing) {
         HerMemoryDialog(
@@ -1004,29 +943,8 @@ private fun HerMemoryProposalReviewSection(
     }
 }
 
-internal fun herMemoryProposalOperationLabel(operation: String): String = when (operation) {
-    HER_MEMORY_PROPOSAL_OP_CREATE -> "新建记忆"
-    HER_MEMORY_PROPOSAL_OP_UPDATE -> "更新记忆"
-    HER_MEMORY_PROPOSAL_OP_MERGE -> "合并记忆"
-    HER_MEMORY_PROPOSAL_OP_SUPERSEDE -> "替代记忆"
-    HER_MEMORY_PROPOSAL_OP_DISPUTE -> "冲突争议"
-    HER_MEMORY_PROPOSAL_OP_EXPIRE -> "过期归档"
-    HER_MEMORY_PROPOSAL_OP_ARCHIVE -> "归档"
-    HER_MEMORY_PROPOSAL_OP_TIER -> "层级晋升"
-    HER_MEMORY_PROPOSAL_OP_ERASE -> "彻底删除"
-    else -> operation.ifBlank { "提案" }
-}
-
-internal fun herMemoryProposalStatusLabel(status: String): String = when (status) {
-    HER_MEMORY_PROPOSAL_STATUS_PENDING -> "待审核"
-    HER_MEMORY_PROPOSAL_STATUS_ACCEPTED -> "已接受"
-    HER_MEMORY_PROPOSAL_STATUS_REJECTED -> "已拒绝"
-    HER_MEMORY_PROPOSAL_STATUS_CANCELLED -> "已取消"
-    else -> status.ifBlank { "未知" }
-}
-
 @Composable
-private fun MemoryMetaRow(label: String, value: String) {
+internal fun MemoryMetaRow(label: String, value: String) {
     val colors = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),

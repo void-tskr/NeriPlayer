@@ -14,6 +14,8 @@ internal data class HerMemoryTraceEvent(
     val id: String = newHerId("mtrace"),
     val event: String = "",
     val scopeId: String = "",
+    /** Sleep phase label (PLAN/ELIGIBILITY/...) when this event is a sleep phase record. */
+    val phase: String = "",
     val taskId: String? = null,
     val proposalId: String? = null,
     val memoryId: String? = null,
@@ -39,6 +41,7 @@ internal object PrologueHerMemoryTrace {
         val safe = event.copy(
             event = clean(event.event),
             scopeId = clean(event.scopeId),
+            phase = clean(event.phase),
             taskId = event.taskId?.let(::clean),
             proposalId = event.proposalId?.let(::clean),
             memoryId = event.memoryId?.let(::clean),

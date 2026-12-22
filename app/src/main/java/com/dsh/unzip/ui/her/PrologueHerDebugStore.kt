@@ -28,6 +28,11 @@ internal object PrologueHerDebugStore {
     private val prettyGson = GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create()
     private val mutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Production uses AES-GCM via Android Keystore; tests may inject a cipher. */
+    internal var cipher: PrologueHerCipher = PrologueHerCrypto
+
+    private fun encryptText(text: String): ByteArray = cipher.encrypt(text.toByteArray(Charsets.UTF_8))
+    private fun decryptText(blob: ByteArray): String = String(cipher.decrypt(blob), Charsets.UTF_8)
 
     private val sensitiveKeys = setOf(
         "userInput",
@@ -59,14 +64,19 @@ internal object PrologueHerDebugStore {
         }
     }
 
+    /** Synchronous write through the same encrypted store (explicit save/tests). */
+    internal suspend fun record(context: Context, trace: HerDebugTrace): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                runCatching { writeTrace(context.applicationContext ?: context, trace) }
+            }
+        }
+
     private fun writeTrace(context: Context, trace: HerDebugTrace) {
         limitTrace(trace)
-        val file = File(
-            root(context),
-            "${trace.startedAt}--${trace.traceId}--${trace.mode}--${trace.status}.enc"
-        )
+        val file = File(root(context), traceFileName(trace))
         val plain = prettyGson.toJson(trace)
-        val bytes = PrologueHerCrypto.encryptText(plain)
+        val bytes = encryptText(plain)
         val temp = File(file.parentFile, file.name + ".tmp")
         temp.writeBytes(bytes)
         if (file.exists()) file.delete()
@@ -97,39 +107,154 @@ internal object PrologueHerDebugStore {
         }
     }
 
+    private fun scopeToken(scopeId: String): String =
+        if (scopeId.isBlank()) "_" else scopeId.toByteArray(Charsets.UTF_8)
+            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+
+    private fun decodeScopeToken(token: String): String {
+        if (token.isBlank() || token == "_") return ""
+        return runCatching {
+            val bytes = ByteArray(token.length / 2) { index ->
+                token.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+            }
+            String(bytes, Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    private fun traceFileName(trace: HerDebugTrace): String =
+        "${trace.startedAt}--${trace.traceId}--${trace.mode}--${trace.status}--${scopeToken(trace.scopeId)}.enc"
+
+    private fun metaFrom(file: File): HerDebugTraceMeta? {
+        val parts = file.name.removeSuffix(".enc").split("--")
+        if (parts.size < 4) return null
+        return HerDebugTraceMeta(
+            traceId = parts[1],
+            startedAt = parts[0].toLongOrNull() ?: file.lastModified(),
+            mode = parts[2],
+            status = parts[3],
+            sizeBytes = file.length(),
+            scopeId = if (parts.size >= 5) decodeScopeToken(parts[4]) else ""
+        )
+    }
+
     internal suspend fun list(context: Context): List<HerDebugTraceMeta> = withContext(Dispatchers.IO) {
+        mutex.withLock { listLocked(context) }
+    }
+
+    private fun listLocked(context: Context): List<HerDebugTraceMeta> =
+        root(context).listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".enc") }
+            ?.mapNotNull(::metaFrom)
+            ?.sortedByDescending { it.startedAt }
+            ?: emptyList()
+
+    /** Strict Scope-filtered list; legacy traces without a recorded Scope are excluded. */
+    internal suspend fun listForAccess(
+        context: Context,
+        access: HerAccessContext
+    ): List<HerDebugTraceMeta> = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val dir = root(context)
-            dir.listFiles()
-                ?.filter { it.isFile && it.name.endsWith(".enc") }
-                ?.mapNotNull { file ->
-                    val parts = file.name.removeSuffix(".enc").split("--")
-                    if (parts.size < 4) return@mapNotNull null
-                    HerDebugTraceMeta(
-                        traceId = parts[1],
-                        startedAt = parts[0].toLongOrNull() ?: file.lastModified(),
-                        mode = parts[2],
-                        status = parts[3],
-                        sizeBytes = file.length()
-                    )
-                }
-                ?.sortedByDescending { it.startedAt }
-                ?: emptyList()
+            val scopeId = access.scopeId ?: return@withLock emptyList()
+            if (scopeId.isBlank() || !access.canReadScope(scopeId)) return@withLock emptyList()
+            listLocked(context).filter { it.scopeId == scopeId }
         }
     }
 
     internal suspend fun load(context: Context, traceId: String): HerDebugTrace? =
         withContext(Dispatchers.IO) {
-            mutex.withLock {
-                val file = root(context).listFiles()
-                    ?.firstOrNull { it.isFile && it.name.endsWith(".enc") && it.name.contains("--$traceId--") }
-                    ?: return@withLock null
-                runCatching {
-                    val plain = PrologueHerCrypto.decryptText(file.readBytes())
-                    gson.fromJson(plain, HerDebugTrace::class.java)
-                }.getOrNull()
+            mutex.withLock { loadLocked(context, traceId) }
+        }
+
+    private fun loadLocked(context: Context, traceId: String): HerDebugTrace? {
+        val file = root(context).listFiles()
+            ?.firstOrNull { it.isFile && it.name.endsWith(".enc") && it.name.contains("--$traceId--") }
+            ?: return null
+        return runCatching {
+            val plain = decryptText(file.readBytes())
+            gson.fromJson(plain, HerDebugTrace::class.java)
+        }.getOrNull()
+    }
+
+    /** Loads a trace only when it belongs to the authorized Scope. */
+    internal suspend fun loadForAccess(
+        context: Context,
+        traceId: String,
+        access: HerAccessContext
+    ): HerDebugTrace? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val scopeId = access.scopeId ?: return@withLock null
+            if (scopeId.isBlank() || !access.canReadScope(scopeId)) return@withLock null
+            val meta = listLocked(context).firstOrNull { it.traceId == traceId } ?: return@withLock null
+            if (meta.scopeId != scopeId) return@withLock null
+            loadLocked(context, traceId)?.takeIf { it.scopeId == scopeId }
+        }
+    }
+
+    /** Memory-detail correlation: traces in authorized Scope that reference this real ID. */
+    internal suspend fun relatedTraces(
+        context: Context,
+        access: HerAccessContext,
+        memoryId: String
+    ): List<HerDebugTraceMeta> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val scopeId = access.scopeId ?: return@withLock emptyList()
+            if (scopeId.isBlank() || memoryId.isBlank() || !access.canReadScope(scopeId)) {
+                return@withLock emptyList()
+            }
+            listLocked(context).filter { meta ->
+                meta.scopeId == scopeId && runCatching {
+                    loadLocked(context, meta.traceId)?.let { trace ->
+                        trace.scopeId == scopeId && traceReferencesMemory(trace, memoryId)
+                    } == true
+                }.getOrDefault(false)
             }
         }
+    }
+
+    internal fun traceReferencesMemory(trace: HerDebugTrace, memoryId: String): Boolean =
+        trace.usedMemoryIds.contains(memoryId) ||
+            trace.recall.memories.any { it.id == memoryId } ||
+            trace.generationRequest?.memories?.any { it.id == memoryId } == true ||
+            trace.recallAudit?.memoryHits?.any { it.memoryId == memoryId } == true
+
+    /**
+     * Erasure append: remove encrypted diagnostic traces that reference erased
+     * memory/event/proposal IDs or source messages. Idempotent; keeps other Scopes.
+     */
+    internal suspend fun eraseReferences(
+        context: Context,
+        tombstone: HerMemoryErasureTombstone
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            runCatching {
+                val memoryIds = (tombstone.removedMemoryIds + tombstone.memoryId).toSet()
+                val eventIds = tombstone.removedEventIds.toSet()
+                val proposalIds = tombstone.removedProposalIds.toSet()
+                val messageIds = tombstone.sourceMessageIds.toSet()
+                root(context).listFiles()
+                    ?.filter { it.isFile && it.name.endsWith(".enc") }
+                    ?.forEach { file ->
+                        val trace = runCatching {
+                            val plain = decryptText(file.readBytes())
+                            gson.fromJson(plain, HerDebugTrace::class.java)
+                        }.getOrNull() ?: return@forEach
+                        val hit = trace.usedMemoryIds.any { it in memoryIds } ||
+                            trace.usedEventIds.any { it in eventIds } ||
+                            trace.recall.memories.any { it.id in memoryIds } ||
+                            trace.recall.events.any { it.id in eventIds } ||
+                            trace.recallAudit?.memoryHits?.any { it.memoryId in memoryIds } == true ||
+                            trace.recallAudit?.eventHits?.any { it.eventId in eventIds } == true ||
+                            trace.generationRequest?.memories?.any { it.id in memoryIds } == true ||
+                            trace.generationRequest?.events?.any { it.id in eventIds } == true ||
+                            trace.contextMessageIds.any { it in messageIds } ||
+                            (trace.scopeId == tombstone.scopeId &&
+                                (trace.gatewayEventId?.let { it in proposalIds } == true ||
+                                    trace.traceId in proposalIds))
+                        if (hit) runCatching { file.delete() }
+                    }
+            }
+        }
+    }
 
     internal suspend fun clear(context: Context) {
         withContext(Dispatchers.IO) {
@@ -137,6 +262,24 @@ internal object PrologueHerDebugStore {
                 root(context).listFiles()
                     ?.filter { it.isFile && it.name.endsWith(".enc") }
                     ?.forEach { runCatching { it.delete() } }
+            }
+        }
+    }
+
+    /** Clears only traces belonging to the authorized Scope. */
+    internal suspend fun clearForAccess(context: Context, access: HerAccessContext) {
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val scopeId = access.scopeId ?: return@withLock
+                if (scopeId.isBlank() || !access.canReadScope(scopeId)) return@withLock
+                listLocked(context).filter { it.scopeId == scopeId }.forEach { meta ->
+                    root(context).listFiles()
+                        ?.firstOrNull {
+                            it.isFile && it.name.endsWith(".enc") &&
+                                it.name.contains("--${meta.traceId}--")
+                        }
+                        ?.let { file -> runCatching { file.delete() } }
+                }
             }
         }
     }

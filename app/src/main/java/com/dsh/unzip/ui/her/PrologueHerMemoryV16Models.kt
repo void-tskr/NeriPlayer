@@ -200,7 +200,12 @@ internal data class HerMemoryTask(
     val startedAt: Long? = null,
     val completedAt: Long? = null,
     val lastError: String = "",
-    val cancelRequested: Boolean = false
+    val cancelRequested: Boolean = false,
+    /** Sleep run correlation (real sleepId / traceId; empty for non-sleep tasks). */
+    val sleepId: String = "",
+    val traceId: String = "",
+    /** Actual items processed by the phase when recorded by the executor. */
+    val processedCount: Int = 0
 )
 
 internal fun normalizeMemoryContentForHash(content: String): String =

@@ -48,6 +48,30 @@ internal class PrologueHerSleepOrchestrator(
         ) error("sleep access is not valid for scope")
         if (!state.isPrivateAccess(access)) error("sleep requires a private Scope")
         val sleepId = "sleep-$scopeId-${dayKey ?: (at / 86_400_000L)}"
+        suspend fun recordPhase(
+            phase: HerSleepPhase,
+            phaseStarted: Long,
+            reasonCode: String,
+            processed: Int,
+            errorClass: String = "",
+            inputRevision: Long = state.stateRevision
+        ) {
+            val ended = now()
+            PrologueHerMemoryTrace.record(HerMemoryTraceEvent(
+                event = "sleep_phase",
+                scopeId = scopeId,
+                phase = phase.label,
+                taskId = "$sleepId:${phase.label}",
+                traceId = sleepId,
+                inputRevision = inputRevision,
+                reasonCode = reasonCode,
+                sourceCount = processed,
+                resultCount = if (reasonCode == "completed") processed else 0,
+                durationMs = (ended - phaseStarted).coerceAtLeast(0L),
+                errorClass = errorClass,
+                createdAt = ended
+            ))
+        }
         val completed = ArrayList<String>()
         val skipped = ArrayList<String>()
         val errors = ArrayList<String>()
@@ -61,10 +85,24 @@ internal class PrologueHerSleepOrchestrator(
             val existing = taskStore.load().getOrNull()?.tasks?.firstOrNull { it.taskId == taskId }
             if (existing?.status == HER_MEMORY_TASK_STATUS_COMPLETED) {
                 skipped += phase.label
+                recordPhase(
+                    phase = phase,
+                    phaseStarted = now(),
+                    reasonCode = "skipped_already_completed",
+                    processed = existing.processedCount,
+                    inputRevision = existing.inputRevision
+                )
                 continue
             }
             if (existing?.cancelRequested == true) {
                 errors += "${phase.label}: cancelled"
+                recordPhase(
+                    phase = phase,
+                    phaseStarted = now(),
+                    reasonCode = "failed",
+                    processed = 0,
+                    errorClass = "cancelled"
+                )
                 break
             }
             val task = (existing ?: HerMemoryTask(
@@ -88,9 +126,26 @@ internal class PrologueHerSleepOrchestrator(
                 startedAt = at,
                 leaseOwner = "sleep-orchestrator",
                 leaseUntil = at + 30_000L,
-                lastError = ""
+                lastError = "",
+                sleepId = sleepId,
+                traceId = sleepId,
+                processedCount = 0
             )
-            taskStore.upsert(task).onFailure { errors += "${phase.label}: task store ${it.message}"; break }
+            val upsertResult = taskStore.upsert(task)
+            if (upsertResult.isFailure) {
+                val error = upsertResult.exceptionOrNull()
+                errors += "${phase.label}: task store ${error?.message}"
+                recordPhase(
+                    phase = phase,
+                    phaseStarted = now(),
+                    reasonCode = "failed",
+                    processed = 0,
+                    errorClass = error?.javaClass?.simpleName ?: "Throwable"
+                )
+                break
+            }
+            val phaseStarted = now()
+            var phaseProcessed = 0
             val phaseResult = runCatching {
                 withTimeoutOrNull(task.timeoutMs) {
                     executePhase(
@@ -100,7 +155,8 @@ internal class PrologueHerSleepOrchestrator(
                         sleepId = sleepId,
                         at = at,
                         onProposal = { proposalsSubmitted++ },
-                        onAutoAccepted = { autoAccepted++ }
+                        onAutoAccepted = { autoAccepted++ },
+                        onProcessed = { phaseProcessed = it }
                     )
                 } ?: error("phase timeout")
             }
@@ -112,9 +168,19 @@ internal class PrologueHerSleepOrchestrator(
                     it.copy(
                         status = HER_MEMORY_TASK_STATUS_FAILED,
                         lastError = error?.message ?: "failed",
-                        completedAt = now()
+                        completedAt = now(),
+                        sleepId = sleepId,
+                        traceId = sleepId,
+                        processedCount = phaseProcessed
                     )
                 }
+                recordPhase(
+                    phase = phase,
+                    phaseStarted = phaseStarted,
+                    reasonCode = "failed",
+                    processed = phaseProcessed,
+                    errorClass = error?.javaClass?.simpleName ?: "Throwable"
+                )
                 break
             }
             val outcome = phaseResult.getOrThrow()
@@ -136,9 +202,18 @@ internal class PrologueHerSleepOrchestrator(
                     status = HER_MEMORY_TASK_STATUS_COMPLETED,
                     completedAt = now(),
                     checkpoint = "${sleepId}:${phase.label}:done@${state.stateRevision}",
-                    lastError = ""
+                    lastError = "",
+                    sleepId = sleepId,
+                    traceId = sleepId,
+                    processedCount = phaseProcessed
                 )
             }.onFailure { errors += "${phase.label}: checkpoint ${it.message}" }
+            recordPhase(
+                phase = phase,
+                phaseStarted = phaseStarted,
+                reasonCode = "completed",
+                processed = phaseProcessed
+            )
             completed += phase.label
         }
         return HerSleepOutcome(
@@ -163,41 +238,51 @@ internal class PrologueHerSleepOrchestrator(
         sleepId: String,
         at: Long,
         onProposal: () -> Unit,
-        onAutoAccepted: () -> Unit
+        onAutoAccepted: () -> Unit,
+        onProcessed: (Int) -> Unit
     ): Double {
         val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: error("state unavailable")
         when (phase) {
             HerSleepPhase.PLAN -> {
                 check(state.identity.scopes.any { it.id == scopeId }) { "scope missing" }
+                onProcessed(1)
                 return 1.0
             }
             HerSleepPhase.ELIGIBILITY -> {
                 // Only current-scope, active, source-bearing records are consolidation input.
-                if (state.memories.none { it.scopeId == scopeId && it.lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE }) {
-                    return 0.0
+                val activeCount = state.memories.count {
+                    it.scopeId == scopeId && it.lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE
                 }
+                onProcessed(activeCount)
+                if (activeCount == 0) return 0.0
                 return 1.0
             }
             HerSleepPhase.DEDUPE_CONSOLIDATE -> {
                 val generated = PrologueHerMemoryConsolidator.generate(state, scopeId, at)
+                var submittedCount = 0
                 for (proposal in generated.proposals.filter {
                     it.operation != HER_MEMORY_PROPOSAL_OP_EXPIRE
                 }) {
                     val submitted = coordinator.submitMemoryProposal(access, proposal, at)
-                    if (submitted is HerStateCommitResult.Committed) onProposal()
-                    else throw IllegalStateException("submit proposal failed: ${submitted}")
+                    if (submitted is HerStateCommitResult.Committed) {
+                        onProposal()
+                        submittedCount++
+                    } else throw IllegalStateException("submit proposal failed: ${submitted}")
                 }
+                onProcessed(submittedCount)
                 return 1.0
             }
             HerSleepPhase.RELATE_GRAPH -> {
-                val store = graphStore ?: return 0.0
+                val store = graphStore ?: run { onProcessed(0); return 0.0 }
                 val graph = PrologueHerMemoryGraph.build(state, scopeId, at)
                 store.saveGraph(graph).getOrThrow()
                 PrologueHerStores.memoryGraphs = PrologueHerStores.memoryGraphs + (scopeId to graph)
+                onProcessed(graph.nodes.size)
                 return 1.0
             }
             HerSleepPhase.LIFECYCLE -> {
                 val generated = PrologueHerMemoryConsolidator.generate(state, scopeId, at)
+                var handledCount = 0
                 for (proposal in generated.proposals.filter {
                     it.operation == HER_MEMORY_PROPOSAL_OP_EXPIRE
                 }) {
@@ -206,6 +291,7 @@ internal class PrologueHerSleepOrchestrator(
                         throw IllegalStateException("submit expiry failed: $submitted")
                     }
                     onProposal()
+                    handledCount++
                     val pending = submitted.state.memoryProposals.firstOrNull {
                         it.idempotencyKey == proposal.idempotencyKey && it.scopeId == scopeId
                     }
@@ -220,6 +306,7 @@ internal class PrologueHerSleepOrchestrator(
                         onAutoAccepted()
                     }
                 }
+                onProcessed(handledCount)
                 return 1.0
             }
             HerSleepPhase.REINDEX -> {
@@ -231,10 +318,16 @@ internal class PrologueHerSleepOrchestrator(
                     }
                     store.saveGraph(graph).getOrThrow()
                     PrologueHerStores.memoryGraphs = PrologueHerStores.memoryGraphs + (scopeId to graph)
+                    onProcessed(graph.nodes.size)
+                } else {
+                    onProcessed(0)
                 }
                 return 1.0
             }
-            HerSleepPhase.FINALIZE -> return 1.0
+            HerSleepPhase.FINALIZE -> {
+                onProcessed(1)
+                return 1.0
+            }
         }
     }
 }

@@ -81,14 +81,18 @@ internal fun HerSubpage(
     controller: PrologueHerController,
     onBack: () -> Unit,
     onExport: () -> Unit,
-    onImport: () -> Unit
+    onImport: () -> Unit,
+    onOpenMemoryReview: () -> Unit = {}
 ) {
     val memoryLayerId = parseHerMemoryLayerRoute(page)
     val memoryId = parseHerMemoryDetailRoute(page)
+    val memoryEventId = parseHerMemoryEventDetailRoute(page)
     val title = when {
         memoryLayerId != null ->
             herMemoryLayerById(memoryLayerId)?.let { "${it.id} · ${it.title}" } ?: "记忆层级"
         memoryId != null -> "记忆详情"
+        memoryEventId != null -> "事件详情"
+        page == HER_MEMORY_DIAGNOSTICS_ROUTE -> "运行诊断"
         page == "ai" -> "AI 连接"
         page == "persona" -> "人格"
         page == "examples" -> "风格样本"
@@ -128,8 +132,15 @@ internal fun HerSubpage(
                 HerMemoryLayerPage(layerId = memoryLayerId, controller = controller, onBack = onBack)
             } else if (memoryId != null) {
                 HerMemoryDetailPage(controller = controller, memoryId = memoryId, onBack = onBack)
+            } else if (memoryEventId != null) {
+                HerMemoryEventDetailPage(controller = controller, eventId = memoryEventId, onBack = onBack)
             } else {
                 when (page) {
+                    HER_MEMORY_DIAGNOSTICS_ROUTE -> HerMemoryDiagnosticsPage(
+                        controller = controller,
+                        onBack = onBack,
+                        onOpenMemoryReview = onOpenMemoryReview
+                    )
                     "ai" -> HerAiPage(controller)
                     "persona" -> HerPersonaPage(controller)
                     "examples" -> HerExamplesPage(controller)
