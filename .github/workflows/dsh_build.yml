@@ -13,6 +13,11 @@ on:
         required: false
         type: boolean
         default: false
+      release_only:
+        description: "Build only the unsigned Release APK and validate release tooling (skip tests and Debug)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -80,8 +85,13 @@ jobs:
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           exit 0
 
+      - name: Validate release tooling SemVer compatibility
+        if: ${{ inputs.release_only }}
+        shell: bash
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_release_artifacts.py'
+
       - name: Run full-repository JVM unit tests
-        if: ${{ !inputs.debug_only && !inputs.her_only }}
+        if: ${{ !inputs.debug_only && !inputs.her_only && !inputs.release_only }}
         id: full_tests
         shell: bash
         run: |
@@ -108,7 +118,7 @@ jobs:
           exit 0
 
       - name: Run build-logic JVM tests
-        if: ${{ !inputs.debug_only && !inputs.her_only }}
+        if: ${{ !inputs.debug_only && !inputs.her_only && !inputs.release_only }}
         id: build_logic_tests
         shell: bash
         run: |
@@ -146,7 +156,7 @@ jobs:
           PY
 
       - name: Build full Debug APK
-        if: ${{ !inputs.her_only }}
+        if: ${{ !inputs.her_only && !inputs.release_only }}
         id: debug_build
         shell: bash
         run: |
@@ -234,6 +244,7 @@ jobs:
         run: |
           echo "debug_only=${{ inputs.debug_only }}"
           echo "her_only=${{ inputs.her_only }}"
+          echo "release_only=${{ inputs.release_only }}"
           echo "her_tests_exit=${{ steps.her_tests.outputs.exit_code }}"
           echo "her_compile_exit=${{ steps.her_compile.outputs.exit_code }}"
           echo "full_tests_exit=${{ steps.full_tests.outputs.exit_code }}"
@@ -243,6 +254,8 @@ jobs:
           if [ "${{ inputs.her_only }}" = "true" ]; then
             test "${{ steps.her_tests.outputs.exit_code }}" = "0"
             test "${{ steps.her_compile.outputs.exit_code }}" = "0"
+          elif [ "${{ inputs.release_only }}" = "true" ]; then
+            test "${{ steps.release_build.outputs.exit_code }}" = "0"
           else
             test "${{ steps.debug_build.outputs.exit_code }}" = "0"
             if [ "${{ inputs.debug_only }}" != "true" ]; then

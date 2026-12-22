@@ -149,6 +149,45 @@ class ReleaseArtifactsTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("NERI_BUILD_VERSION_TIMESTAMP", result.stderr)
 
+    def test_stage_accepts_semver_version_with_eight_digit_timestamp(self):
+        self.build_config.write_text(self.build_config.read_text().replace(
+            'VERSION_NAME = "abcdef12.10212020"', 'VERSION_NAME = "1.6.0"'
+        ))
+        result = self.stage("--expected-abis", "arm64-v8a")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metadata = json.loads((self.root / "release-assets/build-metadata.json").read_text())
+        self.assertEqual(metadata["build_version"], "1.6.0")
+        self.assertEqual(metadata["build_version_timestamp"], "10212020")
+
+    def test_stage_rejects_invalid_version_timestamp_with_semver(self):
+        self.build_config.write_text(self.build_config.read_text().replace(
+            'VERSION_NAME = "abcdef12.10212020"', 'VERSION_NAME = "1.6.0"'
+        ))
+        for timestamp in ("1021202", "102120201", "abcd1234"):
+            with self.subTest(timestamp=timestamp):
+                result = self.stage(environment={**self.environment, "NERI_BUILD_VERSION_TIMESTAMP": timestamp})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("NERI_BUILD_VERSION_TIMESTAMP", result.stderr)
+                self.assertFalse((self.root / "release-assets").exists())
+
+    def test_stage_rejects_invalid_version_shape_without_matching_suffix(self):
+        original = self.build_config.read_text()
+        for version_name in ("1.6", "1.6.0-beta", "1.6.0.1", "v1.6.0"):
+            with self.subTest(version_name=version_name):
+                self.build_config.write_text(original.replace(
+                    'VERSION_NAME = "abcdef12.10212020"', f'VERSION_NAME = "{version_name}"'
+                ))
+                result = self.stage()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("NERI_BUILD_VERSION_TIMESTAMP", result.stderr)
+                self.assertFalse((self.root / "release-assets").exists())
+
+    def test_stage_preserves_timestamp_suffix_version_format(self):
+        result = self.stage("--expected-abis", "arm64-v8a")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metadata = json.loads((self.root / "release-assets/build-metadata.json").read_text())
+        self.assertEqual(metadata["build_version"], "abcdef12.10212020")
+
     def test_stage_rejects_missing_abi(self):
         result = self.stage("--expected-abis", "arm64-v8a,x86_64")
         self.assertNotEqual(result.returncode, 0)

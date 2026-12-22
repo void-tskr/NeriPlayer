@@ -17,6 +17,7 @@ import zipfile
 
 
 UUID_PATTERN = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+SEMVER_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 RELEASE_BUILD_CONFIG = "app/build/generated/source/buildConfig/release/moe/ouom/neriplayer/BuildConfig.java"
 RELEASE_ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 TAIPEI = timezone(timedelta(hours=8))
@@ -61,6 +62,13 @@ def build_config_identity(path):
     return values
 
 
+def version_name_matches_timestamp(version_name, version_timestamp):
+    """Accept Prologue SemVer or the upstream timestamp-suffixed build identity."""
+    if not re.fullmatch(r"[0-9]{8}", version_timestamp):
+        return False
+    return bool(SEMVER_PATTERN.fullmatch(version_name)) or version_name.endswith(f".{version_timestamp}")
+
+
 def sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -89,8 +97,7 @@ def stage(arguments):
     if config["BUILD_UUID"] != build_uuid or config["BUILD_TIMESTAMP"] != timestamp:
         raise ValueError("BuildConfig does not match the requested UUID/timestamp; target ref may not support injection")
     version_timestamp = os.environ.get("NERI_BUILD_VERSION_TIMESTAMP", "").strip()
-    if version_timestamp and (not re.fullmatch(r"[0-9]{8}", version_timestamp)
-                              or not config["VERSION_NAME"].endswith(f".{version_timestamp}")):
+    if version_timestamp and not version_name_matches_timestamp(config["VERSION_NAME"], version_timestamp):
         raise ValueError("NERI_BUILD_VERSION_TIMESTAMP does not match BuildConfig VERSION_NAME")
     apk_files = sorted(arguments.apk_dir.rglob("*.apk"))
     if not apk_files:
