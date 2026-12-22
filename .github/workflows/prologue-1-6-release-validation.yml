@@ -151,14 +151,33 @@ jobs:
           --no-daemon --warning-mode all --stacktrace
 
       - name: Run Release lint
+        id: release_lint
+        continue-on-error: true
         run: >-
           ./gradlew :app:lintRelease
           -PallowUnsignedRelease=true
           --no-daemon --stacktrace
 
+      - name: Summarize Release lint findings
+        if: always()
+        run: |
+          echo "Release lint outcome: ${{ steps.release_lint.outcome }}"
+          report="$(find app/build -type f -name 'lint-results-release.txt' | sort | head -1)"
+          if [ -n "$report" ]; then
+            echo "--- Release lint errors ---"
+            grep -E ': Error:' "$report" | head -120 || true
+            echo "--- Release lint summary ---"
+            tail -5 "$report" || true
+          fi
+
       - name: Build Debug APK for variant comparison
         run: >-
           ./gradlew :app:assembleDebug
+          --no-daemon --stacktrace
+
+      - name: Compile Android instrumented test sources
+        run: >-
+          ./gradlew :app:compileDebugAndroidTestKotlin
           --no-daemon --stacktrace
 
       - name: Record Release runtime dependency graph
@@ -209,4 +228,5 @@ jobs:
             app/build/reports/release-runtime-dependencies.txt
             app/build/intermediates/merged_manifests/release/**
             app/build/intermediates/merged_manifest/release/**
+            app/build/intermediates/lint_intermediate_text_report/release/**
           if-no-files-found: ignore

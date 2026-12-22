@@ -10,7 +10,7 @@ import org.junit.runner.RunWith
 class PrologueHerSampleKeystoreTest {
     @Test
     fun deviceKeystoreSignsAndVerifiesEvidencePayload() {
-        val signer = PrologueHerSampleEvidenceKeystoreSigner
+        val signer = HerSampleEvidenceKeystoreSigner
         val payload = "prologue-stage3c-keystore-smoke".toByteArray(Charsets.UTF_8)
         val signature = signer.sign(payload) ?: error("Android Keystore HMAC unavailable")
 
@@ -23,7 +23,7 @@ class PrologueHerSampleKeystoreTest {
 
     @Test
     fun deviceKeystoreEvidenceSignatureCoversClassificationDigest() {
-        val signer = PrologueHerSampleEvidenceKeystoreSigner
+        val signer = HerSampleEvidenceKeystoreSigner
         val sample = HerDialogueSample(
             id = "device-keystore",
             userText = "u",
