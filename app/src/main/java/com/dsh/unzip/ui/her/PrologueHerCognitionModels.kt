@@ -4,7 +4,7 @@ package com.dsh.unzip.ui.her
  * Prologue 1.7.0 Lianxi-inspired emotion / neurochem / psyche / self models.
  *
  * Mechanism reference: dafeiyu1342/lianxi commit c2e5126e4c595a6ed6d939630ee5cdfd7b2bd78c
- * (engine/src/emotion/*, engine/src/self/self.js, engine/src/loop/sleep.js).
+ * (engine/src/emotion, engine/src/self/self.js, engine/src/loop/sleep.js).
  * This is an independent Kotlin implementation adapted to Prologue's
  * StateCoordinator, Scope isolation, erasure and Sleep orchestration. It does not
  * copy JavaScript code or introduce Lianxi's Node runtime / timers / host.

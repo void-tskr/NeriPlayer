@@ -160,7 +160,7 @@ internal object PrologueHerCognitionEngine {
         if (Regex("你真棒|做得不错|厉害|骄傲").containsMatchIn(t)) {
             add(feelings, "自豪", 0.25f)
         }
-        val negative = feelings.entries.sumOf { (NATURE[it.key]?.valence ?: 0f) * it.value }.toFloat()
+        val negative = feelings.entries.sumOf { ((NATURE[it.key]?.valence ?: 0f) * it.value).toDouble() }.toFloat()
         val hold = negative < -0.15f && Regex("算了|没事|不想说|憋着|忍住").containsMatchIn(t)
         val cues = Regex("[\\p{IsHan}]{2,}|[A-Za-z0-9]{2,}").findAll(t).map { it.value }.take(8).toList()
         return HerCognitiveAppraisal(
@@ -476,11 +476,20 @@ internal object PrologueHerCognitionEngine {
             val nature = NATURE[name] ?: continue
             var gain = raw * nature.onset * habitScale * careScale * env
             if (nature.valence < 0f) {
+                // Low serotonin / high cortisol increase negative reactivity; high NE
+                // sharpens threat selection; these are role-simulation modulations.
                 gain *= (1f + (0.5f - neurochemLevel(scope.neurochem, HER_CHEM_HT)) * 1.1f).coerceIn(0.6f, 1.8f)
                 gain *= (1f + effects.stress * 0.25f)
+                gain *= (1f + effects.neSelect * 0.15f).coerceIn(0.75f, 1.35f)
             } else {
+                // Dopamine wanting, oxytocin bonding and NE selection modulate positive
+                // salience instead of being display-only numbers.
+                gain *= (0.8f + 0.4f * effects.wanting)
+                gain *= (0.85f + 0.3f * effects.bonding)
                 gain *= (1f + effects.neSelect * 0.15f).coerceIn(0.75f, 1.35f)
             }
+            // Acetylcholine novelty bias strengthens encoding of cue-bearing events.
+            if (safe.cues.isNotEmpty()) gain *= (0.9f + 0.1f * effects.novelBias)
             if (name == "惊") gain *= effects.novelBias
             gain = gain.coerceAtMost(0.25f)
             gains[name] = gain
