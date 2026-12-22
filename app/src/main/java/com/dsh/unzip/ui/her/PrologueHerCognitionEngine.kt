@@ -881,7 +881,7 @@ internal object PrologueHerCognitionEngine {
                 val nature = NATURE[name] ?: continue
                 val target = clamp(original * REEVOKE_FRACTION * habitDecay, 0f, weakCap)
                 val currentDim = dims[name] ?: 0f
-                val allowedByCeiling = (ceiling * max(original, 0.0001f) - currentDim).coerceAtLeast(0f)
+                val allowedByCeiling = (ceiling - currentDim).coerceAtLeast(0f)
                 val allowedByBudget = (0.2f - totalAdded).coerceAtLeast(0f)
                 val gain = min(min(target, allowedByCeiling), allowedByBudget).coerceAtMost(0.2f)
                 if (gain > 0.00001f && desired > 0f) {

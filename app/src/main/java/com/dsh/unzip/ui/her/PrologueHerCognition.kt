@@ -17,8 +17,8 @@ internal object PrologueHerCognition {
         val current = state.cognition
         val scopes = current.scopes.mapNotNull { (scopeId, raw) ->
             val id = scopeId.trim()
-            if (id.isBlank() || raw.scopeId != id) null
-            else id to PrologueHerCognitionEngine.normalizeScope(raw)
+            if (id.isBlank()) null
+            else id to PrologueHerCognitionEngine.normalizeScope(raw.copy(scopeId = id))
         }.toMap()
         // CharacterGlobal must never carry private Scope-derived data.
         val safeGlobal = HerCognitionGlobalState(

@@ -233,7 +233,7 @@ class PrologueHerCognitionIntegrationTest {
         )
         // Add a prediction and rumination to target scope before erasure.
         val withPrediction = PrologueHerCognition.foresight(
-            withPrivateState, scope.id, "feel", emotion = "悲", hours = 1f, sure = 0.8f,
+            withPrivateState, scope.id, "feel", text = "", emotion = "悲", hours = 1f, sure = 0.8f,
             yes = true, now = 103_000L
         ).first
         val beforeErase = (withPrediction.cognition.scopes.getValue(otherScope.id).copy() == foreignScope)
@@ -436,7 +436,7 @@ class PrologueHerCognitionIntegrationTest {
         )
         val beforeDims = applied.cognition.scopes.getValue(scope.id).emotion.dims.values.sum()
         val withPrediction = PrologueHerCognition.foresight(
-            applied, scope.id, "feel", emotion = "悲", hours = 0.1f, sure = 0.8f,
+            applied, scope.id, "feel", text = "", emotion = "悲", hours = 0.1f, sure = 0.8f,
             yes = true, now = 10_000L
         ).first
         val stateStorage = CogFakeStateStorage(withPrediction)
