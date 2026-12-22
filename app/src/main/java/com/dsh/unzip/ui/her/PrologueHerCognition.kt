@@ -1,0 +1,284 @@
+package com.dsh.unzip.ui.her
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import kotlin.math.abs
+
+/**
+ * 1.7.0 cognition facade. All authoritative changes go through HerState and the
+ * existing StateCoordinator; ScopeLocal data is keyed by Scope and derived
+ * projections are computed on demand only for an authorized access.
+ */
+internal object PrologueHerCognition {
+    internal const val SIMULATION_NOTICE =
+        "以下情绪/神经调制/自我参数是角色行为模拟，不是真实生理或心理诊断。"
+
+    internal fun normalize(state: HerState): HerState {
+        val current = state.cognition
+        val scopes = current.scopes.mapNotNull { (scopeId, raw) ->
+            val id = scopeId.trim()
+            if (id.isBlank() || raw.scopeId != id) null
+            else id to PrologueHerCognitionEngine.normalizeScope(raw)
+        }.toMap()
+        // CharacterGlobal must never carry private Scope-derived data.
+        val safeGlobal = HerCognitionGlobalState(
+            schemaVersion = HER_COGNITION_SCHEMA_VERSION,
+            disclaimer = HER_COGNITION_DISCLAIMER,
+            neutralBaseline = true
+        )
+        val base = state.copy(cognition = current.copy(
+            schemaVersion = HER_COGNITION_SCHEMA_VERSION,
+            global = safeGlobal,
+            scopes = scopes
+        ))
+        val synced = scopes.mapValues { (_, scope) ->
+            PrologueHerCognitionEngine.syncLinks(scope, base)
+        }
+        return base.copy(cognition = base.cognition.copy(scopes = synced))
+    }
+
+    internal fun advance(state: HerState, scopeId: String, now: Long, asleep: Boolean = false, energy: Float = 1f): HerState {
+        if (scopeId.isBlank()) return state
+        val current = state.cognition.scopes[scopeId] ?: return state
+        val advanced = PrologueHerCognitionEngine.tick(current, now, asleep, energy)
+        return normalize(state.copy(
+            cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to advanced))
+        ))
+    }
+
+    internal fun applyInputEvent(
+        state: HerState,
+        scopeId: String,
+        eventId: String,
+        text: String,
+        appraisal: HerCognitiveAppraisal? = null,
+        recalledMemoryIds: List<String> = emptyList(),
+        recalledEventIds: List<String> = emptyList(),
+        now: Long = System.currentTimeMillis(),
+        sourceMessageId: String? = eventId
+    ): HerState {
+        if (scopeId.isBlank() || eventId.isBlank()) return state
+        val existing = state.cognition.scopes[scopeId] ?: HerCognitionScopeState(scopeId = scopeId)
+        if (eventId in existing.processedEvents) return state
+        var scope = PrologueHerCognitionEngine.tick(existing, now)
+        val safe = PrologueHerCognitionEngine.normalizeAppraisal(appraisal)
+            ?: PrologueHerCognitionEngine.ruleAppraisal(text)
+        // Recall re-evocation happens before the new event settles.
+        val (afterReevoke, _) = PrologueHerCognitionEngine.reevokeLinks(
+            scope, recalledMemoryIds, recalledEventIds, now
+        )
+        scope = afterReevoke
+        val before = scope.emotion.dims
+        scope = PrologueHerCognitionEngine.applyEvent(scope, safe, now)
+        val gainDims = PrologueHerCognitionEngine.normalizeEmotions(
+            scope.emotion.dims.mapValues { (name, after) ->
+                ((after - (before[name] ?: 0f)).coerceAtLeast(0f))
+            }.filterValues { it > 0.0001f }
+        )
+        val linkedState = state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to scope)))
+        scope = PrologueHerCognitionEngine.createLinkForEvent(scope, linkedState, sourceMessageId, gainDims, now)
+        scope = scope.copy(processedEvents = PrologueHerCognitionEngine.appendProcessed(scope, eventId), updatedAt = now)
+        return normalize(state.copy(
+            cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to scope))
+        ))
+    }
+
+    internal fun markUnderstood(state: HerState, scopeId: String, now: Long): HerState {
+        val current = state.cognition.scopes[scopeId] ?: return state
+        val updated = current.copy(
+            selfModel = current.selfModel.copy(
+                needs = PrologueHerCognitionEngine.noteUnderstood(current.selfModel.needs)
+            ),
+            emotion = PrologueHerCognitionEngine.tick(current, now).emotion,
+            updatedAt = now
+        )
+        return normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to updated))))
+    }
+
+    internal fun noteAgency(state: HerState, scopeId: String, name: String, label: String, success: Boolean, now: Long): HerState {
+        val current = state.cognition.scopes[scopeId] ?: HerCognitionScopeState(scopeId = scopeId)
+        val ticked = PrologueHerCognitionEngine.tick(current, now)
+        val updated = PrologueHerCognitionEngine.noteAgency(ticked, name, label, success, now)
+        return normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to updated))))
+    }
+
+    internal fun foresight(
+        state: HerState, scopeId: String, kind: String, text: String, emotion: String?,
+        hours: Float, sure: Float, yes: Boolean, now: Long, calibrate: Boolean = false
+    ): Pair<HerState, HerSelfPrediction?> {
+        val current = state.cognition.scopes[scopeId] ?: HerCognitionScopeState(scopeId = scopeId)
+        val ticked = PrologueHerCognitionEngine.tick(current, now)
+        val (scope, prediction) = PrologueHerCognitionEngine.foresee(
+            ticked, kind, text, emotion, hours, sure, yes, now, calibrate
+        )
+        val next = normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to scope))))
+        return next to prediction
+    }
+
+    internal fun checkPredictions(state: HerState, scopeId: String, now: Long): Pair<HerState, List<HerSelfPrediction>> {
+        val current = state.cognition.scopes[scopeId] ?: return state to emptyList()
+        val ticked = PrologueHerCognitionEngine.tick(current, now)
+        val (scope, checked) = PrologueHerCognitionEngine.checkForesee(ticked, now, state)
+        val next = normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to scope))))
+        return next to checked
+    }
+
+    internal fun noteKnowing(
+        state: HerState, scopeId: String, text: String, fok: Float, got: Boolean, now: Long
+    ): HerState {
+        val current = state.cognition.scopes[scopeId] ?: HerCognitionScopeState(scopeId = scopeId)
+        val ticked = PrologueHerCognitionEngine.tick(current, now)
+        val updated = PrologueHerCognitionEngine.noteKnowing(ticked, text, fok, got, now)
+        return normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to updated))))
+    }
+
+    internal fun confidenceAdjusted(state: HerState, scopeId: String, text: String, seed: Float): Float {
+        val scope = state.cognition.scopes[scopeId] ?: return seed.coerceIn(0f, 1f)
+        return PrologueHerCognitionEngine.feelingOfKnowing(scope, seed)
+    }
+
+    internal fun ruminate(state: HerState, scopeId: String, now: Long): HerState {
+        val scope = state.cognition.scopes[scopeId] ?: return state
+        val ticked = PrologueHerCognitionEngine.tick(scope, now)
+        val nextScope = PrologueHerCognitionEngine.ruminate(ticked, now, PrologueHerCognitionEngine.effects(ticked).ruminationRisk)
+        return normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to nextScope))))
+    }
+
+    internal fun interruptRumination(state: HerState, scopeId: String): HerState {
+        val scope = state.cognition.scopes[scopeId] ?: return state
+        val nextScope = PrologueHerCognitionEngine.interruptRumination(scope)
+        return state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to nextScope)))
+    }
+
+    internal fun sleepMaintenance(state: HerState, scopeId: String, now: Long): HerState {
+        val current = state.cognition.scopes[scopeId] ?: return normalize(state)
+        val maintained = PrologueHerCognitionEngine.sleepMaintenance(current, state, now)
+        return normalize(state.copy(
+            cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to maintained))
+        ))
+    }
+
+    internal fun eraseReferences(state: HerState, tombstone: HerMemoryErasureTombstone): HerState {
+        val removedMemories = (tombstone.removedMemoryIds + tombstone.memoryId).filter { it.isNotBlank() }.toSet()
+        val removedEvents = tombstone.removedEventIds.toSet()
+        val removedSources = tombstone.sourceMessageIds.toSet()
+        val scopes = state.cognition.scopes.mapValues { (scopeId, scope) ->
+            if (scopeId != tombstone.scopeId) return@mapValues scope
+            val keptLinks = scope.memoryLinks.filterNot { link ->
+                link.sourceMessageId in removedSources ||
+                    link.memoryIds.any { it in removedMemories } ||
+                    link.eventIds.any { it in removedEvents } ||
+                    (removedMemories.contains(tombstone.memoryId) && link.memoryIds.isEmpty() &&
+                        link.sourceMessageId == null)
+            }
+            val removedLinkIds = scope.memoryLinks.map { it.id }.toSet() - keptLinks.map { it.id }.toSet()
+            val ruminationCleared = scope.emotion.ruminationId == null || scope.emotion.ruminationId in removedLinkIds
+            val selfModel = scope.selfModel.copy(
+                predictions = emptyList(),
+                conflicts = emptyList(),
+                agencyLog = emptyList(),
+                knowledge = scope.selfModel.knowledge.copy(lastText = "")
+            )
+            scope.copy(
+                emotion = scope.emotion.copy(
+                    ruminationId = if (ruminationCleared) null else scope.emotion.ruminationId,
+                    ruminationLoad = if (ruminationCleared) 0f else scope.emotion.ruminationLoad
+                ),
+                psyche = scope.psyche.copy(cares = emptyList(), habits = emptyMap()),
+                selfModel = selfModel,
+                memoryLinks = keptLinks
+            )
+        }
+        return normalize(state.copy(cognition = state.cognition.copy(scopes = scopes)))
+    }
+
+    internal fun project(
+        state: HerState,
+        access: HerAccessContext?,
+        now: Long = System.currentTimeMillis()
+    ): HerCognitionProjection? {
+        val scopeId = access?.scopeId?.takeIf { it.isNotBlank() } ?: return null
+        if (!access.canReadScope(scopeId)) return null
+        val scope = state.cognition.scopes[scopeId] ?: return null
+        val advanced = PrologueHerCognitionEngine.tick(scope, now)
+        val effects = PrologueHerCognitionEngine.effects(advanced)
+        val neutral = advanced.emotion.dims.values.all { it < 0.01f } &&
+            advanced.emotion.pent.values.all { it < 0.01f } &&
+            abs(advanced.emotion.mood) < 0.01f &&
+            abs((advanced.neurochem.transmitters[HER_CHEM_DA] ?: 0.5f) - 0.5f) < 0.01f &&
+            abs((advanced.neurochem.transmitters[HER_CHEM_NE] ?: 0.5f) - 0.5f) < 0.01f &&
+            abs((advanced.neurochem.transmitters[HER_CHEM_HT] ?: 0.5f) - 0.5f) < 0.01f
+        if (neutral) return null
+        return PrologueHerCognitionEngine.projectScope(advanced, scopeId, now)
+    }
+
+    internal fun trace(
+        state: HerState,
+        access: HerAccessContext?,
+        now: Long = System.currentTimeMillis(),
+        appraisal: HerCognitiveAppraisal? = null,
+        reevokedMemoryIds: List<String> = emptyList()
+    ): HerCognitionTrace {
+        val scopeId = access?.scopeId
+        val scope = scopeId?.let { state.cognition.scopes[it] }
+            ?: return HerCognitionTrace(appraisalSource = appraisal?.source.orEmpty())
+        val projection = project(state, access, now)
+        val summary = projection?.promptSummary ?: "模拟内在状态：平静"
+        return HerCognitionTrace(
+            mood = scope.emotion.mood,
+            valence = projection?.valence ?: 0f,
+            arousal = projection?.arousal ?: 0f,
+            emotions = scope.emotion.dims,
+            appraisalSource = appraisal?.source.orEmpty(),
+            fallback = appraisal == null || appraisal.source == "rule",
+            reevokedMemoryIds = reevokedMemoryIds,
+            summary = summary
+        )
+    }
+
+    internal fun promptLine(state: HerState, access: HerAccessContext?, now: Long = System.currentTimeMillis()): String? =
+        project(state, access, now)?.promptSummary
+
+    /** Parse optional Decision-LLM structured appraisal; unknown fields/emotions are discarded. */
+    internal fun parseAppraisalFromJson(json: JsonObject?): HerCognitiveAppraisal? {
+        if (json == null) return null
+        val sourceObject = when {
+            json.get("appraisal")?.isJsonObject == true -> json.getAsJsonObject("appraisal")
+            json.get("cognitiveAppraisal")?.isJsonObject == true -> json.getAsJsonObject("cognitiveAppraisal")
+            json.has("feelings") || json.has("userFeels") -> json
+            else -> null
+        } ?: return null
+        fun parseMap(key: String): Map<String, Float> {
+            val element = sourceObject.get(key) ?: return emptyMap()
+            if (!element.isJsonObject) return emptyMap()
+            val out = LinkedHashMap<String, Float>()
+            for ((name, value) in element.asJsonObject.entrySet()) {
+                if (name !in PrologueHerCognitionEngine.NATURE) continue
+                val number = runCatching { value.asFloat }.getOrNull() ?: continue
+                if (!number.isFinite()) continue
+                val clamped = number.coerceIn(0f, 1f)
+                if (clamped > 0.0001f) out[name] = clamped
+            }
+            return out
+        }
+        val about = runCatching { sourceObject.get("about")?.takeIf { !it.isJsonNull }?.asString }.getOrNull()
+            ?.trim()?.take(80).orEmpty()
+        val hold = runCatching {
+            sourceObject.get("hold")?.takeIf { !it.isJsonNull }?.asBoolean
+        }.getOrNull() ?: false
+        val cues = runCatching {
+            val arr = sourceObject.get("cues") as? JsonArray ?: return@runCatching emptyList()
+            arr.mapNotNull { el ->
+                runCatching { el.takeIf { !it.isJsonNull }?.asString }.getOrNull()
+                    ?.trim()?.take(40)?.takeIf { it.isNotBlank() }
+            }.take(8)
+        }.getOrNull().orEmpty()
+        return PrologueHerCognitionEngine.normalizeAppraisal(
+            HerCognitiveAppraisal(
+                feelings = parseMap("feelings"),
+                userFeels = parseMap("userFeels"),
+                about = about, hold = hold, cues = cues, source = "model"
+            )
+        )
+    }
+}

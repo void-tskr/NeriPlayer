@@ -2,12 +2,13 @@ package com.dsh.unzip.ui.her
 
 import java.util.UUID
 
-internal const val HER_SCHEMA_VERSION = 8
+internal const val HER_SCHEMA_VERSION = 9
 internal const val HER_STAGE3A_SCHEMA_VERSION = 4
 internal const val HER_STAGE3B_SCHEMA_VERSION = 5
 internal const val HER_PHASE4_SCHEMA_VERSION = 6
 internal const val HER_PHASE5_SCHEMA_VERSION = 7
 internal const val HER_PHASE6_SCHEMA_VERSION = 8
+internal const val HER_COGNITION_MIGRATION_SCHEMA_VERSION = 9
 internal const val HER_MEMORY_EXTRACTION_MESSAGE_THRESHOLD = 6
 internal const val HER_MEMORY_MAX_RECORDS = 500
 internal const val HER_EVENT_MAX_RECORDS = 500
@@ -313,7 +314,9 @@ internal data class HerDecision(
     val continueTopic: Boolean = false,
     val jokeIntensity: Int = 0,
     val reason: String = "",
-    val stateDelta: HerStateDelta = HerStateDelta()
+    val stateDelta: HerStateDelta = HerStateDelta(),
+    /** Optional model appraisal, validated locally before it can touch emotion state. */
+    val cognitive: HerCognitiveAppraisal? = null
 )
 
 internal data class HerCloudConfig(
@@ -403,6 +406,8 @@ internal data class HerState(
     val selfVersions: List<HerSelfVersion> = emptyList(),
     val settings: HerSettings = HerSettings(),
     val dynamicState: HerDynamicState = HerDynamicState(),
+    /** 1.7.0 multi-dimensional emotion / neurochem / psyche / self cognition state. */
+    val cognition: HerCognitionState = HerCognitionState(),
     val events: List<HerEvent> = emptyList(),
     val reflections: List<HerReflection> = emptyList(),
     val dialogueSamples: List<HerDialogueSample> = emptyList(),

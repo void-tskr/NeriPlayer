@@ -1022,6 +1022,22 @@ internal class PrologueHerController(context: Context) {
                 val projected = PrologueHerStateEngine.project(baseState.dynamicState, decision, now)
                 // decision.recall 现在真正控制记忆/事件是否注入正式回复。
                 val effectiveRecall = if (!decision.recallExplicit || decision.recall) recall else HerRecall()
+                // 1.7.0: apply the user input event once, before generation, from the latest
+                // authoritative State. Reply failure/cancel cannot erase this emotion state.
+                val cognitionResult = coordinator.applyCognitionInput(
+                    access = access,
+                    eventId = "local:${userMessage.id}",
+                    text = trimmed,
+                    appraisal = decision.cognitive,
+                    recalledMemoryIds = effectiveRecall.memories.map { it.id },
+                    recalledEventIds = effectiveRecall.events.map { it.id },
+                    sourceMessageId = userMessage.id,
+                    now = now
+                )
+                if (cognitionResult is HerStateCommitResult.Committed) {
+                    handleCommitResult(cognitionResult)
+                }
+                val latestCognitionState = (cognitionResult as? HerStateCommitResult.Committed)?.state ?: baseState
                 trace?.let {
                     it.decision = decision.toDebugDecision()
                     it.decisionRequest = decisionCall.request.map { message -> message.toDebugMessage() }
@@ -1029,6 +1045,10 @@ internal class PrologueHerController(context: Context) {
                     it.decisionFallback = !decisionCall.llmSuccess || !decisionCall.parseValid
                     it.decisionWarnings = decisionCall.warnings
                     it.stateProjected = projected
+                    it.cognition = PrologueHerCognition.trace(
+                        latestCognitionState, access, now, decision.cognitive,
+                        effectiveRecall.memories.map { memory -> memory.id }
+                    )
                     it.recall = HerDebugRecall(
                         memories = effectiveRecall.memories,
                         events = effectiveRecall.events
@@ -1073,7 +1093,7 @@ internal class PrologueHerController(context: Context) {
                 currentStage = "build_request"
                 // 第 2 次 LLM：正式回复，使用投影后的即时状态。
                 val builtPrompt = PrologueHerAi.buildFormalMessagesBudgeted(
-                    state = baseState,
+                    state = latestCognitionState,
                     query = trimmed,
                     userImages = emptyList(),
                     history = history,
@@ -1107,7 +1127,7 @@ internal class PrologueHerController(context: Context) {
                 val generationStarted = System.currentTimeMillis()
                 var firstTokenMs: Long? = null
                 try {
-                    PrologueHerAi.streamFormalReply(baseState, apiKey, messages).collect { delta ->
+                    PrologueHerAi.streamFormalReply(latestCognitionState, apiKey, messages).collect { delta ->
                         if (firstTokenMs == null) {
                             firstTokenMs = System.currentTimeMillis() - generationStarted
                         }
@@ -1171,7 +1191,7 @@ internal class PrologueHerController(context: Context) {
                         )
                         val committedState = PrologueHerStateEngine.commit(latestProjected, successAt)
                         val localScope = current.localPrivateScopeId()
-                        current.copy(
+                        val next = current.copy(
                             messages = current.messages.map {
                                 if (it.id == assistantMessage.id) it.copy(content = content) else it
                             },
@@ -1186,6 +1206,10 @@ internal class PrologueHerController(context: Context) {
                                     it.copy(updatedAt = successAt)
                                 } else it
                             }
+                        )
+                        PrologueHerCognition.noteAgency(
+                            PrologueHerCognition.markUnderstood(next, localScope, successAt),
+                            localScope, "reply", "完成一次回应", true, successAt
                         )
                     }
                     terminalCommit = true

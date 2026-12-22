@@ -160,6 +160,8 @@ internal data class HerDebugTrace(
     var reply: String = "",
     var replyPartial: Boolean = false,
     var stateProjected: HerDynamicState? = null,
+    /** 1.7.0 content-free cognition projection/trace (no raw private content). */
+    var cognition: HerCognitionTrace? = null,
     var stateCommitted: Boolean? = null,
     var stateAfterCommit: HerDynamicState? = null,
     var usedMemoryIds: List<String> = emptyList(),

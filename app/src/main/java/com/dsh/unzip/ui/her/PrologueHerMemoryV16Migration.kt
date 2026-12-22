@@ -94,7 +94,7 @@ internal object PrologueHerMemoryV16Migration {
             memoryErasureTombstones = state.memoryErasureTombstones.filter {
                 it.id.isNotBlank() && it.scopeId.isNotBlank() && it.memoryId.isNotBlank()
             }.takeLast(200)
-        )
+        ).let { PrologueHerCognitionMigration.normalize(it) }
     }
 
     fun needed(state: HerState): Boolean = state.schemaVersion < HER_PHASE6_SCHEMA_VERSION

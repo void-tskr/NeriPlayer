@@ -111,7 +111,8 @@ internal object PrologueHerStateEngine {
                     topicInterest = deltaFloat("topicInterest"),
                     temporaryGrudge = deltaFloat("temporaryGrudge"),
                     jokeCooldownMinutes = deltaInt("jokeCooldownMinutes")
-                )
+                ),
+                cognitive = PrologueHerCognition.parseAppraisalFromJson(json)
             )
         }.fold(
             onSuccess = { HerDecisionParse(it, true, null, warnings.toList()) },

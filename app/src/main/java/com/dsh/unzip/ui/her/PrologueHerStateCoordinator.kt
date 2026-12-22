@@ -95,7 +95,8 @@ internal class PrologueHerStateCoordinator(
         } catch (error: Throwable) {
             return@withLock HerStateCommitResult.TransformFailed(error)
         }
-        val next = transformed.copy(stateRevision = current.stateRevision + 1)
+        val next = PrologueHerCognition.normalize(transformed)
+            .copy(stateRevision = current.stateRevision + 1)
         val saved = withContext(NonCancellable) { storage.save(next) }
         if (saved.isFailure) {
             return@withLock HerStateCommitResult.PersistFailed(
@@ -1747,6 +1748,45 @@ internal class PrologueHerStateCoordinator(
         transform = transform
     )
 
+    /** Controlled input-event transaction: one message applies cognitive affect at most once. */
+    suspend fun applyCognitionInput(
+        access: HerAccessContext,
+        eventId: String,
+        text: String,
+        appraisal: HerCognitiveAppraisal? = null,
+        recalledMemoryIds: List<String> = emptyList(),
+        recalledEventIds: List<String> = emptyList(),
+        sourceMessageId: String? = eventId,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "cognition.input"
+    ) { state, currentAccess ->
+        PrologueHerCognition.applyInputEvent(
+            state = state,
+            scopeId = currentAccess.scopeId.orEmpty(),
+            eventId = eventId,
+            text = text,
+            appraisal = appraisal,
+            recalledMemoryIds = recalledMemoryIds,
+            recalledEventIds = recalledEventIds,
+            now = now,
+            sourceMessageId = sourceMessageId
+        )
+    }
+
+    /** Sleep extension reuses the same Coordinator transaction and existing Scope access. */
+    internal suspend fun applyCognitionSleep(
+        access: HerAccessContext,
+        scopeId: String,
+        now: Long
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "sleep.cognition"
+    ) { state, currentAccess ->
+        if (currentAccess.scopeId != scopeId) state else PrologueHerCognition.sleepMaintenance(state, scopeId, now)
+    }
+
     suspend fun updateWithAccess(
         access: HerAccessContext,
         expectedRevision: Long? = null,
@@ -1860,7 +1900,9 @@ internal class PrologueHerStateCoordinator(
             return@withLock HerStateCommitResult.TransformFailed(error)
         }
         val filled = fillNewRecordScopes(transformed, current, authorized)
-        val normalized = filled.markUnavailableCognitionSources(targetScopeId)
+        val normalized = PrologueHerCognition.normalize(
+            filled.markUnavailableCognitionSources(targetScopeId)
+        )
         validateScopeWrite(
             current = current,
             transformed = normalized,
@@ -2704,7 +2746,7 @@ internal fun eraseMemoryFromState(
         memoryErasureTombstones = (state.memoryErasureTombstones.filterNot {
             it.scopeId == scopeId && it.memoryId == memoryId
         } + tombstone).takeLast(200)
-    )
+    ).let { erased -> PrologueHerCognition.eraseReferences(erased, tombstone) }
 }
 
 internal fun addMemoryEvidence(
@@ -2940,6 +2982,17 @@ private fun validateScopeWrite(
     if (transformed.examples != current.examples) return "legacy examples are management-only"
     if (transformed.dynamicState != current.dynamicState && channelType == HER_CHANNEL_QQ_GROUP) {
         return "group scope cannot modify global dynamic/private relationship state"
+    }
+    if (transformed.cognition != current.cognition) {
+        if (transformed.cognition.global != current.cognition.global) {
+            return "cognition global baseline is role-level only"
+        }
+        val scopeKeys = (transformed.cognition.scopes.keys + current.cognition.scopes.keys).distinct()
+        for (key in scopeKeys) {
+            if (transformed.cognition.scopes[key] != current.cognition.scopes[key] && key != authorizedScopeId) {
+                return "cognition state can only change for the authorized scope"
+            }
+        }
     }
     val errors = listOf(
         validateScopedList("messages", current.messages, transformed.messages, { it.id }, { it.scopeId }, authorizedScopeId),

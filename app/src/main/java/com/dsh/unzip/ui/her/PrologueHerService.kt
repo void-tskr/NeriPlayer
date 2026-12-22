@@ -576,6 +576,31 @@ class PrologueHerService : Service() {
                     "我现在有点没回过神来…"
                 }
             val successAt = System.currentTimeMillis()
+            // 1.7.0: input emotion is committed independently of reply generation/commit.
+            val cognitionResult = try {
+                coordinator.applyCognitionInput(
+                    access = access,
+                    eventId = "qq:${message.eventId}",
+                    text = content,
+                    appraisal = outcome?.decision?.cognitive,
+                    recalledMemoryIds = outcome?.usedMemoryIds?.toList().orEmpty(),
+                    recalledEventIds = outcome?.usedEventIds?.toList().orEmpty(),
+                    sourceMessageId = userMessage.id,
+                    now = successAt
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (cognitionResult is HerStateCommitResult.Committed) {
+                trace?.let {
+                    it.cognition = PrologueHerCognition.trace(
+                        cognitionResult.state, access, successAt,
+                        outcome?.decision?.cognitive, outcome?.usedMemoryIds?.toList().orEmpty()
+                    )
+                }
+            }
             val assistant = HerChatMessage(role = "assistant", content = reply, source = "qq")
             trace?.contextMessageIds = (trace.contextMessageIds + assistant.id).distinct()
             val replyOutcome = outcome
@@ -618,6 +643,11 @@ class PrologueHerService : Service() {
                                     it.copy(updatedAt = successAt)
                                 } else it
                             }
+                        )
+                        val scopeId = currentAccess.scopeId.orEmpty()
+                        next = PrologueHerCognition.noteAgency(
+                            PrologueHerCognition.markUnderstood(next, scopeId, successAt),
+                            scopeId, "reply", "完成一次回应", true, successAt
                         )
                     }
                     next

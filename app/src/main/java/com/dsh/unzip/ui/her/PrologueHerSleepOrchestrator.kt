@@ -439,6 +439,13 @@ internal class PrologueHerSleepOrchestrator(
                         onAutoAccepted()
                     }
                 }
+                // 1.7.0 extension on the existing Sleep phase: replay bounded emotional
+                // memories, reappraise negative affect, release rumination, check due
+                // self predictions/calibration. No second Sleep system or store.
+                val cognition = coordinator.applyCognitionSleep(access, scopeId, at)
+                if (cognition !is HerStateCommitResult.Committed) {
+                    throw IllegalStateException("sleep cognition maintenance failed: $cognition")
+                }
                 onProcessed(handledCount)
                 return 1.0
             }
