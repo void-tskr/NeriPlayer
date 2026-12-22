@@ -583,8 +583,8 @@ class PrologueHerMemoryDiagnosticsTest {
             )
         )
         disguised.forEach { task ->
-            assertFalse(isHerSleepBatchTask(task), task.taskId)
-            assertTrue(buildHerMemorySleepRuns(listOf(task), base, access).isEmpty(), task.taskId)
+            assertFalse(task.taskId, isHerSleepBatchTask(task))
+            assertTrue(task.taskId, buildHerMemorySleepRuns(listOf(task), base, access).isEmpty())
         }
         assertTrue(buildHerMemorySleepRuns(disguised, base, access).isEmpty())
         val valid = HerMemoryTask(
