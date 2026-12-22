@@ -129,6 +129,15 @@ class PrologueHerV2FixTest {
         assertEquals(setOf<String>(), PrologueHerMemoryGraphRuntime.invalidateChanged(chatOnly, 100L))
         assertNotNull(PrologueHerStores.memoryGraphs[scope.id])
 
+        val eventChanged = chatOnly.copy(events = listOf(HerEvent(
+            id = "ev", summary = "用户事件", scopeId = scope.id, lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE
+        )))
+        assertFalse(PrologueHerMemoryGraph.isUsable(graph, eventChanged, scope.id, 100L))
+        val evidenceChanged = chatOnly.copy(memoryEvidences = listOf(HerMemoryEvidence(
+            id = "evd", sourceId = "m1", scopeId = scope.id, contentHash = "h", excerpt = "e",
+            memoryIds = listOf("m1")
+        )))
+        assertFalse(PrologueHerMemoryGraph.isUsable(graph, evidenceChanged, scope.id, 100L))
         val memoryChanged = chatOnly.copy(memories = chatOnly.memories.map {
             if (it.id == "m1") it.copy(content = "用户改喜欢茶") else it
         })
@@ -434,6 +443,55 @@ class PrologueHerV2FixTest {
         val extractedMemory = (extracted as HerStateCommitResult.Committed).state.memories.single()
         assertEquals(HER_MEMORY_LAYER_L1, extractedMemory.layer)
         assertEquals(HER_MEMORY_LIFECYCLE_CANDIDATE, extractedMemory.lifecycle)
+    }
+
+    @Test
+    fun `governed erase proposal requires user and cleans derived data`() = runTest {
+        val base = baseState()
+        val scope = privateScope(base)
+        val memory = HerMemory(id = "m1", content = "用户秘密", scopeId = scope.id,
+            sourceMessageIds = listOf("m1"), lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE, memoryVersion = 1)
+        val state = base.copy(
+            memories = listOf(memory),
+            messages = listOf(message(base, "m1", "用户秘密", scope.id)),
+            memoryEvidences = listOf(HerMemoryEvidence(
+                id = "ev1", sourceId = "m1", scopeId = scope.id, contentHash = "h",
+                excerpt = "用户秘密", memoryIds = listOf("m1")
+            )),
+            memoryProposals = emptyList()
+        )
+        val storage = V2Storage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(state)
+        val modelErase = HerMemoryProposal(
+            scopeId = scope.id, idempotencyKey = "model-erase",
+            operation = HER_MEMORY_PROPOSAL_OP_ERASE, targetMemoryId = "m1",
+            baseMemoryVersion = 1, content = "用户秘密", createdBy = "model"
+        )
+        coordinator.submitMemoryProposal(access, modelErase, 100L)
+        val modelId = (coordinator.snapshot() as HerStateReadResult.Success).state.memoryProposals
+            .first { it.idempotencyKey == "model-erase" }.id
+        coordinator.decideMemoryProposal(access, modelId, true, now = 101L)
+        val afterModel = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertEquals("proposal_erase_requires_user",
+            afterModel.memoryProposals.first { it.id == modelId }.rejectionReason)
+        assertEquals(1, afterModel.memories.size)
+        assertTrue(afterModel.memoryEvidences.isNotEmpty())
+        val userErase = HerMemoryProposal(
+            scopeId = scope.id, idempotencyKey = "user-erase",
+            operation = HER_MEMORY_PROPOSAL_OP_ERASE, targetMemoryId = "m1",
+            baseMemoryVersion = 1, content = "用户秘密", createdBy = "user"
+        )
+        coordinator.submitMemoryProposal(access, userErase, 110L)
+        val userId = (coordinator.snapshot() as HerStateReadResult.Success).state.memoryProposals
+            .first { it.idempotencyKey == "user-erase" }.id
+        assertTrue(coordinator.decideMemoryProposal(access, userId, true, now = 111L) is HerStateCommitResult.Committed)
+        val afterUser = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertTrue(afterUser.memories.none { it.id == "m1" })
+        assertEquals(1, afterUser.memoryErasureTombstones.size)
+        assertEquals("[已删除]", afterUser.messages.single().content)
+        assertTrue(afterUser.memoryEvidences.none { it.id.contains("m1") || it.excerpt.contains("用户秘密") })
+        assertTrue(storage.eraseCalls >= 1)
     }
 
     // ---------------- P1-3: WorkManager background reconciliation ----------------
@@ -898,16 +956,19 @@ class PrologueHerV2FixTest {
         val badProposal = baseData.memoryProposals.orEmpty().first { it.id == "prop-create" }.copy(
             id = "prop-cross", scopeId = private.id, targetMemoryId = "memG"
         )
+        val ghostSourceProposal = baseData.memoryProposals.orEmpty().first { it.id == "prop-create" }.copy(
+            id = "prop-ghost-source", sourceMessageIds = listOf("ghost-message"), sourceMessageId = null
+        )
         val badData = baseData.copy(
             memoryEvidences = listOf(forgedEvidence, crossEvidence, missingEvidence) +
                 baseData.memoryEvidences.orEmpty().filter { it.id == "evd-trim" },
-            memoryProposals = listOf(badProposal) +
+            memoryProposals = listOf(badProposal, ghostSourceProposal) +
                 baseData.memoryProposals.orEmpty().filter { it.id == "prop-pending" }
         )
         val badImported = PrologueHerExportMapper.fromExport(file.copy(data = badData), baseState())
         assertTrue(badImported.memoryEvidences.none { it.id in setOf("evd-forged", "evd-cross", "evd-missing-memory") })
         assertTrue(badImported.memoryEvidences.any { it.id == "evd-trim" })
-        assertTrue(badImported.memoryProposals.none { it.id == "prop-cross" })
+        assertTrue(badImported.memoryProposals.none { it.id in setOf("prop-cross", "prop-ghost-source") })
         assertTrue(badImported.memoryProposals.any { it.id == "prop-pending" })
 
         // v5 legacy files remain importable and produce core mapped data without new tables.

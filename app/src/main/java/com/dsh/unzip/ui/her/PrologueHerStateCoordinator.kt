@@ -1396,43 +1396,59 @@ internal class PrologueHerStateCoordinator(
         accept: Boolean,
         reason: String = "",
         now: Long = System.currentTimeMillis()
-    ): HerStateCommitResult = updateMemoryGovernance(
-        access = access,
-        reason = "memory.proposal.decide",
-        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
-    ) { state, _ ->
-        val scopeId = access.scopeId ?: error("missing private scope")
-        val proposal = state.memoryProposals.firstOrNull { it.id == proposalId && it.scopeId == scopeId }
-            ?: error("proposal not found")
-        if (proposal.governanceStatus != HER_MEMORY_PROPOSAL_STATUS_PENDING) {
-            // Repeated/duplicate decision is an idempotent no-op: no memory, event or
-            // evidence may be modified again.
-            return@updateMemoryGovernance state
-        }
-        val rejection = if (accept) {
-            validateProposalForAcceptance(state, proposal, access, now)
-        } else null
-        if (!accept || rejection != null) {
-            val rejected = proposal.copy(
-                governanceStatus = HER_MEMORY_PROPOSAL_STATUS_REJECTED,
-                rejectionReason = rejection ?: reason.ifBlank { "user_rejected" },
+    ): HerStateCommitResult {
+        val result = updateMemoryGovernance(
+            access = access,
+            reason = "memory.proposal.decide",
+            requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+        ) { state, _ ->
+            val scopeId = access.scopeId ?: error("missing private scope")
+            val proposal = state.memoryProposals.firstOrNull { it.id == proposalId && it.scopeId == scopeId }
+                ?: error("proposal not found")
+            if (proposal.governanceStatus != HER_MEMORY_PROPOSAL_STATUS_PENDING) {
+                // Repeated/duplicate decision is an idempotent no-op: no memory, event or
+                // evidence may be modified again.
+                return@updateMemoryGovernance state
+            }
+            val rejection = if (accept) {
+                validateProposalForAcceptance(state, proposal, access, now)
+            } else null
+            if (!accept || rejection != null) {
+                val rejected = proposal.copy(
+                    governanceStatus = HER_MEMORY_PROPOSAL_STATUS_REJECTED,
+                    rejectionReason = rejection ?: reason.ifBlank { "user_rejected" },
+                    decidedAt = now,
+                    decidedBy = "user_or_governance"
+                )
+                return@updateMemoryGovernance state.copy(
+                    memoryProposals = state.memoryProposals.map { if (it.id == proposalId) rejected else it }
+                )
+            }
+            val decided = proposal.copy(
+                governanceStatus = HER_MEMORY_PROPOSAL_STATUS_ACCEPTED,
+                rejectionReason = "",
                 decidedAt = now,
                 decidedBy = "user_or_governance"
             )
-            return@updateMemoryGovernance state.copy(
-                memoryProposals = state.memoryProposals.map { if (it.id == proposalId) rejected else it }
+            val acceptedState = state.copy(
+                memoryProposals = state.memoryProposals.map { if (it.id == proposalId) decided else it }
             )
+            applyAcceptedProposal(acceptedState, decided, access, now)
         }
-        val decided = proposal.copy(
-            governanceStatus = HER_MEMORY_PROPOSAL_STATUS_ACCEPTED,
-            rejectionReason = "",
-            decidedAt = now,
-            decidedBy = "user_or_governance"
-        )
-        val acceptedState = state.copy(
-            memoryProposals = state.memoryProposals.map { if (it.id == proposalId) decided else it }
-        )
-        applyAcceptedProposal(acceptedState, decided, access, now)
+        if (result is HerStateCommitResult.Committed) {
+            val accepted = result.state.memoryProposals.firstOrNull { it.id == proposalId }
+            if (accepted?.governanceStatus == HER_MEMORY_PROPOSAL_STATUS_ACCEPTED &&
+                accepted.operation == HER_MEMORY_PROPOSAL_OP_ERASE
+            ) {
+                val tombstone = result.state.memoryErasureTombstones.lastOrNull {
+                    it.scopeId == accepted.scopeId && it.memoryId == accepted.targetMemoryId
+                }
+                if (tombstone != null) {
+                    withContext(NonCancellable) { storage.eraseDerived(tombstone, result.state) }
+                }
+            }
+        }
+        return result
     }
 
     suspend fun transitionMemoryLifecycle(

@@ -686,10 +686,6 @@ internal object PrologueHerExportMapper {
             declareSource(value.scopeId, value.sourceMessageId, *value.sourceMessageIds.orEmpty().toTypedArray())
             value.sources.orEmpty().forEach { declareSource(value.scopeId, it.messageId) }
         }
-        file.data.memoryProposals.orEmpty().forEach { value ->
-            declareSource(value.scopeId, value.sourceMessageId, *value.sourceMessageIds.orEmpty().toTypedArray())
-            value.sources.orEmpty().forEach { declareSource(value.scopeId, it.messageId) }
-        }
         file.data.eventRevisions.orEmpty().forEach { value ->
             declareSource(value.scopeId, *value.sourceMessageIds.orEmpty().toTypedArray())
             value.sources.orEmpty().forEach { declareSource(value.scopeId, it.messageId) }
@@ -908,6 +904,9 @@ internal object PrologueHerExportMapper {
             val targetType = value.targetType.takeIf { it in validTargetTypes } ?: continue
             val operation = value.operation.takeIf { it in validOperations } ?: continue
             val layer = value.layer.takeIf { it in HER_MEMORY_LAYERS && it != HER_MEMORY_LAYER_L0 } ?: continue
+            if (value.governanceStatus.isNotBlank() &&
+                value.governanceStatus !in validGovernanceStatuses
+            ) continue
             val sourceNature = value.sourceNature.takeIf { it in HER_MEMORY_SOURCE_NATURES } ?: continue
             var invalid = false
             val targetMemoryId = value.targetMemoryId?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -962,6 +961,11 @@ internal object PrologueHerExportMapper {
             val rawMessageIds = (value.sourceMessageIds.orEmpty() + listOfNotNull(value.sourceMessageId)).distinct()
             val (mappedMessageIds, _, crossScopeMessage) = mapSourceIdsForScope(rawMessageIds, targetScope)
             if (crossScopeMessage) continue
+            if (rawMessageIds.any { raw ->
+                    raw !in messageIdMap &&
+                        raw !in declaredSourceIdsByScope[targetScope].orEmpty()
+                }
+            ) continue
             val mappedSourceId = value.sourceMessageId?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
                 val mapped = messageIdMap[raw] ?: raw
                 val imported = importedMessageById[mapped]
