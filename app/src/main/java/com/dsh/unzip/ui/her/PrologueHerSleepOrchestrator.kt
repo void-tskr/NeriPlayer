@@ -177,18 +177,14 @@ internal class PrologueHerSleepOrchestrator(
             val task = (existing ?: HerMemoryTask(
                 taskId = taskId,
                 idempotencyKey = taskId,
-                taskType = when (phase) {
-                    HerSleepPhase.DEDUPE_CONSOLIDATE, HerSleepPhase.LIFECYCLE -> HER_MEMORY_TASK_TYPE_CONSOLIDATE
-                    HerSleepPhase.RELATE_GRAPH -> HER_MEMORY_TASK_TYPE_GRAPH_MAINTAIN
-                    HerSleepPhase.REINDEX -> HER_MEMORY_TASK_TYPE_REINDEX
-                    else -> HER_MEMORY_TASK_TYPE_SLEEP_STAGE
-                },
+                taskType = HER_MEMORY_TASK_TYPE_SLEEP_STAGE,
                 scopeId = scopeId,
                 inputRevision = state.stateRevision,
                 phase = phase.label,
                 createdAt = at,
                 timeoutMs = 30_000L
             )).copy(
+                taskType = HER_MEMORY_TASK_TYPE_SLEEP_STAGE,
                 status = HER_MEMORY_TASK_STATUS_RUNNING,
                 phase = phase.label,
                 attemptCount = ((existing?.attemptCount ?: 0) + 1).coerceAtMost(10),

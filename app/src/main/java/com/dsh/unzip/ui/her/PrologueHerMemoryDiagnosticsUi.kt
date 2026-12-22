@@ -643,10 +643,11 @@ private fun sleepDiagnosticState(status: String): HerDiagnosticState = when (sta
 private val HER_SLEEP_PHASE_LABELS: Set<String> =
     HerSleepPhase.entries.mapTo(LinkedHashSet()) { it.label }
 
-/** True only for the seven persisted Sleep stage tasks; EXTRACT/other memory tasks never qualify. */
+/** True only for persisted Sleep stage tasks with complete Sleep identity. */
 internal fun isHerSleepBatchTask(task: HerMemoryTask): Boolean =
-    task.phase in HER_SLEEP_PHASE_LABELS ||
-        (task.taskId.contains(':') && task.taskId.substringAfterLast(':') in HER_SLEEP_PHASE_LABELS)
+    task.taskType == HER_MEMORY_TASK_TYPE_SLEEP_STAGE &&
+        task.sleepId.isNotBlank() &&
+        task.phase in HER_SLEEP_PHASE_LABELS
 
 internal fun buildHerMemorySleepRuns(
     tasks: List<HerMemoryTask>,

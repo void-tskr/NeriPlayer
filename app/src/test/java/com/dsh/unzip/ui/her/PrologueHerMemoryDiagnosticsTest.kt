@@ -525,6 +525,84 @@ class PrologueHerMemoryDiagnosticsTest {
     }
 
     @Test
+    fun `sleep batch identity rejects non sleep types even with valid phase or task suffix`() {
+        val base = baseState()
+        val scope = privateScope(base)
+        val access = localAccess(base)
+        val disguised = listOf(
+            // Non-Sleep type carrying both a legal phase and a legal taskId suffix.
+            HerMemoryTask(
+                taskId = "sleep-disguised-one:REINDEX",
+                taskType = HER_MEMORY_TASK_TYPE_EXTRACT,
+                scopeId = scope.id,
+                phase = "REINDEX",
+                sleepId = "sleep-disguised-one",
+                traceId = "sleep-disguised-one"
+            ),
+            // Phase-specific legacy/non-Sleep type carrying a legal taskId suffix.
+            HerMemoryTask(
+                taskId = "sleep-disguised-two:PLAN",
+                taskType = HER_MEMORY_TASK_TYPE_CONSOLIDATE,
+                scopeId = scope.id,
+                phase = "",
+                sleepId = "sleep-disguised-two",
+                traceId = "sleep-disguised-two"
+            ),
+            // REINDEX task type with a legal phase but not SLEEP_STAGE.
+            HerMemoryTask(
+                taskId = "sleep-disguised-three:REINDEX",
+                taskType = HER_MEMORY_TASK_TYPE_REINDEX,
+                scopeId = scope.id,
+                phase = "REINDEX",
+                sleepId = "sleep-disguised-three",
+                traceId = "sleep-disguised-three"
+            ),
+            // Complete type but missing sleepId.
+            HerMemoryTask(
+                taskId = "sleep-no-id:PLAN",
+                taskType = HER_MEMORY_TASK_TYPE_SLEEP_STAGE,
+                scopeId = scope.id,
+                phase = "PLAN",
+                sleepId = ""
+            ),
+            // Complete type but illegal phase.
+            HerMemoryTask(
+                taskId = "sleep-bad-phase:PLAN",
+                taskType = HER_MEMORY_TASK_TYPE_SLEEP_STAGE,
+                scopeId = scope.id,
+                phase = "UNKNOWN",
+                sleepId = "sleep-bad-phase"
+            ),
+            // SLEEP_STAGE but only taskId suffix is legal, phase field is empty.
+            HerMemoryTask(
+                taskId = "sleep-suffix-only:PLAN",
+                taskType = HER_MEMORY_TASK_TYPE_SLEEP_STAGE,
+                scopeId = scope.id,
+                phase = "",
+                sleepId = "sleep-suffix-only"
+            )
+        )
+        disguised.forEach { task ->
+            assertFalse(isHerSleepBatchTask(task), task.taskId)
+            assertTrue(buildHerMemorySleepRuns(listOf(task), base, access).isEmpty(), task.taskId)
+        }
+        assertTrue(buildHerMemorySleepRuns(disguised, base, access).isEmpty())
+        val valid = HerMemoryTask(
+            taskId = "sleep-valid:PLAN",
+            taskType = HER_MEMORY_TASK_TYPE_SLEEP_STAGE,
+            scopeId = scope.id,
+            phase = "PLAN",
+            sleepId = "sleep-valid",
+            traceId = "sleep-valid"
+        )
+        assertTrue(isHerSleepBatchTask(valid))
+        assertEquals(
+            listOf("sleep-valid"),
+            buildHerMemorySleepRuns(disguised + valid, base, access).map { it.sleepId }
+        )
+    }
+
+    @Test
     fun `sleep diagnostics exclude extraction tasks and distinguish waiting failed missing phases`() = runTest {
         PrologueHerMemoryTrace.clear()
         val base = baseState()
