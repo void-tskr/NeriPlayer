@@ -186,6 +186,13 @@ internal object PrologueHerCognitionEngine {
     internal fun normalizeChemMap(raw: Map<String, Float>, defaults: Map<String, Float>): Map<String, Float> =
         defaults.keys.associateWith { key -> clamp(raw[key] ?: defaults.getValue(key)) }
 
+    /** Fatigue/receptor-use counters default to zero, never to the chemical baseline. */
+    private fun normalizeFatigueMap(raw: Map<String, Float>): Map<String, Float> =
+        raw.entries.filter { it.key in CHEM_BASE }.mapNotNull { (key, value) ->
+            val clamped = clamp(value, 0f, 10f)
+            if (clamped > 0.0001f) key to clamped else null
+        }.toMap()
+
     internal fun normalizeScope(scope: HerCognitionScopeState): HerCognitionScopeState {
         val em = scope.emotion
         val dims = normalizeEmotions(em.dims)
@@ -205,8 +212,8 @@ internal object PrologueHerCognitionEngine {
                 transmitters = normalizeChemMap(chem.transmitters, CHEM_BASE.filterKeys { it in setOf(HER_CHEM_DA, HER_CHEM_NE, HER_CHEM_ACH, HER_CHEM_HT) }),
                 hormones = normalizeChemMap(chem.hormones, CHEM_BASE.filterKeys { it in setOf(HER_CHEM_CORTISOL, HER_CHEM_OXYTOCIN) }),
                 tones = normalizeChemMap(chem.tones, CHEM_BASE),
-                fatigueUp = normalizeChemMap(chem.fatigueUp, CHEM_BASE).filterValues { it > 0.0001f },
-                fatigueDown = normalizeChemMap(chem.fatigueDown, CHEM_BASE).filterValues { it > 0.0001f }
+                fatigueUp = normalizeFatigueMap(chem.fatigueUp),
+                fatigueDown = normalizeFatigueMap(chem.fatigueDown)
             ),
             psyche = scope.psyche.copy(
                 cares = scope.psyche.cares.filter { it.text.isNotBlank() }

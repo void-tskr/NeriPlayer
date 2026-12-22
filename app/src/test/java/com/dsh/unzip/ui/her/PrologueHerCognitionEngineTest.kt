@@ -241,11 +241,11 @@ class PrologueHerCognitionEngineTest {
         assertEquals(1, wrong.first.selfModel.calibration.getValue("feel").count)
         assertEquals(0, wrong.first.selfModel.calibration.getValue("feel").hit)
         val (withSecond, _) = engine.foresee(wrong.first, "feel", emotion = "悲", hours = -1f, sure = 0.7f, yes = true, now = now + 3_600_002L)
-        val right = engine.checkForesee(withSecond, now + 3_600_100L, feelProbe = { if (it == "悲") 0.4f else 0f })
+        val right = engine.checkForesee(withSecond, now + 4_000_000L, feelProbe = { if (it == "悲") 0.4f else 0f })
         assertTrue(right.second.single().done == "right")
         assertEquals(1, right.first.selfModel.calibration.getValue("feel").hit)
         // Conflict decays with elapsed time.
-        val decayed = engine.tick(right.first, now + 4_000_000L)
+        val decayed = engine.tick(right.first, now + 4_000_000L + 3_600_000L)
         assertTrue(decayed.selfModel.conflicts.sumOf { it.pull.toDouble() } <= right.first.selfModel.conflicts.sumOf { it.pull.toDouble() })
     }
 

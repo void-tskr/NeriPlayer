@@ -53,9 +53,10 @@ class PrologueHerCognitionIntegrationTest {
 
     @Test
     fun `input event applies once from latest state and reply failure restart preserves emotion`() = runTest {
-        val storage = CogFakeStateStorage(base())
+        val base = base()
+        val storage = CogFakeStateStorage(base)
         val coordinator = PrologueHerStateCoordinator(storage)
-        val access = localAccess(base())
+        val access = localAccess(base)
         val scopeId = access.scopeId ?: error("no scope")
         val before = (coordinator.snapshot() as HerStateReadResult.Success).state
         assertTrue(coordinator.applyCognitionInput(
@@ -111,7 +112,7 @@ class PrologueHerCognitionIntegrationTest {
         val access = localAccess(base)
         val scopeId = access.scopeId ?: error("no scope")
         val parsed = PrologueHerStateEngine.parseDecisionDetailed(
-            """{"scenario":"聊天","behavior":"陪伴","posture":"温柔","suggestedMood":"happy","replyLength":"short","recall":false,"comfort":false,"continueTopic":true,"jokeIntensity":0,"reason":"ok","appraisal":{"feelings":{"喜":0.7,"不存在":0.9},"userFeels":{"悲":0.5},"about":"分享","hold":true,"cues":["开心","谢谢","a","b","c","d","e","f","g"]}}""",
+            """{"scenario":"聊天","behavior":"陪伴","posture":"温柔","suggestedMood":"happy","replyLength":"short","recall":false,"comfort":false,"continueTopic":true,"jokeIntensity":0,"reason":"ok","appraisal":{"feelings":{"喜":0.7,"悲":0.6,"不存在":0.9},"userFeels":{"悲":0.5},"about":"分享","hold":true,"cues":["开心","谢谢","a","b","c","d","e","f","g"]}}""",
             base.dynamicState
         )
         assertTrue(parsed.valid)
@@ -316,10 +317,11 @@ class PrologueHerCognitionIntegrationTest {
         val base = base()
         val access = localAccess(base)
         val scopeId = access.scopeId ?: error("no scope")
+        val appliedAt = System.currentTimeMillis()
         val state = PrologueHerCognition.applyInputEvent(
             base, scopeId, "msg-context", "谢谢你一直陪着我，今天很开心",
             appraisal = HerCognitiveAppraisal(feelings = mapOf("喜" to 0.8f, "感激" to 0.5f), source = "model"),
-            now = 50_000L, sourceMessageId = "msg-context"
+            now = appliedAt, sourceMessageId = "msg-context"
         )
         val built = PrologueHerAi.buildFormalMessagesBudgeted(
             state = state,
@@ -336,7 +338,7 @@ class PrologueHerCognitionIntegrationTest {
         assertTrue(system.contains("角色模拟"))
         assertTrue(system.contains("喜"))
         assertFalse(system.contains("今天很开心")) // cognition line is content-free
-        val trace = PrologueHerCognition.trace(state, access, 50_000L,
+        val trace = PrologueHerCognition.trace(state, access, appliedAt,
             HerCognitiveAppraisal(feelings = mapOf("喜" to 0.8f), source = "model"), listOf("mem-1"))
         assertNotNull(trace)
         assertTrue(trace.emotions.isNotEmpty())
