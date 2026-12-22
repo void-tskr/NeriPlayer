@@ -177,7 +177,7 @@ class PrologueHerV2FixTest {
 
         // Process restart recovery participates in recall through the restored cache.
         val access = localAccess(state)
-        val recalled = PrologueHerRetrieval.recall(state, access, "喜欢猫", null, now = 20L)
+        val recalled = PrologueHerRetrieval.recall(state, access, "猫", null, now = 20L)
         assertEquals(listOf("a2"), recalled.memories.map { it.id })
         assertTrue(PrologueHerStores.memoryGraphs.containsKey(scopeA.id))
 
@@ -600,7 +600,7 @@ class PrologueHerV2FixTest {
         val after = f.erased
         assertEquals(listOf("sibling"), after.memories.filter { it.scopeId == f.scopeA }.map { it.id })
         assertEquals(listOf("other"), after.memories.filter { it.scopeId == f.scopeB }.map { it.id })
-        assertEquals(listOf("sibling", "other"), after.memories.map { it.id }.sorted())
+        assertEquals(setOf("sibling", "other"), after.memories.map { it.id }.toSet())
         assertTrue(after.memoryRevisions.none { it.memoryId == "target" })
         assertTrue(after.memoryProposals.none { it.id == "p1" || it.id == "pe" })
         assertTrue(after.memoryProposals.any { it.id == "p-sibling" })

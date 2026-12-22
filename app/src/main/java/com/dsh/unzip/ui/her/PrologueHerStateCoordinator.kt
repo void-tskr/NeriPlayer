@@ -1999,10 +1999,12 @@ private fun validateProposalForAcceptance(
         )
     }
     val sourceIds = proposalSourceIds(proposal)
-    if (evidenceRequired && sourceIds.isEmpty()) return "proposal_evidence_missing"
-    for (id in sourceIds) {
-        if (!memoryEvidenceAvailable(state, scopeId, id)) {
-            return "proposal_source_evidence_unavailable"
+    if (evidenceRequired) {
+        if (sourceIds.isEmpty()) return "proposal_evidence_missing"
+        for (id in sourceIds) {
+            if (!memoryEvidenceAvailable(state, scopeId, id)) {
+                return "proposal_source_evidence_unavailable"
+            }
         }
     }
     for (eventId in proposal.sourceEventIds) {
