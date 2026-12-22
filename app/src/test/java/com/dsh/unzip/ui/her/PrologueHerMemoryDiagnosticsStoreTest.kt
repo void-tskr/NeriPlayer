@@ -7,7 +7,9 @@ import java.io.File
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,16 +56,21 @@ class PrologueHerMemoryDiagnosticsStoreTest {
         context = ApplicationProvider.getApplicationContext()
         cipher = AesGcmTestCipher()
         PrologueHerDebugStore.cipher = cipher
+        PrologueHerDebugStore.fileDeleter = { it.delete() }
+        PrologueHerDebugStore.writeGate = null
         runBlocking {
             PrologueHerDebugStore.clear(context)
             PrologueHerMemoryTrace.clear()
             PrologueHerMemoryReflex.clear()
         }
+        PrologueHerDebugStore.writeGate = null
     }
 
     @After
     fun tearDown() {
         PrologueHerDebugStore.cipher = PrologueHerCrypto
+        PrologueHerDebugStore.fileDeleter = { it.delete() }
+        PrologueHerDebugStore.writeGate = null
         runBlocking {
             PrologueHerMemoryTrace.clear()
             PrologueHerMemoryReflex.clear()
@@ -209,4 +216,169 @@ class PrologueHerMemoryDiagnosticsStoreTest {
         assertTrue(remainingTrace.none { it.scopeId == scope && it.memoryId == "mem-target" })
         assertNotNull(PrologueHerMemoryTrace.snapshot(otherAccess).firstOrNull { it.scopeId == otherScope })
     }
+
+    @Test
+    fun `queued and delayed old traces are blocked by erasure barrier while other scope survives`() = runBlocking {
+        val base = baseState()
+        val scope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }.id
+        val access = localAccess(base)
+        val foreignScope = "other-barrier-scope"
+
+        // Queued trace has no start guard: only its recordAsync enqueue sequence
+        // predates the barrier, proving queued old writes are dropped.
+        val queued = diagnosticTrace(
+            "trace-queued-old", scope, "mem-race", "QUEUED-OLD-SECRET", startedAt = 1_000L
+        )
+        val delayedOld = diagnosticTrace(
+            "trace-delayed-old", scope, "mem-unrelated", "DELAYED-OLD-SECRET", startedAt = 2_000L
+        )
+        delayedOld.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence()
+        val foreign = diagnosticTrace(
+            "trace-foreign-kept", foreignScope, "mem-foreign", "FOREIGN-KEEP", startedAt = 3_000L
+        )
+        foreign.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence()
+        assertTrue(PrologueHerDebugStore.record(context, foreign).isSuccess)
+
+        val gateEntered = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        PrologueHerDebugStore.writeGate = { trace ->
+            if (trace.traceId == "trace-queued-old") {
+                gateEntered.complete(Unit)
+                releaseGate.await()
+            }
+        }
+        val queuedJob = PrologueHerDebugStore.recordAsync(context, queued)
+        withTimeout(5_000L) { gateEntered.await() }
+
+        val tombstone = HerMemoryErasureTombstone(
+            scopeId = scope,
+            memoryId = "mem-race",
+            removedMemoryIds = listOf("mem-race"),
+            removedEventIds = listOf("evt-erased"),
+            removedProposalIds = listOf("prop-erased"),
+            sourceMessageIds = listOf("src-erased")
+        )
+        val erased = PrologueHerDebugStore.eraseReferences(context, tombstone)
+        assertTrue(erased.isSuccess)
+        val report = erased.getOrThrow()
+        assertEquals(1, report.preservedOtherScope)
+        assertEquals(0, report.removedRelated)
+
+        // Release the old queued write after erasure completed: it must be dropped.
+        releaseGate.complete(Unit)
+        queuedJob.join()
+        // A trace created before erasure but recorded after it is also dropped.
+        val delayedJob = PrologueHerDebugStore.recordAsync(context, delayedOld)
+        delayedJob.join()
+
+        // Stale State snapshots written after the barrier are blocked for every erased ID kind.
+        val staleMemory = diagnosticTrace("trace-stale-memory", scope, "mem-race", "STALE-MEMORY", startedAt = 4_000L)
+            .also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
+        val staleEvent = HerDebugTrace(
+            traceId = "trace-stale-event", startedAt = 4_001L, scopeId = scope,
+            usedEventIds = listOf("evt-erased"),
+            writeGuardSequence = PrologueHerDebugStore.nextWriteSequence()
+        )
+        val staleProposal = HerDebugTrace(
+            traceId = "trace-stale-proposal", startedAt = 4_002L, scopeId = scope,
+            relatedProposalIds = listOf("prop-erased"),
+            writeGuardSequence = PrologueHerDebugStore.nextWriteSequence()
+        )
+        val staleMessage = HerDebugTrace(
+            traceId = "trace-stale-message", startedAt = 4_003L, scopeId = scope,
+            relatedSourceMessageIds = listOf("src-erased"),
+            writeGuardSequence = PrologueHerDebugStore.nextWriteSequence()
+        )
+        listOf(staleMemory, staleEvent, staleProposal, staleMessage).forEach { trace ->
+            assertTrue(PrologueHerDebugStore.record(context, trace).isSuccess)
+        }
+        val newTrace = diagnosticTrace(
+            "trace-after-erase-ok", scope, "mem-new", "NEW-SCOPE-CONTENT", startedAt = 4_004L
+        ).also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
+        assertTrue(PrologueHerDebugStore.record(context, newTrace).isSuccess)
+
+        val allTraces = PrologueHerDebugStore.list(context).map { it.traceId }.toSet()
+        assertFalse(allTraces.contains("trace-queued-old"))
+        assertFalse(allTraces.contains("trace-delayed-old"))
+        assertFalse(allTraces.contains("trace-stale-memory"))
+        assertFalse(allTraces.contains("trace-stale-event"))
+        assertFalse(allTraces.contains("trace-stale-proposal"))
+        assertFalse(allTraces.contains("trace-stale-message"))
+        assertTrue(allTraces.contains("trace-after-erase-ok"))
+        assertTrue(allTraces.contains("trace-foreign-kept"))
+        assertEquals(listOf("trace-after-erase-ok"), PrologueHerDebugStore.listForAccess(context, access).map { it.traceId })
+    }
+
+    @Test
+    fun `erasure and clear report delete failure and preserve other scope`() = runBlocking {
+        val base = baseState()
+        val scope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }.id
+        val access = localAccess(base)
+        val foreignScope = "other-delete-scope"
+        val target = diagnosticTrace("trace-del-target", scope, "mem-del", "DELETE-SECRET", startedAt = 1_100L)
+            .also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
+        val foreign = diagnosticTrace("trace-del-foreign", foreignScope, "mem-other", "FOREIGN-KEEP", startedAt = 1_200L)
+            .also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
+        assertTrue(PrologueHerDebugStore.record(context, target).isSuccess)
+        assertTrue(PrologueHerDebugStore.record(context, foreign).isSuccess)
+
+        PrologueHerDebugStore.fileDeleter = { file ->
+            if (file.name.contains("--trace-del-target--")) false else file.delete()
+        }
+        val tombstone = HerMemoryErasureTombstone(
+            scopeId = scope, memoryId = "mem-del", removedMemoryIds = listOf("mem-del")
+        )
+        val erased = PrologueHerDebugStore.eraseReferences(context, tombstone)
+        assertTrue("delete false must fail erasure", erased.isFailure)
+        val failure = erased.exceptionOrNull() as HerDebugErasureException
+        assertTrue(failure.report.failures.any { it.contains("trace-del-target") })
+        assertTrue(PrologueHerDebugStore.listForAccess(context, access).any { it.traceId == "trace-del-target" })
+        assertTrue(PrologueHerDebugStore.list(context).any { it.traceId == "trace-del-foreign" })
+
+        val clearFailed = PrologueHerDebugStore.clearForAccess(context, access)
+        assertTrue("delete false must fail clearForAccess", clearFailed.isFailure)
+        assertTrue(clearFailed.exceptionOrNull()?.message.orEmpty().contains("clear_scope"))
+        assertTrue(PrologueHerDebugStore.listForAccess(context, access).any { it.traceId == "trace-del-target" })
+        assertTrue(PrologueHerDebugStore.list(context).any { it.traceId == "trace-del-foreign" })
+
+        PrologueHerDebugStore.fileDeleter = { it.delete() }
+        assertTrue(PrologueHerDebugStore.clearForAccess(context, access).isSuccess)
+        assertTrue(PrologueHerDebugStore.listForAccess(context, access).isEmpty())
+        assertEquals(listOf("trace-del-foreign"), PrologueHerDebugStore.list(context).map { it.traceId })
+    }
+
+    @Test
+    fun `unparseable target and legacy traces are conservatively removed while other scope is kept`() = runBlocking {
+        val base = baseState()
+        val scope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }.id
+        val access = localAccess(base)
+        val foreignScope = "other-corrupt-scope"
+        val target = diagnosticTrace("trace-corrupt-target", scope, "mem-corrupt", "CORRUPT-SECRET", startedAt = 1_300L)
+            .also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
+        val foreign = diagnosticTrace("trace-corrupt-foreign", foreignScope, "mem-foreign", "FOREIGN-SECRET", startedAt = 1_301L)
+            .also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
+        assertTrue(PrologueHerDebugStore.record(context, target).isSuccess)
+        assertTrue(PrologueHerDebugStore.record(context, foreign).isSuccess)
+
+        val dir = File(File(context.filesDir, "her"), "debug")
+        val targetFile = dir.listFiles().orEmpty().first { it.name.contains("--trace-corrupt-target--") }
+        val foreignFile = dir.listFiles().orEmpty().first { it.name.contains("--trace-corrupt-foreign--") }
+        targetFile.writeBytes("not-a-valid-encrypted-trace".toByteArray())
+        foreignFile.writeBytes("not-a-valid-encrypted-foreign-trace".toByteArray())
+        val legacy = File(dir, "900--trace-corrupt-legacy--normal--completed.enc")
+        legacy.writeBytes("not-a-valid-legacy-trace".toByteArray())
+
+        val tombstone = HerMemoryErasureTombstone(scopeId = scope, memoryId = "mem-corrupt")
+        val result = PrologueHerDebugStore.eraseReferences(context, tombstone)
+        assertTrue(result.isSuccess)
+        val report = result.getOrThrow()
+        assertEquals(1, report.removedUnparseable)
+        assertEquals(1, report.removedUnscoped)
+        assertEquals(1, report.preservedOtherScope)
+        assertFalse(targetFile.exists())
+        assertFalse(legacy.exists())
+        assertTrue(foreignFile.exists())
+        assertEquals(1, PrologueHerDebugStore.list(context).count { it.traceId == "trace-corrupt-foreign" })
+    }
+
 }

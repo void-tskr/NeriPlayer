@@ -233,9 +233,10 @@ internal class PrologueHerController(context: Context) {
     suspend fun debugTraceForCurrentAccess(traceId: String): HerDebugTrace? =
         memoryDiagnosticsTrace(traceId)
 
-    suspend fun clearDebugForCurrentAccess() {
-        val access = localAccess() ?: return
-        PrologueHerDebugStore.clearForAccess(appContext, access)
+    suspend fun clearDebugForCurrentAccess(): Result<Unit> {
+        val access = localAccess()
+            ?: return Result.failure(IllegalStateException("本地业主读取权限不可用"))
+        return PrologueHerDebugStore.clearForAccess(appContext, access)
     }
 
     suspend fun memoryDiagnosticsSleepTasks(): List<HerMemoryTask> {
@@ -899,7 +900,7 @@ internal class PrologueHerController(context: Context) {
                 // after localAccess() succeeds, using channel/conversation + Scope filters.
                 contextBefore = emptyList(),
                 dynamicStateBefore = baseState.dynamicState
-            )
+            ).also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
         } else null
         trace?.contextMessageIds = (trace?.contextMessageIds.orEmpty() + assistantMessage.id).distinct()
         streamJob = scope.launch {

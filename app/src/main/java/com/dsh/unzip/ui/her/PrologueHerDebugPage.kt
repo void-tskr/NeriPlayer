@@ -314,8 +314,14 @@ internal fun HerDebugPage(controller: PrologueHerController) {
                 TextButton(onClick = {
                     confirmClear = false
                     scope.launch {
-                        scope.launch { controller.clearDebugForCurrentAccess() }
-                        traces = emptyList()
+                        val result = controller.clearDebugForCurrentAccess()
+                        if (result.isFailure) {
+                            Toast.makeText(
+                                context,
+                                "清空调试日志失败：${result.exceptionOrNull()?.message ?: "删除失败"}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                         refreshKey++
                     }
                 }) { Text("清空", color = MaterialTheme.colorScheme.error) }

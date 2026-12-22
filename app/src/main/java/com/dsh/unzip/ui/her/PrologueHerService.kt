@@ -520,7 +520,7 @@ class PrologueHerService : Service() {
                 accessBindingStatus = access.bindingStatus,
                 accessGranted = true,
                 contextMessageIds = base.contextMessages(access).takeLast(HER_CHAT_CONTEXT_TURNS).map { it.id }
-            )
+            ).also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
         } else null
         val userMessage = HerChatMessage(
             role = "user",
@@ -1151,7 +1151,7 @@ class PrologueHerService : Service() {
                     accessGranted = false,
                     accessFailureReason = "群聊 Scope 与私聊记忆隔离，不读取私聊记忆",
                     contextMessageIds = history.map { it.id }
-                )
+                ).also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
             } else null
             fun groupPhase(phase: HerDebugPhase) {
                 trace?.let { it.phases = it.phases + phase }

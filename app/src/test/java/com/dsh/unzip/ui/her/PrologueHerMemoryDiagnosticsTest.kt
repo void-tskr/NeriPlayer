@@ -461,7 +461,8 @@ class PrologueHerMemoryDiagnosticsTest {
             coordinator = coordinator,
             taskStore = taskStore,
             graphStore = graphStore,
-            now = { 5_000L }
+            now = { 5_000L },
+            onVectorReindex = { HerVectorReindexResult.completed() }
         )
         val outcome = orchestrator.run(access, dayKey = "2026-12-22")
         assertTrue(outcome.errors.toString(), outcome.errors.isEmpty())

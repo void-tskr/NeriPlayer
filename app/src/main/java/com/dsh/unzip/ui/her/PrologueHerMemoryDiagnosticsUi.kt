@@ -625,6 +625,7 @@ private fun sleepStatusLabel(status: String): String = when (status) {
     HER_MEMORY_TASK_STATUS_FAILED -> "失败"
     HER_MEMORY_TASK_STATUS_CANCELLED -> "已取消"
     HER_MEMORY_TASK_STATUS_EXPIRED -> "已过期"
+    HER_MEMORY_TASK_STATUS_SKIPPED -> "已跳过"
     else -> status.ifBlank { "未知" }
 }
 
@@ -635,6 +636,7 @@ private fun sleepDiagnosticState(status: String): HerDiagnosticState = when (sta
     HER_MEMORY_TASK_STATUS_FAILED -> HerDiagnosticState.FAILED
     HER_MEMORY_TASK_STATUS_CANCELLED -> HerDiagnosticState.DENIED
     HER_MEMORY_TASK_STATUS_EXPIRED -> HerDiagnosticState.FAILED
+    HER_MEMORY_TASK_STATUS_SKIPPED -> HerDiagnosticState.SKIPPED
     else -> HerDiagnosticState.UNKNOWN
 }
 
@@ -707,10 +709,13 @@ internal fun buildHerMemorySleepRuns(
         }
         val overallState = when {
             phases.any { it.state == HerDiagnosticState.FAILED } -> HerDiagnosticState.FAILED
-            phases.any { it.state == HerDiagnosticState.RUNNING } -> HerDiagnosticState.RUNNING
             phases.any { it.state == HerDiagnosticState.DENIED } -> HerDiagnosticState.DENIED
+            phases.any { it.state == HerDiagnosticState.RUNNING } -> HerDiagnosticState.RUNNING
+            // Unknown status must never be collapsed into an overall SUCCESS.
+            phases.any { it.state == HerDiagnosticState.UNKNOWN } -> HerDiagnosticState.UNKNOWN
             phases.any { !it.recorded || it.state == HerDiagnosticState.NOT_EXECUTED } ->
                 HerDiagnosticState.NOT_EXECUTED
+            phases.any { it.state == HerDiagnosticState.SKIPPED } -> HerDiagnosticState.SKIPPED
             else -> HerDiagnosticState.SUCCESS
         }
         HerSleepRunUi(

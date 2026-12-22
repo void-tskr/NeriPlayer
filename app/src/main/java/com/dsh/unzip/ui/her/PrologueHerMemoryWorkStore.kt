@@ -67,7 +67,8 @@ internal class PrologueHerMemoryTaskStore(
                         it in setOf(
                             HER_MEMORY_TASK_STATUS_PENDING, HER_MEMORY_TASK_STATUS_RUNNING,
                             HER_MEMORY_TASK_STATUS_COMPLETED, HER_MEMORY_TASK_STATUS_FAILED,
-                            HER_MEMORY_TASK_STATUS_CANCELLED, HER_MEMORY_TASK_STATUS_EXPIRED
+                            HER_MEMORY_TASK_STATUS_CANCELLED, HER_MEMORY_TASK_STATUS_EXPIRED,
+                            HER_MEMORY_TASK_STATUS_SKIPPED
                         )
                     } ?: HER_MEMORY_TASK_STATUS_PENDING,
                     taskType = task.taskType.takeIf {

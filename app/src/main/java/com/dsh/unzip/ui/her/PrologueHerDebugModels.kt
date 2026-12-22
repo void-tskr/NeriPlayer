@@ -177,7 +177,16 @@ internal data class HerDebugTrace(
     /** Structured retrieval/candidate-filter/recall audit (IDs/scores; no raw content). */
     var recallAudit: HerRecallAudit? = null,
     /** Real message IDs that the trace context was built from (for erasure matching). */
-    var contextMessageIds: List<String> = emptyList()
+    var contextMessageIds: List<String> = emptyList(),
+    /**
+     * Monotonic DebugStore write sequence captured when the trace started. Used by
+     * the in-memory ERASURE barrier to reject traces from chats that were running
+     * before an erasure completed. 0 means not recorded (legacy/direct tests).
+     */
+    var writeGuardSequence: Long = 0L,
+    /** Structured proposal/source IDs retained only for erasure barrier matching. */
+    var relatedProposalIds: List<String> = emptyList(),
+    var relatedSourceMessageIds: List<String> = emptyList()
 )
 
 internal data class HerDebugTraceMeta(

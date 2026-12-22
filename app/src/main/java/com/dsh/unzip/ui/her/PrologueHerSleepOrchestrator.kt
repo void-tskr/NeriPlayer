@@ -13,6 +13,71 @@ internal enum class HerSleepPhase(val label: String) {
     FINALIZE("FINALIZE")
 }
 
+internal enum class HerVectorReindexStatus { COMPLETED, SKIPPED, FAILED }
+
+internal data class HerVectorReindexResult(
+    val status: HerVectorReindexStatus,
+    val reason: String = ""
+) {
+    companion object {
+        fun completed(): HerVectorReindexResult =
+            HerVectorReindexResult(HerVectorReindexStatus.COMPLETED)
+        fun skipped(reason: String = "embedding_disabled"): HerVectorReindexResult =
+            HerVectorReindexResult(HerVectorReindexStatus.SKIPPED, reason)
+        fun failed(reason: String): HerVectorReindexResult =
+            HerVectorReindexResult(HerVectorReindexStatus.FAILED, reason)
+    }
+}
+
+/**
+ * Executes actual vector rebuild/save and returns a checkable outcome. Build and
+ * save failures are reported as FAILED with their cause; embedding disabled is an
+ * explicit SKIPPED, never a fake COMPLETED.
+ */
+internal class PrologueHerVectorReindexRunner(
+    private val loadSecrets: suspend () -> HerSecrets,
+    private val currentCache: () -> HerVectorCache,
+    private val build: suspend (
+        state: HerState,
+        cache: HerVectorCache,
+        model: String,
+        apiKey: String
+    ) -> Result<HerVectorCache>,
+    private val save: suspend (HerVectorCache) -> Boolean,
+    private val updateCache: (HerVectorCache) -> Unit
+) {
+    suspend fun run(state: HerState): HerVectorReindexResult {
+        val cloud = state.settings.cloud
+        if (!cloud.embeddingEnabled) {
+            return HerVectorReindexResult.skipped("embedding_disabled")
+        }
+        return try {
+            val secrets = loadSecrets()
+            val model = cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
+            val cache = PrologueHerVector.validate(currentCache(), model)
+            val built = build(state, cache, model, secrets.apiKey)
+            if (built.isFailure) {
+                val detail = built.exceptionOrNull()?.message
+                    ?: built.exceptionOrNull()?.javaClass?.simpleName
+                    ?: "unknown"
+                return HerVectorReindexResult.failed("vector_build_failed: $detail")
+            }
+            val updated = built.getOrThrow()
+            if (!save(updated)) {
+                return HerVectorReindexResult.failed("vector_save_failed")
+            }
+            updateCache(updated)
+            HerVectorReindexResult.completed()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (error: Throwable) {
+            HerVectorReindexResult.failed(
+                "vector_reindex_failed: ${error.message ?: error.javaClass.simpleName}"
+            )
+        }
+    }
+}
+
 internal data class HerSleepOutcome(
     val sleepId: String,
     val scopeId: String,
@@ -23,7 +88,8 @@ internal data class HerSleepOutcome(
     val graphRebuilt: Boolean,
     val graphScopeId: String?,
     val errors: List<String>,
-    val needsVectorReindex: Boolean
+    val needsVectorReindex: Boolean,
+    val vectorReindex: HerVectorReindexResult? = null
 )
 
 /**
@@ -36,7 +102,7 @@ internal class PrologueHerSleepOrchestrator(
     private val taskStore: PrologueHerMemoryTaskStore,
     private val graphStore: PrologueHerMemoryGraphStore? = null,
     private val now: () -> Long = { System.currentTimeMillis() },
-    private val onVectorReindex: (suspend (HerState) -> Unit)? = null
+    private val onVectorReindex: (suspend (HerState) -> HerVectorReindexResult)? = null
 ) {
     suspend fun run(access: HerAccessContext, dayKey: String? = null): HerSleepOutcome {
         val at = now()
@@ -80,10 +146,13 @@ internal class PrologueHerSleepOrchestrator(
         var graphRebuilt = false
         var graphScope: String? = null
         var needsVector = false
+        var vectorReindex: HerVectorReindexResult? = null
         for (phase in HerSleepPhase.entries) {
             val taskId = "$sleepId:${phase.label}"
             val existing = taskStore.load().getOrNull()?.tasks?.firstOrNull { it.taskId == taskId }
-            if (existing?.status == HER_MEMORY_TASK_STATUS_COMPLETED) {
+            if (existing?.status == HER_MEMORY_TASK_STATUS_COMPLETED ||
+                existing?.status == HER_MEMORY_TASK_STATUS_SKIPPED
+            ) {
                 skipped += phase.label
                 recordPhase(
                     phase = phase,
@@ -188,33 +257,95 @@ internal class PrologueHerSleepOrchestrator(
                 graphRebuilt = outcome >= 1.0
                 graphScope = scopeId
             }
+            var phaseFinalStatus = HER_MEMORY_TASK_STATUS_COMPLETED
+            var phaseReasonCode = "completed"
+            var phaseErrorClass = ""
+            var phaseCheckpoint = "${sleepId}:${phase.label}:done@${state.stateRevision}"
             if (phase == HerSleepPhase.REINDEX) {
                 needsVector = true
                 if (outcome >= 1.0) {
-                    runCatching {
-                        val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
-                        if (latest != null) onVectorReindex?.invoke(latest)
-                    }.onFailure { errors += "REINDEX vector sync: ${it.message}" }
+                    val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                    val result = when {
+                        latest == null -> HerVectorReindexResult.failed("state_unavailable")
+                        onVectorReindex == null ->
+                            HerVectorReindexResult.skipped("vector_reindex_unavailable")
+                        else -> try {
+                            onVectorReindex.invoke(latest)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (error: Throwable) {
+                            HerVectorReindexResult.failed(
+                                "vector_reindex_failed: ${error.message ?: error.javaClass.simpleName}"
+                            )
+                        }
+                    }
+                    vectorReindex = result
+                    if (result.status == HerVectorReindexStatus.FAILED) {
+                        val reason = result.reason.ifBlank { "vector_reindex_failed" }
+                        errors += "REINDEX vector sync: $reason"
+                        val failedUpdate = taskStore.update(task.taskId) {
+                            it.copy(
+                                status = HER_MEMORY_TASK_STATUS_FAILED,
+                                lastError = reason,
+                                completedAt = now(),
+                                sleepId = sleepId,
+                                traceId = sleepId,
+                                processedCount = phaseProcessed
+                            )
+                        }
+                        if (failedUpdate.isFailure) {
+                            errors += "REINDEX task update: ${failedUpdate.exceptionOrNull()?.message}"
+                        }
+                        recordPhase(
+                            phase = phase,
+                            phaseStarted = phaseStarted,
+                            reasonCode = "failed",
+                            processed = phaseProcessed,
+                            errorClass = reason
+                        )
+                        break
+                    }
+                    if (result.status == HerVectorReindexStatus.SKIPPED) {
+                        val reason = result.reason.ifBlank { "vector_reindex_not_required" }
+                        phaseFinalStatus = HER_MEMORY_TASK_STATUS_SKIPPED
+                        phaseReasonCode = "skipped_$reason"
+                        phaseCheckpoint = "${sleepId}:REINDEX:skipped:$reason@${state.stateRevision}"
+                    }
                 }
             }
-            taskStore.update(task.taskId) {
+            val taskUpdate = taskStore.update(task.taskId) {
                 it.copy(
-                    status = HER_MEMORY_TASK_STATUS_COMPLETED,
+                    status = phaseFinalStatus,
                     completedAt = now(),
-                    checkpoint = "${sleepId}:${phase.label}:done@${state.stateRevision}",
+                    checkpoint = phaseCheckpoint,
                     lastError = "",
                     sleepId = sleepId,
                     traceId = sleepId,
                     processedCount = phaseProcessed
                 )
-            }.onFailure { errors += "${phase.label}: checkpoint ${it.message}" }
+            }
+            if (taskUpdate.isFailure) {
+                val message = taskUpdate.exceptionOrNull()?.message ?: "task update failed"
+                errors += "${phase.label}: checkpoint $message"
+                recordPhase(
+                    phase = phase,
+                    phaseStarted = phaseStarted,
+                    reasonCode = "failed",
+                    processed = phaseProcessed,
+                    errorClass = "task_store_update_failed"
+                )
+                break
+            }
             recordPhase(
                 phase = phase,
                 phaseStarted = phaseStarted,
-                reasonCode = "completed",
-                processed = phaseProcessed
+                reasonCode = phaseReasonCode,
+                processed = phaseProcessed,
+                errorClass = phaseErrorClass
             )
-            completed += phase.label
+            if (phaseFinalStatus == HER_MEMORY_TASK_STATUS_COMPLETED) {
+                completed += phase.label
+            }
         }
         return HerSleepOutcome(
             sleepId = sleepId,
@@ -226,7 +357,8 @@ internal class PrologueHerSleepOrchestrator(
             graphRebuilt = graphRebuilt,
             graphScopeId = graphScope,
             errors = errors,
-            needsVectorReindex = needsVector
+            needsVectorReindex = needsVector,
+            vectorReindex = vectorReindex
         )
     }
 

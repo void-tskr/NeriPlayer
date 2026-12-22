@@ -168,23 +168,33 @@ internal class PrologueHerMemorySleepWorker(
             taskStore = PrologueHerRuntime.memoryTaskStore(appContext),
             graphStore = graphStore,
             onVectorReindex = { latest ->
-                val cloud = latest.settings.cloud
-                if (cloud.embeddingEnabled && cloud.embeddingModel.isNotBlank()) {
-                    runCatching {
-                        val secrets = PrologueHerStore.loadSecrets(appContext)
-                        val model = cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
-                        val cache = PrologueHerVector.validate(PrologueHerStores.vectorCache, model)
-                        val updated = PrologueHerVectorBackfill.build(
-                            latest, cache, model
-                        ) { texts -> PrologueHerVector.embedBatch(latest, secrets.apiKey, texts) }.getOrNull()
-                        if (updated != null && PrologueHerStore.saveVectors(appContext, updated)) {
-                            PrologueHerStores.vectorCache = updated
-                        }
-                    }
-                }
+                PrologueHerMemoryVectorReindex.reindex(appContext, latest)
             }
         )
         val outcome = runCatching { orchestrator.run(access) }.getOrNull()
-        return if (outcome != null && outcome.errors.isEmpty()) Result.success() else Result.retry()
+        return if (herSleepWorkerShouldRetry(outcome)) Result.retry() else Result.success()
+    }
+}
+
+/** Worker retry decision shared with unit tests: failed/missing outcomes must retry. */
+internal fun herSleepWorkerShouldRetry(outcome: HerSleepOutcome?): Boolean =
+    outcome == null || outcome.errors.isNotEmpty() ||
+        outcome.vectorReindex?.status == HerVectorReindexStatus.FAILED
+
+/** Production vector reindex adapter; all IO/build/save failures become FAILED results. */
+internal object PrologueHerMemoryVectorReindex {
+    suspend fun reindex(context: Context, state: HerState): HerVectorReindexResult {
+        val appContext = context.applicationContext ?: context
+        return PrologueHerVectorReindexRunner(
+            loadSecrets = { PrologueHerStore.loadSecrets(appContext) },
+            currentCache = { PrologueHerStores.vectorCache },
+            build = { latest, cache, model, apiKey ->
+                PrologueHerVectorBackfill.build(latest, cache, model) { texts ->
+                    PrologueHerVector.embedBatch(latest, apiKey, texts)
+                }
+            },
+            save = { updated -> PrologueHerStore.saveVectors(appContext, updated) },
+            updateCache = { updated -> PrologueHerStores.vectorCache = updated }
+        ).run(state)
     }
 }

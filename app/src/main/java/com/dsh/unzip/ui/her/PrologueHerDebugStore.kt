@@ -3,9 +3,9 @@ package com.dsh.unzip.ui.her
 import android.content.Context
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonElement
-import com.google.gson.JsonObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -13,9 +13,32 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** Non-content report for an ERASURE cleanup of encrypted diagnostic traces. */
+internal data class HerDebugErasureReport(
+    val removedRelated: Int = 0,
+    val removedUnparseable: Int = 0,
+    val removedUnscoped: Int = 0,
+    val preservedOtherScope: Int = 0,
+    val failures: List<String> = emptyList()
+)
+
+internal class HerDebugErasureException(
+    val report: HerDebugErasureReport,
+    message: String
+) : IllegalStateException(message)
+
 /**
  * 调试日志独立存储：加密保存、最多 80 条 / 约 4MB，写入在独立 IO 协程里，
  * 不进入 state.enc、不进入记忆或 JSONL 样本，也不阻塞聊天。
+ *
+ * ERASURE barrier: the tombstone is the authoritative source of erased IDs and
+ * Scope. This store keeps only an in-memory monotonic guard sequence plus the
+ * erased IDs from tombstones. Existing files are removed synchronously under the
+ * same Mutex as writes; a queued/delayed write that predates the barrier or
+ * references an erased ID is dropped before touching disk. Other Scopes are
+ * never deleted. The barrier metadata is not an authoritative data store and is
+ * not persisted; authoritative tombstones remain in HerState and drive startup
+ * reconciliation.
  */
 internal object PrologueHerDebugStore {
     private const val DIR_NAME = "debug"
@@ -30,6 +53,28 @@ internal object PrologueHerDebugStore {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** Production uses AES-GCM via Android Keystore; tests may inject a cipher. */
     internal var cipher: PrologueHerCipher = PrologueHerCrypto
+    /** Production uses File.delete(); tests can force delete failure deterministically. */
+    internal var fileDeleter: (File) -> Boolean = { it.delete() }
+    /** Test seam: suspends a queued async write before it acquires the file Mutex. */
+    internal var writeGate: (suspend (HerDebugTrace) -> Unit)? = null
+
+    private val barrierLock = Any()
+    private var writeSequence = 0L
+    private var globalBarrierSequence = 0L
+    private var globalBarrierAt = 0L
+    private val scopeBarrierSequence = HashMap<String, Long>()
+    private val scopeBarrierAt = HashMap<String, Long>()
+    private val erasedMemoryIds = HashSet<String>()
+    private val erasedEventIds = HashSet<String>()
+    private val erasedProposalIds = HashSet<String>()
+    private val erasedSourceMessageIds = HashSet<String>()
+
+    private data class ErasedIds(
+        val memoryIds: Set<String>,
+        val eventIds: Set<String>,
+        val proposalIds: Set<String>,
+        val sourceMessageIds: Set<String>
+    )
 
     private fun encryptText(text: String): ByteArray = cipher.encrypt(text.toByteArray(Charsets.UTF_8))
     private fun decryptText(blob: ByteArray): String = String(cipher.decrypt(blob), Charsets.UTF_8)
@@ -55,11 +100,16 @@ internal object PrologueHerDebugStore {
 
     internal fun newTraceId(): String = newHerId("trace")
 
-    internal fun recordAsync(context: Context, trace: HerDebugTrace) {
+    /** Monotonic sequence used to mark trace start / queue order against ERASURE. */
+    internal fun nextWriteSequence(): Long = synchronized(barrierLock) { ++writeSequence }
+
+    internal fun recordAsync(context: Context, trace: HerDebugTrace): Job {
         val app = context.applicationContext ?: context
-        scope.launch {
+        val enqueueSequence = nextWriteSequence()
+        return scope.launch {
+            runCatching { writeGate?.invoke(trace) }
             mutex.withLock {
-                runCatching { writeTrace(app, trace) }
+                runCatching { writeTrace(app, trace, enqueueSequence) }
             }
         }
     }
@@ -67,23 +117,65 @@ internal object PrologueHerDebugStore {
     /** Synchronous write through the same encrypted store (explicit save/tests). */
     internal suspend fun record(context: Context, trace: HerDebugTrace): Result<Unit> =
         withContext(Dispatchers.IO) {
+            val guardSequence = trace.writeGuardSequence.takeIf { it > 0L } ?: nextWriteSequence()
             mutex.withLock {
-                runCatching { writeTrace(context.applicationContext ?: context, trace) }
+                runCatching { writeTrace(context.applicationContext ?: context, trace, guardSequence) }
             }
         }
 
-    private fun writeTrace(context: Context, trace: HerDebugTrace) {
+    private fun registerBarrierLocked(tombstone: HerMemoryErasureTombstone) {
+        val scopeId = tombstone.scopeId
+        if (scopeId.isNotBlank()) {
+            val sequence = ++writeSequence
+            scopeBarrierSequence[scopeId] = sequence
+            scopeBarrierAt[scopeId] = System.currentTimeMillis()
+        }
+        (tombstone.removedMemoryIds + tombstone.memoryId)
+            .filter { it.isNotBlank() }.forEach { erasedMemoryIds += it }
+        tombstone.removedEventIds.filter { it.isNotBlank() }.forEach { erasedEventIds += it }
+        tombstone.removedProposalIds.filter { it.isNotBlank() }.forEach { erasedProposalIds += it }
+        tombstone.sourceMessageIds.filter { it.isNotBlank() }.forEach { erasedSourceMessageIds += it }
+    }
+
+    private fun currentErasedIdsLocked(): ErasedIds = ErasedIds(
+        memoryIds = erasedMemoryIds.toSet(),
+        eventIds = erasedEventIds.toSet(),
+        proposalIds = erasedProposalIds.toSet(),
+        sourceMessageIds = erasedSourceMessageIds.toSet()
+    )
+
+    private fun isBarrierBlocked(trace: HerDebugTrace, enqueueSequence: Long): Boolean =
+        synchronized(barrierLock) {
+            val scopeId = trace.scopeId
+            val scopeBarrier = if (scopeId.isBlank()) 0L else scopeBarrierSequence[scopeId] ?: 0L
+            val scopeBarrierAtValue = if (scopeId.isBlank()) 0L else scopeBarrierAt[scopeId] ?: 0L
+            val barrierSequence = maxOf(scopeBarrier, globalBarrierSequence)
+            val barrierAt = maxOf(scopeBarrierAtValue, globalBarrierAt)
+            val guard = trace.writeGuardSequence.takeIf { it > 0L } ?: enqueueSequence
+            if (barrierSequence > 0L && guard > 0L && guard <= barrierSequence) {
+                return@synchronized true
+            }
+            // Bounded fallback for direct/legacy traces without a captured guard
+            // sequence. Synthetic/old timestamps far outside the current clock are
+            // ignored so normal post-barrier writes are not accidentally dropped.
+            if (trace.writeGuardSequence <= 0L && barrierSequence > 0L && trace.startedAt > 0L &&
+                barrierAt > 0L && trace.startedAt < barrierAt &&
+                barrierAt - trace.startedAt <= 24L * 60L * 60L * 1000L
+            ) {
+                return@synchronized true
+            }
+            traceReferencesErasure(trace, currentErasedIdsLocked())
+        }
+
+    private fun writeTrace(context: Context, trace: HerDebugTrace, guardSequence: Long) {
+        // Checked under the file Mutex so no erasure can complete between this check
+        // and the atomic write; eraseReferences increments the barrier under the same Mutex.
+        if (isBarrierBlocked(trace, guardSequence)) return
         limitTrace(trace)
         val file = File(root(context), traceFileName(trace))
         val plain = prettyGson.toJson(trace)
         val bytes = encryptText(plain)
-        val temp = File(file.parentFile, file.name + ".tmp")
-        temp.writeBytes(bytes)
-        if (file.exists()) file.delete()
-        if (!temp.renameTo(file)) {
-            temp.copyTo(file, overwrite = true)
-            temp.delete()
-        }
+        PrologueHerAtomicFile.writeBlocking(file, bytes)
         cleanup(context)
     }
 
@@ -165,14 +257,21 @@ internal object PrologueHerDebugStore {
             mutex.withLock { loadLocked(context, traceId) }
         }
 
+    private fun parseTraceFile(file: File): Result<HerDebugTrace> = runCatching {
+        val plain = decryptText(file.readBytes())
+        val trace = gson.fromJson(plain, HerDebugTrace::class.java)
+            ?: error("empty trace payload")
+        if (trace.traceId.isBlank() || trace.startedAt <= 0L) {
+            error("trace missing required identity")
+        }
+        trace
+    }
+
     private fun loadLocked(context: Context, traceId: String): HerDebugTrace? {
         val file = root(context).listFiles()
             ?.firstOrNull { it.isFile && it.name.endsWith(".enc") && it.name.contains("--$traceId--") }
             ?: return null
-        return runCatching {
-            val plain = decryptText(file.readBytes())
-            gson.fromJson(plain, HerDebugTrace::class.java)
-        }.getOrNull()
+        return parseTraceFile(file).getOrNull()
     }
 
     /** Loads a trace only when it belongs to the authorized Scope. */
@@ -217,71 +316,182 @@ internal object PrologueHerDebugStore {
             trace.generationRequest?.memories?.any { it.id == memoryId } == true ||
             trace.recallAudit?.memoryHits?.any { it.memoryId == memoryId } == true
 
+    private fun traceReferencesErasure(trace: HerDebugTrace, ids: ErasedIds): Boolean {
+        val memoryIds = buildList {
+            addAll(trace.usedMemoryIds)
+            trace.recall.memories.forEach { add(it.id) }
+            trace.generationRequest?.memories?.forEach { add(it.id) }
+            trace.recallAudit?.memoryHits?.forEach { add(it.memoryId) }
+        }
+        val eventIds = buildList {
+            addAll(trace.usedEventIds)
+            trace.recall.events.forEach { add(it.id) }
+            trace.generationRequest?.events?.forEach { add(it.id) }
+            trace.recallAudit?.eventHits?.forEach { add(it.eventId) }
+        }
+        val proposalIds = buildList {
+            addAll(trace.relatedProposalIds)
+            trace.gatewayEventId?.takeIf { it.isNotBlank() }?.let(::add)
+            trace.traceId.takeIf { it.isNotBlank() }?.let(::add)
+        }
+        val sourceMessageIds = buildList {
+            addAll(trace.contextMessageIds)
+            addAll(trace.relatedSourceMessageIds)
+        }
+        return memoryIds.any { it.isNotBlank() && it in ids.memoryIds } ||
+            eventIds.any { it.isNotBlank() && it in ids.eventIds } ||
+            proposalIds.any { it.isNotBlank() && it in ids.proposalIds } ||
+            sourceMessageIds.any { it.isNotBlank() && it in ids.sourceMessageIds }
+    }
+
+    private fun deleteChecked(
+        file: File,
+        failures: MutableList<String>,
+        reason: String
+    ): Boolean {
+        val deletedResult = runCatching { fileDeleter(file) }
+        if (deletedResult.isFailure) {
+            failures += "$reason:${file.name}:${deletedResult.exceptionOrNull()?.javaClass?.simpleName}"
+            return false
+        }
+        val deleted = deletedResult.getOrDefault(false)
+        if (!deleted || file.exists()) {
+            failures += "$reason:${file.name}"
+            return false
+        }
+        return true
+    }
+
     /**
      * Erasure append: remove encrypted diagnostic traces that reference erased
      * memory/event/proposal IDs or source messages. Idempotent; keeps other Scopes.
+     * Unparseable files that may belong to the target Scope (target filename or
+     * unknown/legacy Scope) are conservatively deleted and reported. Any delete
+     * failure returns Result.failure and leaves the authoritative retry path intact.
      */
     internal suspend fun eraseReferences(
         context: Context,
         tombstone: HerMemoryErasureTombstone
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<HerDebugErasureReport> = withContext(Dispatchers.IO) {
         mutex.withLock {
-            runCatching {
-                val memoryIds = (tombstone.removedMemoryIds + tombstone.memoryId).toSet()
-                val eventIds = tombstone.removedEventIds.toSet()
-                val proposalIds = tombstone.removedProposalIds.toSet()
-                val messageIds = tombstone.sourceMessageIds.toSet()
-                root(context).listFiles()
-                    ?.filter { it.isFile && it.name.endsWith(".enc") }
-                    ?.forEach { file ->
-                        val trace = runCatching {
-                            val plain = decryptText(file.readBytes())
-                            gson.fromJson(plain, HerDebugTrace::class.java)
-                        }.getOrNull() ?: return@forEach
-                        val hit = trace.usedMemoryIds.any { it in memoryIds } ||
-                            trace.usedEventIds.any { it in eventIds } ||
-                            trace.recall.memories.any { it.id in memoryIds } ||
-                            trace.recall.events.any { it.id in eventIds } ||
-                            trace.recallAudit?.memoryHits?.any { it.memoryId in memoryIds } == true ||
-                            trace.recallAudit?.eventHits?.any { it.eventId in eventIds } == true ||
-                            trace.generationRequest?.memories?.any { it.id in memoryIds } == true ||
-                            trace.generationRequest?.events?.any { it.id in eventIds } == true ||
-                            trace.contextMessageIds.any { it in messageIds } ||
-                            (trace.scopeId == tombstone.scopeId &&
-                                (trace.gatewayEventId?.let { it in proposalIds } == true ||
-                                    trace.traceId in proposalIds))
-                        if (hit) runCatching { file.delete() }
-                    }
-                Unit
+            val ids = synchronized(barrierLock) {
+                registerBarrierLocked(tombstone)
+                currentErasedIdsLocked()
             }
-        }
-    }
-
-    internal suspend fun clear(context: Context) {
-        withContext(Dispatchers.IO) {
-            mutex.withLock {
-                root(context).listFiles()
-                    ?.filter { it.isFile && it.name.endsWith(".enc") }
-                    ?.forEach { runCatching { it.delete() } }
-            }
-        }
-    }
-
-    /** Clears only traces belonging to the authorized Scope. */
-    internal suspend fun clearForAccess(context: Context, access: HerAccessContext) {
-        withContext(Dispatchers.IO) {
-            mutex.withLock {
-                val scopeId = access.scopeId ?: return@withLock
-                if (scopeId.isBlank() || !access.canReadScope(scopeId)) return@withLock
-                listLocked(context).filter { it.scopeId == scopeId }.forEach { meta ->
-                    root(context).listFiles()
-                        ?.firstOrNull {
-                            it.isFile && it.name.endsWith(".enc") &&
-                                it.name.contains("--${meta.traceId}--")
+            val targetScope = tombstone.scopeId
+            val failures = ArrayList<String>()
+            var removedRelated = 0
+            var removedUnparseable = 0
+            var removedUnscoped = 0
+            var preservedForeign = 0
+            val files = root(context).listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".enc") }
+                .orEmpty()
+            for (file in files) {
+                val declaredScope = metaFrom(file)?.scopeId.orEmpty()
+                val parsed = parseTraceFile(file)
+                if (parsed.isSuccess) {
+                    val trace = parsed.getOrThrow()
+                    val parsedScope = trace.scopeId
+                    val matchesErasure = traceReferencesErasure(trace, ids)
+                    val targetDeclared = targetScope.isNotBlank() && declaredScope == targetScope
+                    val targetParsed = targetScope.isNotBlank() && parsedScope == targetScope
+                    val targetScopeConflict = targetDeclared != targetParsed &&
+                        (targetDeclared || targetParsed)
+                    when {
+                        targetScopeConflict -> {
+                            if (deleteChecked(file, failures, "erase_unparseable_target")) {
+                                removedUnparseable++
+                            }
                         }
-                        ?.let { file -> runCatching { file.delete() } }
+                        matchesErasure -> {
+                            if (deleteChecked(file, failures, "erase_related")) removedRelated++
+                        }
+                        declaredScope.isNotBlank() && declaredScope != targetScope -> {
+                            preservedForeign++
+                        }
+                        parsedScope.isNotBlank() && parsedScope != targetScope -> {
+                            preservedForeign++
+                        }
+                    }
+                } else {
+                    when {
+                        targetScope.isNotBlank() && declaredScope == targetScope -> {
+                            if (deleteChecked(file, failures, "erase_unparseable_target")) {
+                                removedUnparseable++
+                            }
+                        }
+                        declaredScope.isBlank() -> {
+                            if (deleteChecked(file, failures, "erase_unscoped")) removedUnscoped++
+                        }
+                        else -> preservedForeign++
+                    }
                 }
             }
+            val report = HerDebugErasureReport(
+                removedRelated = removedRelated,
+                removedUnparseable = removedUnparseable,
+                removedUnscoped = removedUnscoped,
+                preservedOtherScope = preservedForeign,
+                failures = failures.toList()
+            )
+            if (failures.isNotEmpty()) {
+                Result.failure(
+                    HerDebugErasureException(
+                        report = report,
+                        message = "debug trace erasure failed: ${failures.joinToString("; ")}"
+                    )
+                )
+            } else {
+                Result.success(report)
+            }
+        }
+    }
+
+    internal suspend fun clear(context: Context): Result<Unit> {
+        return withContext(Dispatchers.IO) {
+            mutex.withLock {
+                synchronized(barrierLock) {
+                    val sequence = ++writeSequence
+                    globalBarrierSequence = sequence
+                    globalBarrierAt = System.currentTimeMillis()
+                }
+                val failures = ArrayList<String>()
+                root(context).listFiles()
+                    ?.filter { it.isFile && it.name.endsWith(".enc") }
+                    ?.forEach { file -> deleteChecked(file, failures, "clear_all") }
+                if (failures.isEmpty()) Result.success(Unit)
+                else Result.failure(IllegalStateException("debug trace clear failed: ${failures.joinToString("; ")}"))
+            }
+        }
+    }
+
+    /** Clears only traces belonging to the authorized Scope; reports deletion failures. */
+    internal suspend fun clearForAccess(
+        context: Context,
+        access: HerAccessContext
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val scopeId = access.scopeId?.takeIf { it.isNotBlank() }
+                ?: return@withLock Result.failure(IllegalStateException("scope access unavailable"))
+            if (!access.canReadScope(scopeId)) {
+                return@withLock Result.failure(IllegalStateException("scope access denied"))
+            }
+            synchronized(barrierLock) {
+                val sequence = ++writeSequence
+                scopeBarrierSequence[scopeId] = sequence
+                scopeBarrierAt[scopeId] = System.currentTimeMillis()
+            }
+            val failures = ArrayList<String>()
+            root(context).listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".enc") }
+                ?.forEach { file ->
+                    val meta = metaFrom(file) ?: return@forEach
+                    if (meta.scopeId != scopeId) return@forEach
+                    deleteChecked(file, failures, "clear_scope")
+                }
+            if (failures.isEmpty()) Result.success(Unit)
+            else Result.failure(IllegalStateException("debug trace clear failed: ${failures.joinToString("; ")}"))
         }
     }
 
@@ -333,6 +543,9 @@ internal object PrologueHerDebugStore {
         trace.decisionRequest = cutMessages(trace.decisionRequest, 12_000, 3_000)
         trace.fixedSampleRequested = trace.fixedSampleRequested.take(MAX_FIXED_IDS)
         trace.fixedSampleMissing = trace.fixedSampleMissing.take(MAX_FIXED_IDS)
+        trace.contextMessageIds = trace.contextMessageIds.take(MAX_FIXED_IDS)
+        trace.relatedProposalIds = trace.relatedProposalIds.take(MAX_FIXED_IDS)
+        trace.relatedSourceMessageIds = trace.relatedSourceMessageIds.take(MAX_FIXED_IDS)
         trace.recall = trace.recall.copy(
             memories = trace.recall.memories.map { it.copy(content = cut(it.content, 1_000)) },
             events = trace.recall.events.map { it.copy(summary = cut(it.summary, 1_000)) }

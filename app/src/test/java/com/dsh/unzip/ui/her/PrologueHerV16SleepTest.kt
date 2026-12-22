@@ -47,7 +47,7 @@ class PrologueHerV16SleepTest {
             taskStore = taskStore,
             graphStore = graphStore,
             now = { 1_000L },
-            onVectorReindex = { vectorCallbacks++ }
+            onVectorReindex = { vectorCallbacks++; HerVectorReindexResult.completed() }
         )
         val first = orchestrator.run(access, dayKey = "2026-01-01")
         assertTrue(first.errors.toString(), first.errors.isEmpty())
