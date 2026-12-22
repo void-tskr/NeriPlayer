@@ -87,7 +87,8 @@ internal data class HerExportMemory(
     val mergedFromIds: List<String>? = null,
     val sourceMessageId: String? = null,
     val sources: List<HerExportSourceRef>? = null,
-    val proposalId: String? = null
+    val proposalId: String? = null,
+    val conflictGroupId: String? = null
 )
 
 internal data class HerExportMemoryRevision(
@@ -328,7 +329,8 @@ internal object PrologueHerExportMapper {
                         sources = it.sources.map { ref ->
                             HerExportSourceRef(ref.messageId, ref.channelId, ref.conversationId)
                         },
-                        proposalId = it.proposalId
+                        proposalId = it.proposalId,
+                        conflictGroupId = it.conflictGroupId
                     )
                 },
                 memoryRevisions = state.memoryRevisions
@@ -783,7 +785,10 @@ internal object PrologueHerExportMapper {
                 normalizedKey = memoryNormalizedKey(value.content, targetScope, oldLayer, normalizeMemoryKind(value.kind)),
                 mergedFromIds = value.mergedFromIds.orEmpty().mapNotNull { importedMemoryIds[it] },
                 memoryVersion = value.memoryVersion.coerceAtLeast(1),
-                proposalId = value.proposalId?.let { proposalIdMap[it] }
+                proposalId = value.proposalId?.let { proposalIdMap[it] },
+                conflictGroupId = value.conflictGroupId?.let { raw ->
+                    importedMemoryIds[raw] ?: proposalIdMap[raw] ?: raw
+                }
             )
         }
         val importedRevisions = file.data.memoryRevisions.orEmpty().mapNotNull { value ->

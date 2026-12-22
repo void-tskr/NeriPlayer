@@ -2670,7 +2670,7 @@ internal fun eraseMemoryFromState(
     )
     val clearedMessageIds = state.messages.filter {
         it.scopeId == scopeId &&
-            (it.id in sourceIds || (needle.length >= 4 && normalizeMemoryContentForHash(it.content).contains(needle)))
+            (it.id in sourceIds || (needle.length >= 2 && normalizeMemoryContentForHash(it.content).contains(needle)))
     }.mapTo(HashSet()) { it.id }
     return state.copy(
         memories = state.memories.filterNot { it.id in removedMemoryIds },
