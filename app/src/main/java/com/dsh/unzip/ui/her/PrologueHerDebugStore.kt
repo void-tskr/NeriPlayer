@@ -322,6 +322,7 @@ internal object PrologueHerDebugStore {
             trace.recall.memories.forEach { add(it.id) }
             trace.generationRequest?.memories?.forEach { add(it.id) }
             trace.recallAudit?.memoryHits?.forEach { add(it.memoryId) }
+            trace.cognition?.reevokedMemoryIds?.forEach { add(it) }
         }
         val eventIds = buildList {
             addAll(trace.usedEventIds)

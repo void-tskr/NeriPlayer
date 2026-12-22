@@ -212,9 +212,9 @@ internal object PrologueHerCognitionEngine {
                 cares = scope.psyche.cares.filter { it.text.isNotBlank() }
                     .map { it.copy(weight = clamp(it.weight, 0f, 1f), valence = clamp(it.valence, -1f, 1f), count = it.count.coerceAtLeast(0)) }
                     .takeLast(MAX_CARES),
-                habits = scope.psyche.habits.entries.filter { it.key.isNotBlank() }.takeLast(MAX_HABITS)
+                habits = scope.psyche.habits.entries.filter { it.key.isNotBlank() }.toList().takeLast(MAX_HABITS)
                     .associate { it.key to it.value.copy(n = clamp(it.value.n, 0f, 10f), s = clamp(it.value.s, 0f, 10f), burst = clamp(it.value.burst), peak = clamp(it.value.peak)) },
-                usedActs = scope.psyche.usedActs.filterValues { it > 0 }.entries.takeLast(40).associate { it.key to it.value },
+                usedActs = scope.psyche.usedActs.filterValues { it > 0 }.entries.toList().takeLast(40).associate { it.key to it.value },
                 chatDays = scope.psyche.chatDays.distinct().takeLast(120),
                 turns = scope.psyche.turns.coerceAtLeast(0),
                 reframeSkill = clamp(scope.psyche.reframeSkill)
@@ -271,7 +271,7 @@ internal object PrologueHerCognitionEngine {
         } else neuro.hormones[name]) ?: CHEM_BASE.getValue(name)
         val base = CHEM_BASE.getValue(name)
         val tone = neuro.tones[name] ?: base
-        val adaptation = adaptValue(value, base)
+        val adaptation = adaptValue(tone, base)
         return clamp(raw - (tone - base) * adaptation)
     }
 
@@ -435,7 +435,7 @@ internal object PrologueHerCognitionEngine {
             otherPeak = if (old.direction == direction) old.otherPeak else max(usedPeak, effective),
             otherAt = if (old.direction == direction) old.otherAt else now
         )
-        return scope.copy(habits = (scope.habits - key + (key to newHabit)).entries.takeLast(MAX_HABITS).associate { it.key to it.value }) to scale
+        return scope.copy(habits = (scope.habits - key + (key to newHabit)).entries.toList().takeLast(MAX_HABITS).associate { it.key to it.value }) to scale
     }
 
     internal fun closeness(scope: HerCognitionScopeState): Float {
@@ -616,7 +616,7 @@ internal object PrologueHerCognitionEngine {
                 otherBurst = h.otherBurst * decay(dtMin.toDouble(), 30.0)
             )
         }.toMap()
-        val nextPsyche = scope.psyche.copy(cares = cares, habits = habits.takeLast(MAX_HABITS), lastTickAt = now)
+        val nextPsyche = scope.psyche.copy(cares = cares, habits = habits.entries.toList().takeLast(MAX_HABITS).associate { it.key to it.value }, lastTickAt = now)
         val nextNeeds = tickNeeds(scope.selfModel.needs, dtHours, now)
         val moodAfterNeed = clamp(
             mood - (needDeficit(nextNeeds, "contact", dtHours) * 0.05f * dtHours).coerceAtMost(0.1f),
@@ -1008,7 +1008,7 @@ internal object PrologueHerCognitionEngine {
         val eventIds = state.events.filter {
             it.scopeId == scope.scopeId && sourceMessageId != null &&
                 (it.sourceMessageIds.contains(sourceMessageId) || it.sourceMessageId == sourceMessageId) &&
-                it.lifecycle != HER_EVENT_LIFECYCLE_REVOKED
+                it.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED
         }.map { it.id }
         val link = HerEmotionMemoryLink(
             id = newHerId("emlink"), scopeId = scope.scopeId,
@@ -1039,7 +1039,7 @@ internal object PrologueHerCognitionEngine {
             return cur
         }
         val validEvents = state.events.filter {
-            it.scopeId == scope.scopeId && it.lifecycle != HER_EVENT_LIFECYCLE_REVOKED
+            it.scopeId == scope.scopeId && it.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED
         }.map { it.id }.toSet()
         val erasedMemories = state.memoryErasureTombstones.flatMap { it.removedMemoryIds + it.memoryId }.toSet()
         val erasedEvents = state.memoryErasureTombstones.flatMap { it.removedEventIds }.toSet()
@@ -1070,7 +1070,7 @@ internal object PrologueHerCognitionEngine {
                     (it.sourceMessageIds.contains(src) || it.sourceMessageId == src)
             }.map { it.id }
             val eventIds = state.events.filter {
-                it.scopeId == scope.scopeId && it.lifecycle != HER_EVENT_LIFECYCLE_REVOKED &&
+                it.scopeId == scope.scopeId && it.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED &&
                     (it.sourceMessageIds.contains(src) || it.sourceMessageId == src)
             }.map { it.id }
             link.copy(memoryIds = memoryIds, eventIds = eventIds)
@@ -1080,6 +1080,52 @@ internal object PrologueHerCognitionEngine {
             emotion = scope.emotion.copy(
                 ruminationId = scope.emotion.ruminationId?.takeIf { id -> linked.any { it.id == id } }
             )
+        )
+    }
+
+    /** Controlled reappraisal: bounded voluntary affect regulation, improved by practice. */
+    internal fun reappraise(scope: HerCognitionScopeState, now: Long, strength: Float = 1f): HerCognitionScopeState {
+        val s = strength.coerceIn(0f, 2f)
+        if (s <= 0f) return scope
+        val skill = clamp(scope.psyche.reframeSkill)
+        val release = (0.08f * s * (1f + skill)).coerceIn(0f, 0.25f)
+        val dims = LinkedHashMap(scope.emotion.dims)
+        val fast = LinkedHashMap(scope.emotion.fastDims)
+        val pent = LinkedHashMap(scope.emotion.pent)
+        for (name in NEGATIVE_EMOTIONS) {
+            val value = dims[name] ?: 0f
+            if (value > 0.0001f) {
+                val cut = value * release
+                val next = (value - cut).coerceAtLeast(0f)
+                if (next < 0.0001f) dims.remove(name) else dims[name] = next
+                fast[name] = ((fast[name] ?: 0f) - cut * (NATURE[name]?.quick ?: 0.4f)).coerceAtLeast(0f)
+            }
+            val held = pent[name] ?: 0f
+            if (held > 0.0001f) {
+                val cut = held * release * 0.8f
+                val next = (held - cut).coerceAtLeast(0f)
+                if (next < 0.0001f) pent.remove(name) else pent[name] = next
+            }
+        }
+        val linkScale = 1f - release * 0.5f
+        val links = scope.memoryLinks.map { link ->
+            val neg = NEGATIVE_EMOTIONS.any { (link.dims[it] ?: 0f) > 0.0001f }
+            if (!neg) link else link.copy(
+                dims = link.dims.mapValues { (name, value) ->
+                    if ((NATURE[name]?.valence ?: 0f) < 0f) clamp(value * linkScale) else value
+                },
+                intensity = clamp(link.intensity * (1f - release * 0.3f)),
+                updatedAt = now
+            )
+        }
+        return scope.copy(
+            emotion = scope.emotion.copy(
+                dims = dims, fastDims = fast, pent = pent,
+                ruminationId = null, ruminationLoad = clamp(scope.emotion.ruminationLoad * (1f - release * 0.5f)),
+                lastTickAt = now
+            ),
+            psyche = scope.psyche.copy(reframeSkill = clamp(skill + 0.01f * s)),
+            memoryLinks = links, updatedAt = now
         )
     }
 
@@ -1149,3 +1195,4 @@ internal object PrologueHerCognitionEngine {
 
     internal fun appendProcessed(scope: HerCognitionScopeState, eventId: String): List<String> =
         (scope.processedEvents.filterNot { it == eventId } + eventId).takeLast(MAX_PROCESSED)
+}

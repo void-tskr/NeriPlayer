@@ -1207,9 +1207,10 @@ internal class PrologueHerController(context: Context) {
                                 } else it
                             }
                         )
+                        val scopeIdForCognition = localScope.orEmpty()
                         PrologueHerCognition.noteAgency(
-                            PrologueHerCognition.markUnderstood(next, localScope, successAt),
-                            localScope, "reply", "完成一次回应", true, successAt
+                            PrologueHerCognition.markUnderstood(next, scopeIdForCognition, successAt),
+                            scopeIdForCognition, "reply", "完成一次回应", true, successAt
                         )
                     }
                     terminalCommit = true

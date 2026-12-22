@@ -67,6 +67,7 @@ class PrologueHerCognitionIntegrationTest {
         assertTrue((dimsFirst["喜"] ?: 0f) > 0f)
         assertTrue("msg-1" in afterFirst.cognition.scopes.getValue(scopeId).processedEvents)
         assertTrue(afterFirst.cognition.scopes.getValue(scopeId).memoryLinks.isNotEmpty())
+        assertTrue(afterFirst.cognition.scopes.getValue(scopeId).selfModel.predictions.isNotEmpty())
         // Same event id is idempotent, even after another independent settings update.
         assertTrue(coordinator.updateWithAccess(access, reason = "settings-change") { state, _ ->
             state.copy(settings = state.settings.copy(backgroundEnabled = state.settings.backgroundEnabled))
@@ -165,7 +166,7 @@ class PrologueHerCognitionIntegrationTest {
             )),
             events = listOf(HerEvent(
                 id = "evt-cog", summary = "海边约定", scopeId = scope.id,
-                sourceMessageIds = listOf("msg-cog"), lifecycle = HER_EVENT_LIFECYCLE_ACTIVE
+                sourceMessageIds = listOf("msg-cog"), lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE
             ))
         )
         var state = PrologueHerCognition.applyInputEvent(

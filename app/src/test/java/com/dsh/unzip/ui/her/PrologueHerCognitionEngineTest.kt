@@ -167,6 +167,31 @@ class PrologueHerCognitionEngineTest {
     }
 
     @Test
+    fun `controlled reappraisal reduces negative affect and improves with practice`() = runTest {
+        val now = 5_500_000L
+        val link = HerEmotionMemoryLink(
+            id = "re-link", scopeId = scopeId, memoryIds = listOf("re-mem"),
+            dims = mapOf("悲" to 0.6f, "喜" to 0.2f), intensity = 0.6f,
+            createdAt = now, updatedAt = now
+        )
+        var scope = engine.applyEvent(baseScope().copy(memoryLinks = listOf(link)), appraisal("悲" to 0.8f, "忧" to 0.5f), now)
+        val before = scope.emotion.dims.values.sum()
+        val targetBefore = scope.emotion.dims.getValue("悲")
+        val reappraised = engine.reappraise(scope, now + 60_000L, 1f)
+        assertTrue(reappraised.emotion.dims.values.sum() < before)
+        assertTrue(reappraised.emotion.dims.getValue("悲") < targetBefore)
+        assertTrue(reappraised.psyche.reframeSkill > scope.psyche.reframeSkill)
+        assertTrue(reappraised.memoryLinks.single().intensity <= link.intensity + 0.0001f)
+        assertTrue(reappraised.memoryLinks.single().dims.getValue("喜") == link.dims.getValue("喜"))
+        val noop = engine.reappraise(scope, now, 0f)
+        assertEquals(scope, noop)
+        repeat(20) { scope = engine.reappraise(scope, now + it * 1000L, 2f) }
+        assertTrue(scope.emotion.dims.values.all { it >= 0f && it.isFinite() })
+        assertTrue(scope.emotion.dims.values.sum() < before)
+        assertTrue(scope.psyche.reframeSkill <= 1f)
+    }
+
+    @Test
     fun `self model agency needs fok predictions calibration and conflicts`() = runTest {
         val now = 6_000_000L
         var scope = baseScope()

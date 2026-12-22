@@ -61,13 +61,20 @@ internal object PrologueHerCognition {
         val existing = state.cognition.scopes[scopeId] ?: HerCognitionScopeState(scopeId = scopeId)
         if (eventId in existing.processedEvents) return state
         var scope = PrologueHerCognitionEngine.tick(existing, now)
+        // Check due self-predictions against authoritative context before adding another.
+        scope = PrologueHerCognitionEngine.checkForesee(scope, now, state).first
         val safe = PrologueHerCognitionEngine.normalizeAppraisal(appraisal)
             ?: PrologueHerCognitionEngine.ruleAppraisal(text)
         // Recall re-evocation happens before the new event settles.
-        val (afterReevoke, _) = PrologueHerCognitionEngine.reevokeLinks(
+        val (afterReevoke, reevoked) = PrologueHerCognitionEngine.reevokeLinks(
             scope, recalledMemoryIds, recalledEventIds, now
         )
         scope = afterReevoke
+        if (recalledMemoryIds.isNotEmpty() || recalledEventIds.isNotEmpty()) {
+            scope = PrologueHerCognitionEngine.noteKnowing(
+                scope, safe.about.ifBlank { "记忆检索" }, 0.6f, got = reevoked.isNotEmpty(), now = now
+            )
+        }
         val before = scope.emotion.dims
         scope = PrologueHerCognitionEngine.applyEvent(scope, safe, now)
         val gainDims = PrologueHerCognitionEngine.normalizeEmotions(
@@ -77,6 +84,15 @@ internal object PrologueHerCognition {
         )
         val linkedState = state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to scope)))
         scope = PrologueHerCognitionEngine.createLinkForEvent(scope, linkedState, sourceMessageId, gainDims, now)
+        // Bounded automatic self-prediction (one hour) is checked on the next event/Sleep.
+        val dominant = scope.emotion.dims.entries.maxByOrNull { it.value }?.takeIf { it.value > 0.05f }
+        if (dominant != null) {
+            scope = PrologueHerCognitionEngine.foresee(
+                scope, "feel", emotion = dominant.key, hours = 1f,
+                sure = (0.5f + 0.25f * (dominant.value / 0.5f)).coerceIn(0.5f, 0.85f),
+                yes = true, now = now, calibrate = true
+            ).first
+        }
         scope = scope.copy(processedEvents = PrologueHerCognitionEngine.appendProcessed(scope, eventId), updatedAt = now)
         return normalize(state.copy(
             cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to scope))
@@ -92,6 +108,13 @@ internal object PrologueHerCognition {
             emotion = PrologueHerCognitionEngine.tick(current, now).emotion,
             updatedAt = now
         )
+        return normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to updated))))
+    }
+
+    internal fun reappraise(state: HerState, scopeId: String, now: Long, strength: Float = 1f): HerState {
+        val current = state.cognition.scopes[scopeId] ?: return state
+        val ticked = PrologueHerCognitionEngine.tick(current, now)
+        val updated = PrologueHerCognitionEngine.reappraise(ticked, now, strength)
         return normalize(state.copy(cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to updated))))
     }
 

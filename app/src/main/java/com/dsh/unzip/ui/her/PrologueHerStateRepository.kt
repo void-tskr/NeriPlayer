@@ -1024,7 +1024,7 @@ internal class PrologueHerStateRepository(
                 startedAt = startedAt
             )
         }.getOrElse {
-            migrationAuditStore.fail(startedAudit, it.message ?: "memory governance migration failed")
+            migrationAuditStore.fail(startedAudit, it.message ?: "cognition migration failed")
             return HerStateReadResult.MigrationFailed(
                 from = state.schemaVersion,
                 to = HER_PHASE6_SCHEMA_VERSION,
