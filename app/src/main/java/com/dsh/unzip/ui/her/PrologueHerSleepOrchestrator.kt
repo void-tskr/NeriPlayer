@@ -263,54 +263,59 @@ internal class PrologueHerSleepOrchestrator(
             var phaseCheckpoint = "${sleepId}:${phase.label}:done@${state.stateRevision}"
             if (phase == HerSleepPhase.REINDEX) {
                 needsVector = true
-                if (outcome >= 1.0) {
-                    val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
-                    val result = when {
-                        latest == null -> HerVectorReindexResult.failed("state_unavailable")
-                        onVectorReindex == null ->
-                            HerVectorReindexResult.skipped("vector_reindex_unavailable")
-                        else -> try {
-                            onVectorReindex.invoke(latest)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (error: Throwable) {
-                            HerVectorReindexResult.failed(
-                                "vector_reindex_failed: ${error.message ?: error.javaClass.simpleName}"
-                            )
-                        }
+                // The vector step is independent of graph-store availability and must
+                // always produce an explicit outcome. Missing callback is only a legal
+                // skip when the latest authoritative State says embedding is disabled;
+                // otherwise enabled embedding without an executor is a real failure.
+                val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                val result = when {
+                    latest == null -> HerVectorReindexResult.failed("state_unavailable")
+                    onVectorReindex == null -> if (!latest.settings.cloud.embeddingEnabled) {
+                        HerVectorReindexResult.skipped("embedding_disabled")
+                    } else {
+                        HerVectorReindexResult.failed("vector_reindex_unavailable")
                     }
-                    vectorReindex = result
-                    if (result.status == HerVectorReindexStatus.FAILED) {
-                        val reason = result.reason.ifBlank { "vector_reindex_failed" }
-                        errors += "REINDEX vector sync: $reason"
-                        val failedUpdate = taskStore.update(task.taskId) {
-                            it.copy(
-                                status = HER_MEMORY_TASK_STATUS_FAILED,
-                                lastError = reason,
-                                completedAt = now(),
-                                sleepId = sleepId,
-                                traceId = sleepId,
-                                processedCount = phaseProcessed
-                            )
-                        }
-                        if (failedUpdate.isFailure) {
-                            errors += "REINDEX task update: ${failedUpdate.exceptionOrNull()?.message}"
-                        }
-                        recordPhase(
-                            phase = phase,
-                            phaseStarted = phaseStarted,
-                            reasonCode = "failed",
-                            processed = phaseProcessed,
-                            errorClass = reason
+                    else -> try {
+                        onVectorReindex.invoke(latest)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (error: Throwable) {
+                        HerVectorReindexResult.failed(
+                            "vector_reindex_failed: ${error.message ?: error.javaClass.simpleName}"
                         )
-                        break
                     }
-                    if (result.status == HerVectorReindexStatus.SKIPPED) {
-                        val reason = result.reason.ifBlank { "vector_reindex_not_required" }
-                        phaseFinalStatus = HER_MEMORY_TASK_STATUS_SKIPPED
-                        phaseReasonCode = "skipped_$reason"
-                        phaseCheckpoint = "${sleepId}:REINDEX:skipped:$reason@${state.stateRevision}"
+                }
+                vectorReindex = result
+                if (result.status == HerVectorReindexStatus.FAILED) {
+                    val reason = result.reason.ifBlank { "vector_reindex_failed" }
+                    errors += "REINDEX vector sync: $reason"
+                    val failedUpdate = taskStore.update(task.taskId) {
+                        it.copy(
+                            status = HER_MEMORY_TASK_STATUS_FAILED,
+                            lastError = reason,
+                            completedAt = now(),
+                            sleepId = sleepId,
+                            traceId = sleepId,
+                            processedCount = phaseProcessed
+                        )
                     }
+                    if (failedUpdate.isFailure) {
+                        errors += "REINDEX task update: ${failedUpdate.exceptionOrNull()?.message}"
+                    }
+                    recordPhase(
+                        phase = phase,
+                        phaseStarted = phaseStarted,
+                        reasonCode = "failed",
+                        processed = phaseProcessed,
+                        errorClass = reason
+                    )
+                    break
+                }
+                if (result.status == HerVectorReindexStatus.SKIPPED) {
+                    val reason = result.reason.ifBlank { "vector_reindex_not_required" }
+                    phaseFinalStatus = HER_MEMORY_TASK_STATUS_SKIPPED
+                    phaseReasonCode = "skipped_$reason"
+                    phaseCheckpoint = "${sleepId}:REINDEX:skipped:$reason@${state.stateRevision}"
                 }
             }
             val taskUpdate = taskStore.update(task.taskId) {

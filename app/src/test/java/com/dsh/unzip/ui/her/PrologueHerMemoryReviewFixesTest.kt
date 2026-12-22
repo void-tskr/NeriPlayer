@@ -347,4 +347,65 @@ class PrologueHerMemoryReviewFixesTest {
                 it.errorClass == "cancelled"
         })
     }
+
+    @Test
+    fun `embedding enabled with missing callback fails REINDEX blocks finalize and retries`() = runTest {
+        PrologueHerMemoryTrace.clear()
+        val state = embeddingState(enabled = true)
+        val harness = sleepHarness(state, callback = null)
+        val outcome = harness.orchestrator.run(harness.access, dayKey = "review-missing-enabled")
+        assertTrue(outcome.errors.toString(), outcome.errors.any {
+            it.contains("REINDEX vector sync") && it.contains("vector_reindex_unavailable")
+        })
+        assertEquals(HerVectorReindexStatus.FAILED, outcome.vectorReindex?.status)
+        assertEquals("vector_reindex_unavailable", outcome.vectorReindex?.reason)
+        assertFalse(outcome.completedPhases.contains("REINDEX"))
+        assertFalse(outcome.completedPhases.contains("FINALIZE"))
+
+        val tasks = harness.taskStore.load().getOrThrow().tasks
+        val reindexTask = tasks.first { it.phase == "REINDEX" }
+        assertEquals(HER_MEMORY_TASK_STATUS_FAILED, reindexTask.status)
+        assertEquals("vector_reindex_unavailable", reindexTask.lastError)
+        assertFalse(tasks.any { it.phase == "FINALIZE" })
+
+        val traceEvents = PrologueHerMemoryTrace.snapshot(harness.access)
+        assertTrue(traceEvents.any {
+            it.event == "sleep_phase" && it.phase == "REINDEX" &&
+                it.reasonCode == "failed" && it.errorClass == "vector_reindex_unavailable"
+        })
+        val run = buildHerMemorySleepRuns(tasks, harness.state, harness.access)
+            .single { it.sleepId == outcome.sleepId }
+        assertEquals(HerDiagnosticState.FAILED, run.overallState)
+        assertEquals(HerDiagnosticState.FAILED, run.phases.first { it.phase == "REINDEX" }.state)
+        assertEquals(HerDiagnosticState.NOT_EXECUTED, run.phases.first { it.phase == "FINALIZE" }.state)
+        assertTrue(herSleepWorkerShouldRetry(outcome))
+    }
+
+    @Test
+    fun `embedding disabled with missing callback is legal skipped and does not retry`() = runTest {
+        PrologueHerMemoryTrace.clear()
+        val state = embeddingState(enabled = false)
+        val harness = sleepHarness(state, callback = null)
+        val outcome = harness.orchestrator.run(harness.access, dayKey = "review-missing-disabled")
+        assertTrue(outcome.errors.toString(), outcome.errors.isEmpty())
+        assertEquals(HerVectorReindexStatus.SKIPPED, outcome.vectorReindex?.status)
+        assertEquals("embedding_disabled", outcome.vectorReindex?.reason)
+        assertFalse(outcome.completedPhases.contains("REINDEX"))
+        assertTrue(outcome.completedPhases.contains("FINALIZE"))
+        assertFalse(herSleepWorkerShouldRetry(outcome))
+
+        val tasks = harness.taskStore.load().getOrThrow().tasks
+        val reindexTask = tasks.first { it.phase == "REINDEX" }
+        assertEquals(HER_MEMORY_TASK_STATUS_SKIPPED, reindexTask.status)
+        assertTrue(reindexTask.checkpoint.contains("skipped:embedding_disabled"))
+        assertTrue(PrologueHerMemoryTrace.snapshot(harness.access).any {
+            it.event == "sleep_phase" && it.phase == "REINDEX" &&
+                it.reasonCode == "skipped_embedding_disabled"
+        })
+        val run = buildHerMemorySleepRuns(tasks, harness.state, harness.access)
+            .single { it.sleepId == outcome.sleepId }
+        assertEquals(HerDiagnosticState.SKIPPED, run.overallState)
+        assertEquals(HerDiagnosticState.SKIPPED, run.phases.first { it.phase == "REINDEX" }.state)
+    }
+
 }
