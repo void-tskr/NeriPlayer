@@ -34,14 +34,112 @@ internal object PrologueHerMemoryErasure {
         )
     }
 
-    /** Rewrites an old backup State by applying the same deterministic erasure. */
+    /**
+     * Rewrites an old backup State using the original content-free tombstone's full
+     * deletion scope. Unlike eraseMemoryFromState this must still clean source
+     * messages, revisions, evidence and derived records when the target Memory row
+     * itself is absent from the backup. Only the tombstone Scope is touched; IDs
+     * and stable relations are used, never content or text similarity.
+     */
     fun cleanBackupState(
         state: HerState,
         tombstone: HerMemoryErasureTombstone,
         now: Long = System.currentTimeMillis()
-    ): HerState = eraseMemoryFromState(
-        state, tombstone.scopeId, tombstone.memoryId, "backup_erasure", now
-    )
+    ): HerState {
+        val scopeId = tombstone.scopeId.trim()
+        if (scopeId.isBlank()) return state
+        fun inScope(recordScope: String): Boolean =
+            recordScope.isBlank() || recordScope == scopeId
+        val removedMemoryIds = (tombstone.removedMemoryIds + tombstone.memoryId)
+            .filter { it.isNotBlank() }.toSet()
+        val removedEventIds = tombstone.removedEventIds.filter { it.isNotBlank() }.toSet()
+        val removedProposalIds = tombstone.removedProposalIds.filter { it.isNotBlank() }.toSet()
+        val removedDiaryIds = tombstone.removedDiaryIds.filter { it.isNotBlank() }.toSet()
+        val removedReflectionIds = tombstone.removedReflectionIds.filter { it.isNotBlank() }.toSet()
+        val removedSelfVersionIds = tombstone.removedSelfVersionIds.filter { it.isNotBlank() }.toSet()
+        val sourceMessageIdsSet = tombstone.sourceMessageIds.filter { it.isNotBlank() }.toSet()
+        val clearedMessageIds = state.messages.filter {
+            it.scopeId == scopeId && it.id in sourceMessageIdsSet
+        }.mapTo(HashSet()) { it.id }
+        fun referencesSource(sourceMessageId: String?, sourceMessageIds: List<String>,
+                             sources: List<HerSourceMessageRef>): Boolean =
+            (sourceMessageId != null && sourceMessageId in sourceMessageIdsSet) ||
+                sourceMessageIds.any { it in sourceMessageIdsSet } ||
+                sources.any { it.messageId in sourceMessageIdsSet }
+
+        val cleaned = state.copy(
+            memories = state.memories.filterNot {
+                inScope(it.scopeId) && (it.id in removedMemoryIds || (it.proposalId?.let { p -> p in removedProposalIds } == true))
+            },
+            memoryRevisions = state.memoryRevisions.filterNot { rev ->
+                inScope(rev.scopeId) && (
+                    rev.memoryId in removedMemoryIds ||
+                        rev.proposalId?.let { p -> p in removedProposalIds } == true ||
+                        referencesSource(rev.sourceMessageId, rev.sourceMessageIds, rev.sources)
+                    )
+            },
+            memoryProposals = state.memoryProposals.filterNot {
+                inScope(it.scopeId) && (
+                    it.id in removedProposalIds ||
+                        it.evidenceMemoryIds.any { id -> id in removedMemoryIds } ||
+                        referencesSource(it.sourceMessageId, it.sourceMessageIds, it.sources)
+                    )
+            },
+            memoryEvidences = state.memoryEvidences.filterNot { ev ->
+                inScope(ev.scopeId) && (
+                    ev.memoryIds.any { it in removedMemoryIds } ||
+                        ev.eventIds.any { it in removedEventIds } ||
+                        ev.sourceId in sourceMessageIdsSet
+                    )
+            },
+            events = state.events.filterNot {
+                inScope(it.scopeId) && (
+                    it.id in removedEventIds ||
+                        it.proposalId?.let { p -> p in removedProposalIds } == true ||
+                        referencesSource(it.sourceMessageId, it.sourceMessageIds, it.sources)
+                    )
+            },
+            eventRevisions = state.eventRevisions.filterNot { rev ->
+                inScope(rev.scopeId) && (
+                    rev.eventId in removedEventIds ||
+                        referencesSource(null, rev.sourceMessageIds, rev.sources)
+                    )
+            },
+            diaries = state.diaries.filterNot { diary ->
+                inScope(diary.scopeId) && (
+                    diary.id in removedDiaryIds ||
+                        referencesSource(null, diary.sourceMessageIds, diary.sources)
+                    )
+            },
+            reflections = state.reflections.filterNot { reflection ->
+                inScope(reflection.scopeId) && (
+                    reflection.id in removedReflectionIds ||
+                        reflection.sourceMemoryIds.any { it in removedMemoryIds } ||
+                        reflection.sourceEventIds.any { it in removedEventIds }
+                    )
+            },
+            selfVersions = state.selfVersions.filterNot { self ->
+                inScope(self.scopeId) && (
+                    self.id in removedSelfVersionIds ||
+                        self.sourceMemoryIds.any { it in removedMemoryIds } ||
+                        self.sourceEventIds.any { it in removedEventIds } ||
+                        self.sourceDiaryId?.let { d -> d in removedDiaryIds } == true ||
+                        self.sourceMessageIds.any { it in sourceMessageIdsSet }
+                    )
+            },
+            messages = state.messages.map {
+                if (it.scopeId == scopeId && it.id in clearedMessageIds) {
+                    it.copy(content = "[已删除]", provenanceStatus = HER_PROVENANCE_QUARANTINED)
+                } else it
+            },
+            memoryErasureTombstones = (
+                state.memoryErasureTombstones.filterNot {
+                    it.id == tombstone.id || (it.scopeId == scopeId && it.memoryId == tombstone.memoryId)
+                } + tombstone
+                ).takeLast(200)
+        )
+        return PrologueHerCognition.eraseReferences(cleaned, tombstone)
+    }
 
     suspend fun cleanup(
         context: Context,

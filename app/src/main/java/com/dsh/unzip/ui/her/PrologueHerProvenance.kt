@@ -12,6 +12,53 @@ internal object PrologueHerProvenance {
     private const val MAX_EVIDENCE = 1200
     private const val MAX_AUDITS = 30
     private const val MAX_ANCESTORS_ITER = 6
+    /** Bounded explicit-incomplete target markers; overflow degrades to Scope-wide "*". */
+    private const val MAX_INCOMPLETE_TARGETS = 1200
+    private const val INCOMPLETE_ALL = "*"
+
+    internal data class HerProvenanceCapacity(
+        val evidence: List<HerCognitionEvidence>,
+        val incompleteTargets: List<String>,
+        val pendingIncompleteTargets: List<String>
+    )
+
+    private fun addIncompleteMarkers(existing: List<String>, keys: Collection<String>): List<String> {
+        val merged = LinkedHashSet<String>()
+        existing.filter { it.isNotBlank() }.forEach { merged += it }
+        if (INCOMPLETE_ALL in merged) return listOf(INCOMPLETE_ALL)
+        for (key in keys) {
+            if (key.isBlank()) continue
+            if (key == INCOMPLETE_ALL) return listOf(INCOMPLETE_ALL)
+            merged += key
+        }
+        return if (merged.size <= MAX_INCOMPLETE_TARGETS) merged.toList()
+        else listOf(INCOMPLETE_ALL)
+    }
+
+    /**
+     * Bounded evidence retention. Never silently drops evidence: every evicted entry
+     * is recorded as an explicitly incomplete target (and pending aggregate
+     * reconciliation), so later ERASURE conservatively downgrades it. If even target
+     * keys cannot fit, the bounded "*" sentinel marks the whole Scope incomplete.
+     */
+    internal fun governEvidenceCapacity(
+        evidence: List<HerCognitionEvidence>,
+        incompleteTargets: List<String>,
+        pendingIncompleteTargets: List<String>
+    ): HerProvenanceCapacity {
+        if (evidence.size <= MAX_EVIDENCE) {
+            return HerProvenanceCapacity(evidence, incompleteTargets, pendingIncompleteTargets)
+        }
+        val overflow = evidence.size - MAX_EVIDENCE
+        val evicted = evidence.take(overflow)
+        val kept = evidence.drop(overflow)
+        val evictedKeys = evicted.map { targetKey(it.targetType, it.targetId) }
+        return HerProvenanceCapacity(
+            evidence = kept,
+            incompleteTargets = addIncompleteMarkers(incompleteTargets, evictedKeys),
+            pendingIncompleteTargets = addIncompleteMarkers(pendingIncompleteTargets, evictedKeys)
+        )
+    }
 
     internal fun targetKey(type: String, id: String): String = "$type:$id"
 
@@ -117,9 +164,16 @@ internal object PrologueHerProvenance {
             it.targetType == targetType && it.targetId == targetId &&
                 it.sourceKey == sourceKey && it.dependsOn == depKeys
         }
+        val capacity = governEvidenceCapacity(
+            filtered + evidence,
+            provenance.incompleteTargets,
+            provenance.pendingIncompleteTargets
+        )
         return provenance.copy(
             schemaVersion = HER_PROVENANCE_SCHEMA_VERSION,
-            evidence = (filtered + evidence).takeLast(MAX_EVIDENCE)
+            evidence = capacity.evidence,
+            incompleteTargets = capacity.incompleteTargets,
+            pendingIncompleteTargets = capacity.pendingIncompleteTargets
         )
     }
 
@@ -246,7 +300,8 @@ internal object PrologueHerProvenance {
     }
 
     /** Normal-path reconciliation: refresh anchors, derive anchors, prune corrupt evidence,
-     *  and recompute/drop targets whose verified evidence changed (revoke/expire/merge). */
+     *  process capacity-evicted evidence exactly once, and recompute/drop targets whose
+     *  verified evidence changed (revoke/expire/merge/capacity eviction). */
     internal fun reconcile(
         scope: HerCognitionScopeState, state: HerState, allowIds: Set<String> = emptySet()
     ): HerCognitionScopeState {
@@ -292,14 +347,25 @@ internal object PrologueHerProvenance {
             val fixed = e.copy(verified = true, anchors = anchors)
             resolved[evidenceKey(fixed)] = fixed
         }
-        val trimmed = resolved.values.toList().takeLast(MAX_EVIDENCE)
+        // Capacity is enforced before any target state is published; evicted targets
+        // stay explicitly incomplete and are reconciled below.
+        val capacity = governEvidenceCapacity(
+            resolved.values.toList(),
+            prov.incompleteTargets,
+            prov.pendingIncompleteTargets
+        )
+        val trimmed = capacity.evidence
+        val incompleteAfter = capacity.incompleteTargets
+        val pendingAfter = capacity.pendingIncompleteTargets
         val postByTarget = trimmed.filter { it.verified }.groupBy {
             targetKey(it.targetType, it.targetId)
         }
         var out = scope.copy(
             provenance = prov.copy(
                 schemaVersion = HER_PROVENANCE_SCHEMA_VERSION,
-                evidence = trimmed
+                evidence = trimmed,
+                incompleteTargets = incompleteAfter,
+                pendingIncompleteTargets = pendingAfter
             )
         )
         val preKeys = preByTarget.keys
@@ -314,17 +380,18 @@ internal object PrologueHerProvenance {
             val removed = ArrayList<Pair<String, String>>()
             val recomputed = ArrayList<Pair<String, String>>()
             for (key in affected) {
-                val idx = key.indexOf(':')
-                if (idx <= 0) continue
-                val type = key.substring(0, idx)
-                val id = key.substring(idx + 1)
+                val part = splitTargetKey(key) ?: continue
+                val (type, id) = part
                 if (!targetExists(out, type, id)) continue
                 val after = postByTarget[key].orEmpty()
                 if (after.isEmpty()) {
                     out = removeTarget(out, type, id)
                     removed += type to id
                 } else {
-                    out = recomputeTarget(out, type, id, after, maxOf(scope.updatedAt, after.maxOfOrNull { it.recordedAt } ?: 0L))
+                    out = recomputeTarget(
+                        out, type, id, after,
+                        maxOf(scope.updatedAt, after.maxOfOrNull { it.recordedAt } ?: 0L)
+                    )
                     recomputed += type to id
                 }
             }
@@ -349,8 +416,76 @@ internal object PrologueHerProvenance {
                 )
             )
         }
+        // Pending capacity evictions are processed once: recompute exactly from the
+        // retained evidence (allowRaise=false would leave evicted influence), or remove
+        // a target that no longer has any verified source. Persist incomplete markers
+        // so the next ERASURE must downgrade instead of claiming precision.
+        if (pendingAfter.isNotEmpty()) {
+            val capacityRemoved = ArrayList<Pair<String, String>>()
+            val capacityRecomputed = ArrayList<Pair<String, String>>()
+            val pendingTargets: List<Pair<String, String>> = if (INCOMPLETE_ALL in pendingAfter) {
+                enumerateTargets(out)
+            } else {
+                pendingAfter.mapNotNull { splitTargetKey(it) }.distinct()
+            }
+            for ((type, id) in pendingTargets) {
+                if (!targetExists(out, type, id)) continue
+                val key = targetKey(type, id)
+                val retained = postByTarget[key].orEmpty().filter { it.verified }
+                out = if (retained.isEmpty()) {
+                    capacityRemoved += type to id
+                    removeTarget(out, type, id)
+                } else {
+                    val before = out
+                    val candidate = recomputeTarget(
+                        out, type, id, retained, stableRecomputeTime(out, type, id),
+                        allowRaise = true
+                    )
+                    if (candidate != before) {
+                        capacityRecomputed += type to id
+                        candidate
+                    } else before
+                }
+            }
+            // Removed targets must not retain stale evidence in the same published state.
+            val retainedEvidence = out.provenance.evidence.filter {
+                targetExists(out, it.targetType, it.targetId)
+            }
+            val audit = HerCognitionErasureAudit(
+                tombstoneId = "capacity-governance",
+                mode = "SOURCE_INCOMPLETE",
+                preciseRemoved = 0,
+                recomputed = capacityRecomputed.size,
+                downgradedCleared = capacityRemoved.size,
+                removedByType = capacityRemoved.groupingBy { it.first }.eachCount().toMap(),
+                recomputedByType = capacityRecomputed.groupingBy { it.first }.eachCount().toMap(),
+                at = maxOf(scope.updatedAt, trimmed.maxOfOrNull { it.recordedAt } ?: 0L)
+            )
+            out = out.copy(
+                provenance = out.provenance.copy(
+                    evidence = retainedEvidence,
+                    pendingIncompleteTargets = emptyList(),
+                    erasureAudits = (out.provenance.erasureAudits + audit).takeLast(MAX_AUDITS)
+                )
+            )
+        }
         return out
     }
+
+    private fun splitTargetKey(key: String): Pair<String, String>? {
+        val idx = key.indexOf(':')
+        if (idx <= 0 || idx == key.lastIndex) return null
+        return key.substring(0, idx) to key.substring(idx + 1)
+    }
+
+    private fun stableRecomputeTime(scope: HerCognitionScopeState, type: String, id: String): Long =
+        when (type) {
+            HER_PROV_EMOTION_LINK ->
+                scope.memoryLinks.firstOrNull { it.id == id }?.updatedAt ?: scope.updatedAt
+            HER_PROV_CONFLICT ->
+                scope.selfModel.conflicts.firstOrNull { conflictTargetId(it) == id }?.advancedAt ?: scope.updatedAt
+            else -> scope.updatedAt
+        }
 
     private fun evidenceKey(e: HerCognitionEvidence): String =
         "${e.targetType}|${e.targetId}|${e.sourceKey}|${e.dependsOn.joinToString("+")}"
@@ -421,20 +556,27 @@ internal object PrologueHerProvenance {
         val allTargets = enumerateTargets(scope)
         val allKeys = allTargets.map { targetKey(it.first, it.second) }.toSet()
         val preEvidence = scope.provenance.evidence
+        // Legacy corrupted/oversized provenance cannot be locally proven safe.
+        if (preEvidence.size > MAX_EVIDENCE) return legacyFallback(scope, tombstone, now)
         val legacyKeys = scope.provenance.legacyUnverifiedTargets.toSet()
+        val incompleteKeys = (scope.provenance.incompleteTargets +
+            scope.provenance.pendingIncompleteTargets)
+            .map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        val scopeIncomplete = INCOMPLETE_ALL in incompleteKeys
+        val incompleteDowngradeKeys = if (scopeIncomplete) allKeys else allKeys.filter { it in incompleteKeys }
+        // Incomplete-source targets can never be claimed as precise, regardless of
+        // whether the current tombstone matches their retained anchors.
+        val downgradeKeys = legacyKeys + incompleteDowngradeKeys
         val preciseHadVerified = preEvidence.filter { it.verified }
             .map { targetKey(it.targetType, it.targetId) }.toSet()
 
-        // 1) Remove direct contributions whose concrete anchors or unverified state
-        //    are affected. All legacy/unverified targets in the Scope are downgraded.
+        // 1) Remove direct contributions whose concrete anchors are affected.
         val direct = ArrayList<HerCognitionEvidence>()
         for (e in preEvidence) {
             val key = targetKey(e.targetType, e.targetId)
             if (!e.verified) continue
-            if (key in legacyKeys) continue
+            if (key in downgradeKeys) continue
             if (e.dependsOn.isNotEmpty()) {
-                // Dependency evidence is retained tentatively and resolved below;
-                // it must not be dropped merely because it has no direct anchors.
                 direct += e
                 continue
             }
@@ -442,7 +584,7 @@ internal object PrologueHerProvenance {
             direct += e
         }
         val removed = LinkedHashSet<String>()
-        legacyKeys.filter { it in allKeys }.forEach { removed += it }
+        downgradeKeys.filter { it in allKeys }.forEach { removed += it }
         // Targets that existed before any evidence and are not covered by verified
         // evidence are legacy/unverified (downgrade, never precise).
         val unverifiedExisting = allKeys.filter { key ->
@@ -479,7 +621,6 @@ internal object PrologueHerProvenance {
                 nextEvidence += fixed
             }
             evidence = nextEvidence
-            // Any existing target without verified evidence left is removed.
             val noVerified = allKeys.filter { key ->
                 key !in removed && evidence.none {
                     it.verified && targetKey(it.targetType, it.targetId) == key
@@ -520,10 +661,19 @@ internal object PrologueHerProvenance {
         val recomputedByType = recomputedTargets.groupingBy { it.first }.eachCount().toMap()
         val preciseRemoved = removedTargets.count {
             val key = targetKey(it.first, it.second)
-            key in preciseHadVerified && key !in legacyKeys
+            key in preciseHadVerified && key !in downgradeKeys
         }
-        val downgraded = removedTargets.size - preciseRemoved
-        if (removedTargets.isEmpty() && recomputedTargets.isEmpty() && preEvidence == surviving) {
+        // Explicit incomplete markers without a surviving target still count as a
+        // conservative downgrade and must clear, never silently succeed as PRECISE.
+        val staleIncompleteMarkers = when {
+            incompleteKeys.isEmpty() -> 0
+            scopeIncomplete -> if (allTargets.isEmpty()) 1 else 0
+            else -> incompleteKeys.count { key -> key != INCOMPLETE_ALL && key !in allKeys }
+        }
+        val downgraded = removedTargets.size - preciseRemoved + staleIncompleteMarkers
+        if (incompleteKeys.isEmpty() && removedTargets.isEmpty() &&
+            recomputedTargets.isEmpty() && preEvidence == surviving
+        ) {
             return scope
         }
         val mode = if (downgraded > 0) "PRECISE_WITH_DOWNGRADE" else "PRECISE"
@@ -539,8 +689,10 @@ internal object PrologueHerProvenance {
         return out.copy(
             provenance = out.provenance.copy(
                 schemaVersion = HER_PROVENANCE_SCHEMA_VERSION,
-                evidence = remainingEvidence.takeLast(MAX_EVIDENCE),
+                evidence = remainingEvidence,
                 legacyUnverifiedTargets = emptyList(),
+                incompleteTargets = emptyList(),
+                pendingIncompleteTargets = emptyList(),
                 erasureAudits = (out.provenance.erasureAudits + audit).takeLast(MAX_AUDITS)
             )
         )
@@ -588,7 +740,8 @@ internal object PrologueHerProvenance {
         type: String,
         id: String,
         evidence: List<HerCognitionEvidence>,
-        now: Long
+        now: Long,
+        allowRaise: Boolean = false
     ): HerCognitionScopeState {
         if (evidence.isEmpty()) return removeTarget(scope, type, id)
         return when (type) {
@@ -609,13 +762,16 @@ internal object PrologueHerProvenance {
                     dims.values.maxOrNull() ?: 0f,
                     evidence.maxOf { it.contribution["intensity"] ?: 0f }
                 ).coerceIn(0f, 1f)
+                val newIntensity = if (allowRaise) intensity else {
+                    min(old.intensity.coerceAtLeast(0f), max(intensity, dims.values.maxOrNull() ?: 0f))
+                        .takeIf { it > 0f } ?: intensity
+                }
                 val newLink = old.copy(
                     sourceMessageId = message ?: old.sourceMessageId,
                     memoryIds = memoryIds.ifEmpty { old.memoryIds },
                     eventIds = eventIds.ifEmpty { old.eventIds },
                     dims = dims,
-                    intensity = min(old.intensity.coerceAtLeast(0f), max(intensity, dims.values.maxOrNull() ?: 0f))
-                        .takeIf { it > 0f } ?: intensity,
+                    intensity = newIntensity,
                     updatedAt = now
                 )
                 scope.copy(memoryLinks = scope.memoryLinks.map { if (it.id == id) newLink else it })
@@ -636,8 +792,10 @@ internal object PrologueHerProvenance {
                     count++
                     at = max(at, e.recordedAt)
                 }
+                val newWeight = if (allowRaise) weight.coerceAtLeast(0.05f)
+                else min(old.weight, weight).coerceAtLeast(0.05f)
                 val newItem = old.copy(
-                    weight = min(old.weight, weight).coerceAtLeast(0.05f),
+                    weight = newWeight,
                     valence = valSum, count = count, at = at
                 )
                 scope.copy(psyche = scope.psyche.copy(cares = scope.psyche.cares.map {
@@ -654,8 +812,9 @@ internal object PrologueHerProvenance {
                         it.recordedAt
                     )
                 })
-                // Never increase already-decayed observed habit after deletion/recompute.
-                val fixed = replayed.copy(
+                // Normal deletion recompute never increases already-decayed observed
+                // habit; capacity eviction recomputes exactly from retained sources.
+                val fixed = if (allowRaise) replayed else replayed.copy(
                     n = min(old.n.coerceAtLeast(0f), replayed.n),
                     s = min(old.s.coerceAtLeast(0f), replayed.s),
                     burst = min(old.burst.coerceAtLeast(0f), replayed.burst),
@@ -667,7 +826,8 @@ internal object PrologueHerProvenance {
             HER_PROV_CONFLICT -> {
                 val old = scope.selfModel.conflicts.firstOrNull { conflictTargetId(it) == id } ?: return scope
                 val sumPull = evidence.sumOf { (it.contribution["pull"] ?: 0f).toDouble() }.toFloat()
-                val pull = min(old.pull.coerceAtLeast(0f), sumPull.coerceIn(0f, 1f))
+                val pull = if (allowRaise) sumPull.coerceIn(0f, 1f)
+                else min(old.pull.coerceAtLeast(0f), sumPull.coerceIn(0f, 1f))
                 scope.copy(selfModel = scope.selfModel.copy(conflicts = scope.selfModel.conflicts.map {
                     if (conflictTargetId(it) == id) it.copy(pull = pull, advancedAt = now) else it
                 }))
@@ -709,7 +869,8 @@ internal object PrologueHerProvenance {
                         lastAt = e.recordedAt
                     )
                 }
-                val boundedBias = if (abs(bias) > abs(old.bias)) old.bias else bias
+                val boundedBias = if (allowRaise) bias
+                else if (abs(bias) > abs(old.bias)) old.bias else bias
                 val updated = last.copy(bias = boundedBias, count = count, right = right)
                 scope.copy(selfModel = scope.selfModel.copy(knowledge = updated))
             }

@@ -173,6 +173,19 @@ internal data class HerCognitionProvenance(
     val evidence: List<HerCognitionEvidence> = emptyList(),
     /** Target keys that existed before provenance tracking; kept until audited downgrade. */
     val legacyUnverifiedTargets: List<String> = emptyList(),
+    /**
+     * Targets whose complete source history no longer fits in the bounded evidence
+     * store. They are explicitly incomplete: a later Scope-local ERASURE must
+     * conservatively downgrade/clear them instead of claiming precise deletion.
+     * "*" is a bounded scope-wide sentinel when even target keys cannot be kept.
+     */
+    val incompleteTargets: List<String> = emptyList(),
+    /**
+     * Newly evicted targets awaiting aggregate reconciliation. Reconcile processing
+     * removes evicted contributions from their target state exactly once, then
+     * clears this pending list while retaining [incompleteTargets] for erasure.
+     */
+    val pendingIncompleteTargets: List<String> = emptyList(),
     val erasureAudits: List<HerCognitionErasureAudit> = emptyList()
 )
 

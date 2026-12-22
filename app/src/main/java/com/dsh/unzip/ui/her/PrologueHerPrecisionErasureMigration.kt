@@ -107,12 +107,17 @@ internal object PrologueHerPrecisionErasureMigration {
                 }
             }
             legacyCount += legacy.distinct().size
+            val capacity = PrologueHerProvenance.governEvidenceCapacity(
+                evidence, emptyList(), emptyList()
+            )
             scopes[id] = scope.copy(
                 memoryLinks = keptLinks.takeLast(PrologueHerCognitionEngine.MAX_LINKS),
                 provenance = HerCognitionProvenance(
                     schemaVersion = HER_PROVENANCE_SCHEMA_VERSION,
-                    evidence = evidence.takeLast(1200),
+                    evidence = capacity.evidence,
                     legacyUnverifiedTargets = legacy.distinct().take(400),
+                    incompleteTargets = capacity.incompleteTargets,
+                    pendingIncompleteTargets = capacity.pendingIncompleteTargets,
                     erasureAudits = scope.provenance.erasureAudits.takeLast(30)
                 )
             )
