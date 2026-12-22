@@ -491,6 +491,7 @@ class PrologueHerV2FixTest {
         assertEquals(1, afterUser.memoryErasureTombstones.size)
         assertEquals("[已删除]", afterUser.messages.single().content)
         assertTrue(afterUser.memoryEvidences.none { it.id.contains("m1") || it.excerpt.contains("用户秘密") })
+        assertTrue(afterUser.memoryProposals.none { it.id == userId })
         assertTrue(storage.eraseCalls >= 1)
     }
 

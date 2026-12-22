@@ -1397,6 +1397,14 @@ internal class PrologueHerStateCoordinator(
         reason: String = "",
         now: Long = System.currentTimeMillis()
     ): HerStateCommitResult {
+        // An accepted ERASE proposal is itself removed as related sensitive data by
+        // eraseMemoryFromState, so remember its identity for post-commit cleanup.
+        val eraseIntent = (snapshot() as? HerStateReadResult.Success)?.state
+            ?.memoryProposals?.firstOrNull { it.id == proposalId }
+            ?.takeIf {
+                accept && it.operation == HER_MEMORY_PROPOSAL_OP_ERASE &&
+                    !it.targetMemoryId.isNullOrBlank()
+            }
         val result = updateMemoryGovernance(
             access = access,
             reason = "memory.proposal.decide",
@@ -1435,17 +1443,12 @@ internal class PrologueHerStateCoordinator(
             )
             applyAcceptedProposal(acceptedState, decided, access, now)
         }
-        if (result is HerStateCommitResult.Committed) {
-            val accepted = result.state.memoryProposals.firstOrNull { it.id == proposalId }
-            if (accepted?.governanceStatus == HER_MEMORY_PROPOSAL_STATUS_ACCEPTED &&
-                accepted.operation == HER_MEMORY_PROPOSAL_OP_ERASE
-            ) {
-                val tombstone = result.state.memoryErasureTombstones.lastOrNull {
-                    it.scopeId == accepted.scopeId && it.memoryId == accepted.targetMemoryId
-                }
-                if (tombstone != null) {
-                    withContext(NonCancellable) { storage.eraseDerived(tombstone, result.state) }
-                }
+        if (result is HerStateCommitResult.Committed && eraseIntent != null) {
+            val tombstone = result.state.memoryErasureTombstones.lastOrNull {
+                it.scopeId == eraseIntent.scopeId && it.memoryId == eraseIntent.targetMemoryId
+            }
+            if (tombstone != null) {
+                withContext(NonCancellable) { storage.eraseDerived(tombstone, result.state) }
             }
         }
         return result
