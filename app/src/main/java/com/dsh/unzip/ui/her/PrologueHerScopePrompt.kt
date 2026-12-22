@@ -99,10 +99,10 @@ internal object PrologueHerScopePrompt {
     ): HerDiaryPromptInput {
         val herName = state.persona.name.ifBlank { "她" }
         val dayMessages = state.scopedMessages(access).filter {
-            it.content.isNotBlank() && LocalDate.ofInstant(
-                Instant.ofEpochMilli(it.createdAt),
-                ZoneId.systemDefault()
-            ).format(DateTimeFormatter.ISO_LOCAL_DATE) == day
+            it.content.isNotBlank() && Instant.ofEpochMilli(it.createdAt)
+                .atZone(ZoneId.systemDefault())
+                .toLocalDate()
+                .format(DateTimeFormatter.ISO_LOCAL_DATE) == day
         }
         // Never fall back to older messages: a diary for a day without messages is skipped.
         val selected = selectMessagesWithinBudget(dayMessages, herName, 10_000)
