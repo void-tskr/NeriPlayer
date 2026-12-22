@@ -1126,7 +1126,7 @@ private fun HerMemoryDialog(
         },
         neutralButton = if (!isNew) {
             {
-                TextButton(onClick = onDelete) { Text("删除", color = colors.error) }
+                TextButton(onClick = onDelete) { Text("撤销记忆", color = colors.error) }
             }
         } else null,
         dismissButton = {

@@ -404,7 +404,7 @@ internal object PrologueHerMemoryGraphRuntime {
                 val rebuilt = PrologueHerMemoryGraph.build(state, scopeId, now)
                 restored[scopeId] = rebuilt
                 store.saveGraph(rebuilt)
-            } else {
+            } else if (persisted.any { it.scopeId == scopeId }) {
                 store.removeScope(scopeId)
             }
         }

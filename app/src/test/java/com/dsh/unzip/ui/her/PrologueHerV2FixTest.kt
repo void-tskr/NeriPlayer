@@ -911,12 +911,12 @@ class PrologueHerV2FixTest {
         assertTrue(badImported.memoryProposals.any { it.id == "prop-pending" })
 
         // v5 legacy files remain importable and produce core mapped data without new tables.
-        val legacy = fromExport(file.copy(
+        val legacy = PrologueHerExportMapper.fromExport(file.copy(
             exportVersion = 5,
             data = baseData.copy(memoryProposals = null, memoryEvidences = null, eventRevisions = null)
         ), target)
         assertEquals(3, legacy.memories.size)
-        assertEquals(3, legacy.messages.size) // target existing + mapped m1/g1
+        assertEquals(2, legacy.messages.size) // mapped m1/g1 only; target seed messages are replaced
         assertTrue(legacy.memoryProposals.isEmpty())
         assertTrue(legacy.memoryEvidences.isEmpty())
         assertTrue(legacy.eventRevisions.isEmpty())
