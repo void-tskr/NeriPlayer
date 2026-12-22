@@ -153,7 +153,18 @@ jobs:
       - name: Run Release lint
         run: >-
           ./gradlew :app:lintRelease
+          -PallowUnsignedRelease=true
           --no-daemon --stacktrace
+
+      - name: Build Debug APK for variant comparison
+        run: >-
+          ./gradlew :app:assembleDebug
+          --no-daemon --stacktrace
+
+      - name: Record Release runtime dependency graph
+        run: |
+          mkdir -p app/build/reports
+          ./gradlew :app:dependencies --configuration releaseRuntimeClasspath             -PallowUnsignedRelease=true --no-daemon --stacktrace             > app/build/reports/release-runtime-dependencies.txt
 
       - name: Inspect Release APK identity, manifest permissions and R8 output
         run: |
@@ -173,6 +184,16 @@ jobs:
           ls -lh app/build/outputs/mapping/release/mapping.txt
           echo "--- Release BuildConfig ---"
           find app/build/generated/source/buildConfig/release -type f -name 'BuildConfig.java' -exec grep -E "APPLICATION_ID|BUILD_TYPE|DEBUG|VERSION_NAME|VERSION_CODE" {} \;
+          debug_apk="$(find app/build/outputs/apk/debug -type f -name '*.apk' | sort | head -1)"
+          test -n "$debug_apk"
+          echo "DEBUG_APK=$debug_apk"
+          ls -lh "$debug_apk"
+          echo "--- Debug badging (identity/permissions) ---"
+          "$AAPT" dump badging "$debug_apk" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|uses-permission:)" | head -100
+          echo "--- Debug BuildConfig ---"
+          find app/build/generated/source/buildConfig/debug -type f -name 'BuildConfig.java' -exec grep -E "APPLICATION_ID|BUILD_TYPE|DEBUG|VERSION_NAME|VERSION_CODE" {} \;
+          echo "--- Release runtime dependencies (head) ---"
+          sed -n '1,80p' app/build/reports/release-runtime-dependencies.txt
 
       - name: Upload Release validation artifacts
         if: always()
@@ -185,6 +206,7 @@ jobs:
             app/build/outputs/logs/**
             app/build/reports/lint-results-release.*
             app/build/reports/lint-results-*.html
+            app/build/reports/release-runtime-dependencies.txt
             app/build/intermediates/merged_manifests/release/**
             app/build/intermediates/merged_manifest/release/**
           if-no-files-found: ignore

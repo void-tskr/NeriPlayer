@@ -1,6 +1,7 @@
 package com.dsh.unzip.ui.her
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -73,6 +74,11 @@ internal class PrologueHerModelGateway(
                         val result = withTimeout(timeoutMs.coerceAtLeast(1L)) { block(attempt) }
                         completedCount++
                         return@withPermit Result.success(result)
+                    } catch (e: TimeoutCancellationException) {
+                        // A per-attempt timeout is a retryable model failure, not
+                        // cancellation of the caller's coroutine.
+                        last = e
+                        if (attempt < attempts) delay(150L * attempt)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
