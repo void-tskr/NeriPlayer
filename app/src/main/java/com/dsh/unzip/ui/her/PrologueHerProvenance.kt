@@ -430,9 +430,14 @@ internal object PrologueHerProvenance {
         val direct = ArrayList<HerCognitionEvidence>()
         for (e in preEvidence) {
             val key = targetKey(e.targetType, e.targetId)
-            if (e.dependsOn.isNotEmpty()) continue // resolved below
             if (!e.verified) continue
             if (key in legacyKeys) continue
+            if (e.dependsOn.isNotEmpty()) {
+                // Dependency evidence is retained tentatively and resolved below;
+                // it must not be dropped merely because it has no direct anchors.
+                direct += e
+                continue
+            }
             if (e.anchors.any { it.id in erasedIds }) continue
             direct += e
         }
