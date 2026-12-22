@@ -83,6 +83,7 @@ internal object PrologueHerMemoryConsolidator {
                     sourceNature = memory.sourceNature,
                     targetMemoryId = memory.id,
                     conflictWithIds = group.map { it.id },
+                    evidenceMemoryIds = ids,
                     source = mergeSources(listOf(memory) + group),
                     importance = maxOf(memory.importance, group.maxOf { it.importance }),
                     confidence = minOf(memory.confidence, group.minOf { it.confidence }),
@@ -115,6 +116,7 @@ internal object PrologueHerMemoryConsolidator {
                     sourceNature = HER_MEMORY_SOURCE_SYSTEM_OBSERVATION,
                     targetMemoryId = a.id,
                     conflictWithIds = listOf(b.id),
+                    evidenceMemoryIds = listOf(a.id, b.id),
                     source = mergeSources(listOf(a, b)),
                     importance = maxOf(a.importance, b.importance),
                     confidence = minOf(a.confidence, b.confidence),
@@ -153,6 +155,7 @@ internal object PrologueHerMemoryConsolidator {
                 sourceNature = HER_MEMORY_SOURCE_SYSTEM_OBSERVATION,
                 targetMemoryId = null,
                 conflictWithIds = emptyList(),
+                evidenceMemoryIds = ids,
                 source = mergeSources(group),
                 importance = group.maxOf { it.importance },
                 confidence = group.map { it.confidence }.average().toFloat().coerceIn(0f, 1f),
@@ -180,6 +183,7 @@ internal object PrologueHerMemoryConsolidator {
                         sourceNature = memory.sourceNature,
                         targetMemoryId = memory.id,
                         conflictWithIds = emptyList(),
+                        evidenceMemoryIds = listOf(memory.id),
                         source = mergeSources(listOf(memory)),
                         importance = memory.importance,
                         confidence = memory.confidence,
@@ -204,6 +208,7 @@ internal object PrologueHerMemoryConsolidator {
                 sourceNature = memory.sourceNature,
                 targetMemoryId = memory.id,
                 conflictWithIds = emptyList(),
+                evidenceMemoryIds = listOf(memory.id),
                 source = mergeSources(listOf(memory)),
                 importance = memory.importance,
                 confidence = memory.confidence,
@@ -249,6 +254,7 @@ internal object PrologueHerMemoryConsolidator {
         targetMemoryId: String?,
         conflictWithIds: List<String>,
         source: HerExtractionSource,
+        evidenceMemoryIds: List<String> = emptyList(),
         importance: Int,
         confidence: Float,
         baseMemoryVersion: Int?,
@@ -284,6 +290,8 @@ internal object PrologueHerMemoryConsolidator {
         contentHash = memoryContentHash(content, scopeId, layer),
         normalizedKey = memoryNormalizedKey(content, scopeId, layer, normalizeMemoryKind(kind)),
         conflictWithIds = conflictWithIds,
-        evidenceSummary = evidenceSummary
+        evidenceMemoryIds = evidenceMemoryIds.distinct(),
+        evidenceSummary = evidenceSummary,
+        expiresAt = now + HER_MEMORY_PROPOSAL_TTL_MS
     )
 }

@@ -118,9 +118,23 @@ internal class PrologueHerController(context: Context) {
             qqAppSecret = secrets.qqAppSecret
             refreshVectorCache(state)
             loaded = true
-            if (readable && state.settings.backgroundEnabled) {
-                PrologueHerService.start(appContext)
-                PrologueHerMemoryWorkScheduler.schedulePeriodic(appContext)
+            if (readable) {
+                withContext(Dispatchers.IO) {
+                    runCatching { coordinator.reconcileErasures() }
+                    runCatching {
+                        PrologueHerMemoryGraphRuntime.restore(
+                            state, PrologueHerRuntime.memoryGraphStore(appContext)
+                        )
+                    }
+                }
+                PrologueHerMemoryWorkScheduler.applyBackgroundSetting(
+                    appContext, state.settings.backgroundEnabled
+                )
+                if (state.settings.backgroundEnabled) {
+                    PrologueHerService.start(appContext)
+                } else {
+                    PrologueHerService.stop(appContext)
+                }
             }
             // 文档向量在后台补算，不进普通聊天的固定调用计数。
             if (readable) scheduleVectorBackfill()
@@ -245,9 +259,16 @@ internal class PrologueHerController(context: Context) {
     private fun handleCommitResult(result: HerStateCommitResult) {
         when (result) {
             is HerStateCommitResult.Committed -> {
+                val previousBackground = state.settings.backgroundEnabled
                 state = result.state
                 error = null
                 invalidateVectorIndex(result.state)
+                PrologueHerMemoryGraphRuntime.invalidateChanged(result.state)
+                if (previousBackground != result.state.settings.backgroundEnabled) {
+                    PrologueHerMemoryWorkScheduler.applyBackgroundSetting(
+                        appContext, result.state.settings.backgroundEnabled
+                    )
+                }
             }
             is HerStateCommitResult.Conflict -> {
                 error = "状态已被其他操作更新，请重试"
@@ -478,6 +499,9 @@ internal class PrologueHerController(context: Context) {
     }
 
     private fun syncService(reloadQq: Boolean = false) {
+        PrologueHerMemoryWorkScheduler.applyBackgroundSetting(
+            appContext, state.settings.backgroundEnabled
+        )
         if (state.settings.backgroundEnabled) {
             if (reloadQq) PrologueHerService.reload(appContext)
             else PrologueHerService.start(appContext)
@@ -660,6 +684,25 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
+    fun decideMemoryProposal(id: String, accept: Boolean) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
+                return@launch
+            }
+            handleCommitResult(
+                coordinator.decideMemoryProposal(
+                    access = access,
+                    proposalId = id,
+                    accept = accept,
+                    reason = if (accept) "reviewed" else "user rejected"
+                )
+            )
+        }
+    }
+
+    /** Soft revoke: keeps history/revisions so the memory is not recalled. */
     fun deleteMemory(id: String) {
         scope.launch {
             val access = localAccess()
@@ -667,7 +710,19 @@ internal class PrologueHerController(context: Context) {
                 handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
                 return@launch
             }
-            handleCommitResult(memoryManager.revokeMemory(access, id, "user deleted"))
+            handleCommitResult(memoryManager.revokeMemory(access, id, "user revoked"))
+        }
+    }
+
+    /** Hard erasure: removes the memory and all direct/derived references and backups. */
+    fun eraseMemoryPermanently(id: String) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
+                return@launch
+            }
+            handleCommitResult(coordinator.eraseMemory(access, id, "user_erasure"))
         }
     }
 

@@ -240,6 +240,17 @@ internal fun HerMemoryTab(
     val busy = controller.busyLabel != null || controller.streaming
     val stats = herMemoryStats(state.memories)
     val filtered = filterHerMemories(state.memories, query, kind, status)
+    val localScopeId = state.identity.scopes.firstOrNull {
+        it.type == HER_SCOPE_TYPE_PRIVATE &&
+            it.ownerUserId == state.identity.ownerUserId &&
+            it.characterInstanceId == state.characterInstanceId
+    }?.id
+    val pendingProposals = state.memoryProposals.filter {
+        it.scopeId == localScopeId && it.governanceStatus == HER_MEMORY_PROPOSAL_STATUS_PENDING
+    }.sortedByDescending { it.createdAt }
+    val recentDecisions = state.memoryProposals.filter {
+        it.scopeId == localScopeId && it.governanceStatus != HER_MEMORY_PROPOSAL_STATUS_PENDING
+    }.sortedByDescending { it.decidedAt ?: it.createdAt }.take(3)
     val hasActiveMemories = stats.total > 0
     val hasFilters = query.isNotBlank() ||
         kind != HER_MEMORY_FILTER_ALL ||
@@ -296,6 +307,17 @@ internal fun HerMemoryTab(
                         modifier = Modifier.weight(1f)
                     )
                 }
+            }
+        }
+        if (pendingProposals.isNotEmpty() || recentDecisions.isNotEmpty()) {
+            item {
+                HerMemoryProposalReviewSection(
+                    pending = pendingProposals,
+                    recent = recentDecisions,
+                    state = state,
+                    busy = busy,
+                    onDecide = { id, accept -> controller.decideMemoryProposal(id, accept) }
+                )
             }
         }
         item {
@@ -673,6 +695,7 @@ internal fun HerMemoryDetailPage(
     val memory = state.memories.firstOrNull { it.id == memoryId }
     var editing by remember { mutableStateOf(false) }
     var deleteConfirm by remember { mutableStateOf(false) }
+    var eraseConfirm by remember { mutableStateOf(false) }
 
     if (memory == null) {
         Column(
@@ -783,7 +806,15 @@ internal fun HerMemoryDetailPage(
         ) {
             Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("删除记忆", color = colors.error)
+            Text("撤销记忆（保留历史修订）", color = colors.error)
+        }
+        OutlinedButton(
+            onClick = { eraseConfirm = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("彻底删除（不可恢复）", color = colors.error)
         }
     }
 
@@ -806,10 +837,10 @@ internal fun HerMemoryDetailPage(
     if (deleteConfirm) {
         CleanAlertDialog(
             onDismissRequest = { deleteConfirm = false },
-            title = { Text("删除记忆？") },
+            title = { Text("撤销记忆？") },
             text = {
                 Text(
-                    "删除后，她不会再在对话中主动引用这条记忆；历史修订仍会保留。",
+                    "撤销后，她不会再在对话中主动引用这条记忆；历史修订仍会保留，可在需要时审计。若要把原文、派生记录、向量、图谱和备份一并清除，请使用“彻底删除”。",
                     fontSize = 13.sp,
                     lineHeight = 20.sp,
                     color = colors.onSurfaceVariant
@@ -822,7 +853,7 @@ internal fun HerMemoryDetailPage(
                         controller.deleteMemory(memory.id)
                         onBack()
                     }
-                ) { Text("删除", color = colors.error) }
+                ) { Text("撤销", color = colors.error) }
             },
             dismissButton = {
                 TextButton(onClick = { deleteConfirm = false }) { Text("取消") }
@@ -832,6 +863,166 @@ internal fun HerMemoryDetailPage(
             modifier = Modifier
         )
     }
+
+    if (eraseConfirm) {
+        CleanAlertDialog(
+            onDismissRequest = { eraseConfirm = false },
+            title = { Text("彻底删除这条记忆？") },
+            text = {
+                Text(
+                    "此操作不可恢复：将删除这条记忆本身、相关修订与提案、来源证据、派生事件/日记/自述、向量、关联图谱，并重写备份文件，确保恢复时不会复活。其他 Scope 的合法数据不受影响。",
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    color = colors.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        eraseConfirm = false
+                        controller.eraseMemoryPermanently(memory.id)
+                        onBack()
+                    }
+                ) { Text("彻底删除", color = colors.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { eraseConfirm = false }) { Text("取消") }
+            },
+            icon = null,
+            properties = DialogProperties(),
+            modifier = Modifier
+        )
+    }
+}
+
+@Composable
+private fun HerMemoryProposalReviewSection(
+    pending: List<HerMemoryProposal>,
+    recent: List<HerMemoryProposal>,
+    state: HerState,
+    busy: Boolean,
+    onDecide: (String, Boolean) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    HerGlassCard {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("提案审核", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+            Text(
+                "睡眠整理与记忆合并产生的提案需要通过治理审核后才会生效；模型不能直接改写 L2/L3 记忆。",
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                color = colors.onSurfaceVariant
+            )
+            if (pending.isEmpty()) {
+                Text("暂无待审核提案", fontSize = 12.sp, color = colors.onSurfaceVariant)
+            }
+            pending.forEach { proposal ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceVariant.copy(alpha = 0.35f))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            herMemoryProposalOperationLabel(proposal.operation),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp,
+                            color = colors.onSurface
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "${proposal.layer} · ${herMemoryProposalStatusLabel(proposal.governanceStatus)}",
+                            fontSize = 11.sp,
+                            color = colors.primary
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            herMemoryScopeLabel(proposal.scopeId, state),
+                            fontSize = 11.sp,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        proposal.content.ifBlank { proposal.evidenceSummary }.take(180),
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = colors.onSurface,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "来源证据：${(proposal.sourceMessageIds + listOfNotNull(proposal.sourceMessageId)).distinct().size} 条消息" +
+                            (if (proposal.evidenceSummary.isNotBlank()) " · ${proposal.evidenceSummary}" else ""),
+                        fontSize = 11.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                    Text(
+                        "关联目标：${proposal.targetMemoryId?.take(12) ?: "无（新建）"} · 冲突对象：" +
+                            (proposal.conflictWithIds.take(3).joinToString(", ") { it.take(12) }.ifBlank { "无" }) +
+                            " · 证据记忆：${proposal.evidenceMemoryIds.size}",
+                        fontSize = 11.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                    Text(
+                        "当前状态：${herMemoryProposalStatusLabel(proposal.governanceStatus)}" +
+                            (proposal.expiresAt?.let { " · 截止 ${formatHerMemoryTime(it) ?: "未知"}" } ?: ""),
+                        fontSize = 11.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onDecide(proposal.id, true) },
+                            enabled = !busy
+                        ) { Text("接受") }
+                        OutlinedButton(
+                            onClick = { onDecide(proposal.id, false) },
+                            enabled = !busy
+                        ) { Text("拒绝") }
+                    }
+                }
+            }
+            if (recent.isNotEmpty()) {
+                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.30f))
+                Text("最近决策", fontSize = 11.5.sp, color = colors.onSurfaceVariant)
+                recent.forEach { proposal ->
+                    Text(
+                        "${herMemoryProposalOperationLabel(proposal.operation)} · " +
+                            "${herMemoryProposalStatusLabel(proposal.governanceStatus)} · " +
+                            herMemoryScopeLabel(proposal.scopeId, state) +
+                            (proposal.rejectionReason.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                        fontSize = 11.sp,
+                        color = if (proposal.governanceStatus == HER_MEMORY_PROPOSAL_STATUS_REJECTED) {
+                            colors.error
+                        } else colors.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun herMemoryProposalOperationLabel(operation: String): String = when (operation) {
+    HER_MEMORY_PROPOSAL_OP_CREATE -> "新建记忆"
+    HER_MEMORY_PROPOSAL_OP_UPDATE -> "更新记忆"
+    HER_MEMORY_PROPOSAL_OP_MERGE -> "合并记忆"
+    HER_MEMORY_PROPOSAL_OP_SUPERSEDE -> "替代记忆"
+    HER_MEMORY_PROPOSAL_OP_DISPUTE -> "冲突争议"
+    HER_MEMORY_PROPOSAL_OP_EXPIRE -> "过期归档"
+    HER_MEMORY_PROPOSAL_OP_ARCHIVE -> "归档"
+    HER_MEMORY_PROPOSAL_OP_TIER -> "层级晋升"
+    HER_MEMORY_PROPOSAL_OP_ERASE -> "彻底删除"
+    else -> operation.ifBlank { "提案" }
+}
+
+internal fun herMemoryProposalStatusLabel(status: String): String = when (status) {
+    HER_MEMORY_PROPOSAL_STATUS_PENDING -> "待审核"
+    HER_MEMORY_PROPOSAL_STATUS_ACCEPTED -> "已接受"
+    HER_MEMORY_PROPOSAL_STATUS_REJECTED -> "已拒绝"
+    HER_MEMORY_PROPOSAL_STATUS_CANCELLED -> "已取消"
+    else -> status.ifBlank { "未知" }
 }
 
 @Composable

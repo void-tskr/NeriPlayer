@@ -57,6 +57,10 @@ internal const val HER_MEMORY_TARGET_MEMORY = "MEMORY"
 internal const val HER_MEMORY_TARGET_EVENT = "EVENT"
 
 internal const val HER_MEMORY_PROPOSAL_MAX_PER_SCOPE = 500
+internal const val HER_MEMORY_PROPOSAL_TTL_MS = 7L * 24L * 60L * 60L * 1_000L
+internal const val HER_MEMORY_PROPOSAL_MIN_INDEPENDENT_EVIDENCE_L2 = 2
+internal const val HER_MEMORY_PROPOSAL_MIN_SOURCE_MESSAGES_L3 = 3
+internal const val HER_MEMORY_PROPOSAL_L3_MIN_CONFIDENCE = 0.7f
 internal const val HER_MEMORY_EVIDENCE_MAX_PER_SCOPE = 1_000
 internal const val HER_MEMORY_EVIDENCE_EXCERPT_MAX = 240
 internal const val HER_EVENT_REVISION_MAX_PER_EVENT = 50
@@ -132,7 +136,11 @@ internal data class HerMemoryProposal(
     val contentHash: String = "",
     val normalizedKey: String = "",
     val conflictWithIds: List<String> = emptyList(),
-    val evidenceSummary: String = ""
+    /** Memory IDs whose evidence supports this proposal (L2/L3 promotion rules). */
+    val evidenceMemoryIds: List<String> = emptyList(),
+    val evidenceSummary: String = "",
+    /** Hard decision deadline (epoch millis); expired proposals are rejected unexecuted. */
+    val expiresAt: Long? = null
 )
 
 internal data class HerEventRevision(
@@ -150,6 +158,22 @@ internal data class HerEventRevision(
     val sourceNature: String = HER_MEMORY_SOURCE_MODEL_INFERENCE,
     val lifecycle: String = HER_MEMORY_LIFECYCLE_ACTIVE,
     val revokedAt: Long? = null,
+    val reason: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/** Content-free erasure ledger. IDs let idempotent multi-file cleanup resume after a crash. */
+internal data class HerMemoryErasureTombstone(
+    val id: String = newHerId("erase"),
+    val scopeId: String = "",
+    val memoryId: String = "",
+    val sourceMessageIds: List<String> = emptyList(),
+    val removedMemoryIds: List<String> = emptyList(),
+    val removedEventIds: List<String> = emptyList(),
+    val removedProposalIds: List<String> = emptyList(),
+    val removedDiaryIds: List<String> = emptyList(),
+    val removedReflectionIds: List<String> = emptyList(),
+    val removedSelfVersionIds: List<String> = emptyList(),
     val reason: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )

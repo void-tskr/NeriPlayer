@@ -49,7 +49,7 @@ internal object PrologueHerRetrieval {
         access = access,
         query = query,
         queryVector = queryVector,
-        graphForScope = { scopeId -> PrologueHerStores.memoryGraphs[scopeId] },
+        graphForScope = { scopeId -> PrologueHerMemoryGraphRuntime.graphForRecall(state, scopeId, now) },
         now = now
     )
 

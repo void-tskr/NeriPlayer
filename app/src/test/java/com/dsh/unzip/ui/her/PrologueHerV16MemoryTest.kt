@@ -11,10 +11,15 @@ private class V16FakeStorage(var state: HerState) : HerStateStorage {
     var saves = 0
     var backups = 0
     var purges = 0
+    var eraseCleanups = 0
     override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(state)
     override suspend fun save(state: HerState): Result<Unit> { this.state = state; saves++; return Result.success(Unit) }
     override suspend fun backup(prefix: String): Result<Unit> { backups++; return Result.success(Unit) }
     override suspend fun purgeBackups(): Result<Unit> { purges++; return Result.success(Unit) }
+    override suspend fun eraseDerived(
+        tombstone: HerMemoryErasureTombstone,
+        committedState: HerState
+    ): Result<Unit> { eraseCleanups++; return Result.success(Unit) }
 }
 
 private class V16TaskStorage(var state: HerMemoryWorkState = HerMemoryWorkState()) : HerMemoryTaskStorage {
@@ -133,7 +138,7 @@ class PrologueHerV16MemoryTest {
         val proposal = HerMemoryProposal(
             scopeId = scope.id,
             idempotencyKey = "test-proposal-1",
-            layer = HER_MEMORY_LAYER_L2,
+            layer = HER_MEMORY_LAYER_L1,
             kind = "fact",
             content = "用户长期住在上海",
             sourceNature = HER_MEMORY_SOURCE_SOURCE_SUPPORTED,
@@ -150,7 +155,7 @@ class PrologueHerV16MemoryTest {
         val saved = (accepted as HerStateCommitResult.Committed).state
         val memory = saved.memories.single()
         assertEquals(HER_MEMORY_LIFECYCLE_CANDIDATE, memory.lifecycle)
-        assertEquals(HER_MEMORY_LAYER_L2, memory.layer)
+        assertEquals(HER_MEMORY_LAYER_L1, memory.layer)
         assertEquals(pending.id, memory.proposalId)
         val confirmed = coordinator.confirmMemory(access, memory.id, true, 12L)
         assertTrue(confirmed is HerStateCommitResult.Committed)
@@ -164,8 +169,11 @@ class PrologueHerV16MemoryTest {
         coordinator.submitMemoryProposal(access, stale, 13L)
         val stalePending = (coordinator.snapshot() as HerStateReadResult.Success).state.memoryProposals.first { it.idempotencyKey == "stale-update" }
         val staleResult = coordinator.decideMemoryProposal(access, stalePending.id, true, now = 14L)
-        assertTrue(staleResult is HerStateCommitResult.TransformFailed)
-        assertEquals("用户长期住在上海", (coordinator.snapshot() as HerStateReadResult.Success).state.memories.single().content)
+        assertTrue(staleResult is HerStateCommitResult.Committed)
+        val staleAfter = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertEquals(HER_MEMORY_PROPOSAL_STATUS_REJECTED,
+            staleAfter.memoryProposals.first { it.id == stalePending.id }.governanceStatus)
+        assertEquals("用户长期住在上海", staleAfter.memories.single().content)
     }
 
     @Test
@@ -201,7 +209,7 @@ class PrologueHerV16MemoryTest {
         assertTrue(after.events.none { it.summary.contains("SECRET-42") })
         assertTrue(after.eventRevisions.none { it.summary.contains("SECRET-42") })
         assertEquals("[已删除]", after.messages.first { it.id == "m1" }.content)
-        assertTrue(storage.purges >= 1)
+        assertTrue(storage.eraseCleanups >= 1)
         assertEquals(scope.id, access.scopeId)
     }
 

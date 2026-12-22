@@ -62,5 +62,17 @@ internal object PrologueHerMemoryTrace {
         }.toList()
     }
 
+    suspend fun eraseReferences(tombstone: HerMemoryErasureTombstone) {
+        val proposals = tombstone.removedProposalIds.toSet()
+        val memories = (tombstone.removedMemoryIds + tombstone.memoryId).toSet()
+        mutex.withLock {
+            records.removeAll { record ->
+                (record.scopeId == tombstone.scopeId &&
+                    (record.memoryId in memories || record.proposalId in proposals)) ||
+                    record.memoryId in memories
+            }
+        }
+    }
+
     suspend fun clear() = mutex.withLock { records.clear() }
 }

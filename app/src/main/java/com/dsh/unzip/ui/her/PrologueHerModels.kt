@@ -397,6 +397,8 @@ internal data class HerState(
     val memoryProposals: List<HerMemoryProposal> = emptyList(),
     val memoryEvidences: List<HerMemoryEvidence> = emptyList(),
     val eventRevisions: List<HerEventRevision> = emptyList(),
+    /** Content-free tombstones supporting idempotent multi-file erasure reconciliation. */
+    val memoryErasureTombstones: List<HerMemoryErasureTombstone> = emptyList(),
     val diaries: List<HerDiary> = emptyList(),
     val selfVersions: List<HerSelfVersion> = emptyList(),
     val settings: HerSettings = HerSettings(),

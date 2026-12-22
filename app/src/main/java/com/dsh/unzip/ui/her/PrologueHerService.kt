@@ -120,6 +120,15 @@ class PrologueHerService : Service() {
         }
         val secrets = PrologueHerStore.loadSecrets(this)
         refreshVectors(state)
+        withContext(Dispatchers.IO) {
+            runCatching { coordinator.reconcileErasures() }
+            runCatching {
+                PrologueHerMemoryGraphRuntime.restore(
+                    state, PrologueHerRuntime.memoryGraphStore(this@PrologueHerService)
+                )
+            }
+        }
+        PrologueHerMemoryWorkScheduler.applyBackgroundSetting(this, state.settings.backgroundEnabled)
         runtimeLoaded = true
         pruneGroupRatePrefs()
         if (state.settings.backgroundEnabled) {

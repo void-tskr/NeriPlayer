@@ -39,7 +39,11 @@ internal data class HerMemoryGraphEdge(
 internal data class HerScopeMemoryGraph(
     val scopeId: String,
     val graphVersion: Int = HER_MEMORY_GRAPH_SCHEMA_VERSION,
+    /** Informational only; validity is governed by memoryDataVersion, never global stateRevision. */
     val sourceStateRevision: Long = 0L,
+    val characterInstanceId: String = "",
+    /** Hash over this Scope's Memory/Event/Evidence governance data only. */
+    val memoryDataVersion: String = "",
     val embeddingModelHash: String = "",
     val nodes: List<HerMemoryGraphNode> = emptyList(),
     val edges: List<HerMemoryGraphEdge> = emptyList(),
@@ -75,6 +79,73 @@ internal object PrologueHerMemoryGraph {
         if (a.isEmpty() || b.isEmpty()) return 0.0
         val common = a.count { it in b }
         return common.toDouble() / (a.size + b.size - common).coerceAtLeast(1)
+    }
+
+    private fun sha256(text: String): String =
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    fun modelHash(state: HerState): String =
+        sha256(state.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" })
+
+    /**
+     * Dedicated per-Scope memory data version. Chat messages, dynamic state,
+     * settings and other non-memory commits do not change it.
+     */
+    fun scopeDataVersion(state: HerState, scopeId: String): String {
+        val canonical = buildString {
+            append("memory-graph-scope-v1|").append(scopeId).append('|')
+                .append(state.characterInstanceId)
+            state.memories.filter { it.scopeId == scopeId }.sortedBy { it.id }.forEach { memory ->
+                append("|m:").append(memory.id).append(',').append(memory.layer).append(',')
+                    .append(memory.lifecycle).append(',').append(memory.sourceNature).append(',')
+                    .append(memory.provenanceStatus).append(',').append(memory.userConfirmed).append(',')
+                    .append(memory.importance).append(',').append(memory.confidence).append(',')
+                    .append(memory.revokedAt).append(',').append(memory.supersededBy.orEmpty()).append(',')
+                    .append(memory.validUntil).append(',').append(memory.updatedAt).append(',')
+                    .append(memory.normalizedKey).append(',')
+                    .append(memory.sourceMessageIds.sorted().joinToString(",")).append(',')
+                    .append(memory.sourceMessageId.orEmpty()).append(',')
+                    .append(memoryContentHash(memory.content, scopeId, memory.layer))
+            }
+            state.events.filter { it.scopeId == scopeId }.sortedBy { it.id }.forEach { event ->
+                append("|e:").append(event.id).append(',').append(event.lifecycle).append(',')
+                    .append(event.sourceNature).append(',').append(event.revokedAt).append(',')
+                    .append(event.supersededBy.orEmpty()).append(',')
+                    .append(event.sourceMessageIds.sorted().joinToString(",")).append(',')
+                    .append(event.updatedAt).append(',')
+                    .append(sha256(event.summary))
+            }
+            state.memoryEvidences.filter { it.scopeId == scopeId }.sortedBy { it.id }.forEach { evidence ->
+                append("|v:").append(evidence.id).append(',').append(evidence.sourceId).append(',')
+                    .append(evidence.contentHash).append(',')
+                    .append(evidence.memoryIds.sorted().joinToString(",")).append(',')
+                    .append(evidence.eventIds.sorted().joinToString(",")).append(',')
+                    .append(evidence.createdAt)
+            }
+        }
+        return sha256(canonical)
+    }
+
+    fun isUsable(
+        graph: HerScopeMemoryGraph,
+        state: HerState,
+        scopeId: String,
+        now: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (scopeId.isBlank() || graph.scopeId != scopeId) return false
+        if (validate(graph) != null) return false
+        if (graph.characterInstanceId.isBlank() || graph.characterInstanceId != state.characterInstanceId) return false
+        val scope = state.identity.scopes.firstOrNull { it.id == scopeId } ?: return false
+        if (scope.characterInstanceId.isNotBlank() && scope.characterInstanceId != state.characterInstanceId) return false
+        if (graph.memoryDataVersion.isBlank() || graph.memoryDataVersion != scopeDataVersion(state, scopeId)) return false
+        if (graph.embeddingModelHash != modelHash(state)) return false
+        val allowedIds = state.memories.filter {
+            it.scopeId == scopeId && it.isRetrievableMemory(now)
+        }.mapTo(HashSet()) { it.id }
+        val nodeIds = graph.nodes.mapTo(HashSet()) { it.memoryId }
+        if (nodeIds != allowedIds) return false
+        return graph.edges.all { it.fromMemoryId in allowedIds && it.toMemoryId in allowedIds }
     }
 
     fun build(state: HerState, scopeId: String, now: Long = System.currentTimeMillis()): HerScopeMemoryGraph {
@@ -125,13 +196,12 @@ internal object PrologueHerMemoryGraph {
             }
         }
         val limitedEdges = edges.values.sortedByDescending { it.weight }.take(HER_MEMORY_GRAPH_MAX_EDGES_PER_SCOPE)
-        val modelHash = MessageDigest.getInstance("SHA-256")
-            .digest(state.settings.cloud.embeddingModel.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
         return HerScopeMemoryGraph(
             scopeId = scopeId,
             sourceStateRevision = state.stateRevision,
-            embeddingModelHash = modelHash,
+            characterInstanceId = state.characterInstanceId,
+            memoryDataVersion = scopeDataVersion(state, scopeId),
+            embeddingModelHash = modelHash(state),
             nodes = nodes,
             edges = limitedEdges,
             lastDecayAt = now
@@ -207,6 +277,9 @@ internal object PrologueHerMemoryGraph {
     fun validate(graph: HerScopeMemoryGraph): String? {
         if (graph.scopeId.isBlank()) return "graph scope missing"
         if (graph.graphVersion != HER_MEMORY_GRAPH_SCHEMA_VERSION) return "graph version mismatch"
+        if (graph.characterInstanceId.isBlank()) return "graph character missing"
+        if (graph.memoryDataVersion.isBlank()) return "graph memory version missing"
+        if (graph.embeddingModelHash.isBlank()) return "graph model hash missing"
         val nodeIds = graph.nodes.map { it.memoryId }
         if (nodeIds.size != nodeIds.toSet().size) return "duplicate graph node"
         if (graph.nodes.any { it.scopeId != graph.scopeId }) return "cross-scope graph node"
@@ -224,7 +297,8 @@ internal object PrologueHerMemoryGraph {
     fun checksum(graph: HerScopeMemoryGraph): String {
         val canonical = buildString {
             append(graph.scopeId).append('|').append(graph.graphVersion).append('|')
-            append(graph.sourceStateRevision).append('|').append(graph.embeddingModelHash).append('|')
+            append(graph.sourceStateRevision).append('|').append(graph.characterInstanceId).append('|')
+            append(graph.memoryDataVersion).append('|').append(graph.embeddingModelHash).append('|')
             append(graph.lastDecayAt)
             graph.nodes.sortedBy { it.memoryId }.forEach {
                 append("|n:").append(it.scopeId).append(',').append(it.memoryId).append(',')
@@ -299,6 +373,81 @@ internal class PrologueHerGraphFileStorage(
                 PrologueHerCrypto.encryptText(gson.toJson(bundle))
             )
         }
+    }
+}
+
+/**
+ * Restores persisted Scope graphs on process start / on demand. Corruption or version
+ * mismatch discards only the affected Scope and rebuilds it from authoritative State.
+ */
+internal object PrologueHerMemoryGraphRuntime {
+    suspend fun restore(
+        state: HerState,
+        store: PrologueHerMemoryGraphStore,
+        now: Long = System.currentTimeMillis()
+    ): Map<String, HerScopeMemoryGraph> {
+        val persisted = store.loadValidated().getOrElse { HerMemoryGraphBundle() }.graphs
+        val restored = LinkedHashMap<String, HerScopeMemoryGraph>()
+        for (graph in persisted) {
+            if (PrologueHerMemoryGraph.isUsable(graph, state, graph.scopeId, now)) {
+                restored[graph.scopeId] = graph
+            }
+        }
+        val scopeIds = (state.identity.scopes.map { it.id } + state.memories.map { it.scopeId })
+            .filter { it.isNotBlank() }.distinct()
+        for (scopeId in scopeIds) {
+            if (scopeId in restored) continue
+            val hasActiveMemories = state.memories.any {
+                it.scopeId == scopeId && it.isRetrievableMemory(now)
+            }
+            if (hasActiveMemories) {
+                val rebuilt = PrologueHerMemoryGraph.build(state, scopeId, now)
+                restored[scopeId] = rebuilt
+                store.saveGraph(rebuilt)
+            } else {
+                store.removeScope(scopeId)
+            }
+        }
+        // Drop persisted graphs for scopes that are no longer present.
+        for (graph in persisted) {
+            if (graph.scopeId !in scopeIds && graph.scopeId !in restored) {
+                store.removeScope(graph.scopeId)
+            }
+        }
+        PrologueHerStores.memoryGraphs = restored
+        return restored
+    }
+
+    fun invalidateChanged(state: HerState, now: Long = System.currentTimeMillis()): Set<String> {
+        val current = PrologueHerStores.memoryGraphs
+        val kept = LinkedHashMap<String, HerScopeMemoryGraph>()
+        val removed = LinkedHashSet<String>()
+        for ((scopeId, graph) in current) {
+            if (PrologueHerMemoryGraph.isUsable(graph, state, scopeId, now)) {
+                kept[scopeId] = graph
+            } else {
+                removed += scopeId
+            }
+        }
+        if (removed.isNotEmpty()) PrologueHerStores.memoryGraphs = kept
+        return removed
+    }
+
+    fun graphForRecall(
+        state: HerState,
+        scopeId: String,
+        now: Long = System.currentTimeMillis()
+    ): HerScopeMemoryGraph {
+        val cached = PrologueHerStores.memoryGraphs[scopeId]
+        if (cached != null && PrologueHerMemoryGraph.isUsable(cached, state, scopeId, now)) return cached
+        val rebuilt = PrologueHerMemoryGraph.build(state, scopeId, now)
+        PrologueHerStores.memoryGraphs = PrologueHerStores.memoryGraphs + (scopeId to rebuilt)
+        return rebuilt
+    }
+
+    suspend fun removeScope(scopeId: String) {
+        PrologueHerStores.memoryGraphs = PrologueHerStores.memoryGraphs - scopeId
+        PrologueHerRecallRuntime.clearScope(scopeId)
     }
 }
 
@@ -435,9 +584,7 @@ internal object PrologueHerMemoryRecall {
             val seeds = relevant.mapValues { it.value.coerceIn(0f, 1f) }
             val allowedIds = memories.mapTo(HashSet()) { it.id }
             val graph = graphForScope(scopeId)?.takeIf {
-                it.scopeId == scopeId &&
-                    it.sourceStateRevision == state.stateRevision &&
-                    PrologueHerMemoryGraph.validate(it) == null &&
+                PrologueHerMemoryGraph.isUsable(it, state, scopeId, now) &&
                     it.nodes.all { node -> node.memoryId in allowedIds } &&
                     it.edges.all { edge -> edge.fromMemoryId in allowedIds && edge.toMemoryId in allowedIds }
             }

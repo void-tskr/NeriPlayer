@@ -90,7 +90,10 @@ internal object PrologueHerMemoryV16Migration {
             },
             memoryEvidences = state.memoryEvidences.filter { it.id.isNotBlank() && it.scopeId.isNotBlank() }.map {
                 it.copy(excerpt = it.excerpt.take(HER_MEMORY_EVIDENCE_EXCERPT_MAX))
-            }
+            },
+            memoryErasureTombstones = state.memoryErasureTombstones.filter {
+                it.id.isNotBlank() && it.scopeId.isNotBlank() && it.memoryId.isNotBlank()
+            }.takeLast(200)
         )
     }
 
