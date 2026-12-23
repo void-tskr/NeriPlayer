@@ -160,6 +160,23 @@ def wait_for_text(label: str, timeout: int = 20) -> ET.Element:
     raise RuntimeError(f"timed out waiting for UI text {label!r}; visible={texts(last)[:40] if last is not None else []}")
 
 
+def handle_system_dialogs(report_dir: Path, root: ET.Element | None = None) -> ET.Element:
+    root = root if root is not None else ui_dump(report_dir, "system")
+    for attempt in range(5):
+        visible = texts(root)
+        if not any("isn't responding" in item for item in visible):
+            return root
+        if find_node(root, "Wait") is not None:
+            tap(root, "Wait")
+            log("dismissed system ANR dialog with Wait")
+        elif find_node(root, "Close app") is not None:
+            tap(root, "Close app")
+            log("dismissed system ANR dialog with Close app")
+        time.sleep(2.5)
+        root = ui_dump(report_dir, f"system-{attempt}")
+    return root
+
+
 def complete_onboarding_if_needed(report_dir: Path) -> ET.Element:
     priority = (
         "Enter 序", "进入序", "Skip anyway", "仍然跳过", "还是跳过", "Not now", "暂不", "稍后", "Skip", "跳过",
@@ -170,6 +187,12 @@ def complete_onboarding_if_needed(report_dir: Path) -> ET.Element:
     root = ui_dump(report_dir, "flow-0")
     for index in range(45):
         visible = texts(root)
+        if any("isn't responding" in item for item in visible):
+            root = handle_system_dialogs(report_dir, root)
+            # Bring the app back to foreground after dismissing the launcher ANR.
+            launch_app()
+            root = ui_dump(report_dir, f"flow-{index + 1}")
+            continue
         if any("身心" == item or "角色状态中心" in item for item in visible):
             log("onboarding not needed; status center already visible")
             return root
@@ -284,7 +307,11 @@ def main() -> None:
         verify_sequence(old16, new_apk, "1.6.0 -> 1.7.0")
 
         adb("logcat", "-c", check=False)
+        adb("shell", "am", "force-stop", "com.google.android.apps.nexuslauncher", check=False)
+        adb("shell", "am", "force-stop", "com.google.android.googlesdksetup", check=False)
+        time.sleep(1.0)
         launch_app()
+        root = handle_system_dialogs(REPORT_DIR)
         root = ui_dump(REPORT_DIR, "launch")
         log(f"launch_visible={texts(root)[:60]}")
         screenshot(REPORT_DIR, "01-launch")
@@ -344,6 +371,7 @@ def main() -> None:
             time.sleep(1.5)
             launch_app()
             root = ui_dump(REPORT_DIR, "after-restart")
+            root = handle_system_dialogs(REPORT_DIR, root)
             root = complete_onboarding_if_needed(REPORT_DIR)
             log(f"restart_visible={texts(root)[:60]}")
             for entry_label in ("Her", "她"):
