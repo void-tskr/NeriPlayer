@@ -246,15 +246,20 @@ class PrologueHerStatusScreenshotTest {
     private fun saveScreenshot(name: String) {
         compose.waitForIdle()
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val bytes = ByteArrayOutputStream()
+        assertTrue("screenshot encode failed: $name", bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+        val payload = bytes.toByteArray()
         // Other instrumented tests in the same shard clean filesDir; keep screenshots
-        // in a sibling app-private directory (app_status-screenshots) that survives those
-        // cleanups and is readable by run-as during CI collection.
-        val dir = appContext.getDir("status-screenshots", Context.MODE_PRIVATE).apply { mkdirs() }
-        val file = File(dir, "$name.png")
-        FileOutputStream(file).use { out ->
-            assertTrue("screenshot encode failed: $name", bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+        // in a sibling app-private directory and an external app-specific mirror so CI
+        // collection has two independent paths.
+        val internalDir = appContext.getDir("status-screenshots", Context.MODE_PRIVATE).apply { mkdirs() }
+        val internalFile = File(internalDir, "$name.png")
+        FileOutputStream(internalFile).use { it.write(payload) }
+        appContext.getExternalFilesDir(null)?.let { root ->
+            val externalDir = File(root, "prologue-status-screenshots").apply { mkdirs() }
+            File(externalDir, "$name.png").writeBytes(payload)
         }
-        Log.i("PrologueHerStatusScreenshots", "screenshot=${file.absolutePath} bytes=${file.length()}")
+        Log.i("PrologueHerStatusScreenshots", "screenshot=${internalFile.absolutePath} bytes=${internalFile.length()}")
     }
 
     private fun enterStatusCenter() {
