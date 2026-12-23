@@ -13,8 +13,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.test.assertDoesNotExist
-import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -243,7 +241,8 @@ class PrologueHerStatusCenterComposeTest {
         var surfaceLuminance = 0f
         compose.setContent {
             NeriTheme(driver.dark.value, false, false, "885522", uiStyle = driver.style.value, animateColors = false) {
-                SideEffect { surfaceLuminance = MaterialTheme.colorScheme.surface.luminance() }
+                val surface = MaterialTheme.colorScheme.surface
+                SideEffect { surfaceLuminance = surface.luminance() }
                 StatusHost(driver)
             }
         }
