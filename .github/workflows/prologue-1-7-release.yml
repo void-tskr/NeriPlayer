@@ -1,0 +1,167 @@
+name: Prologue 1.7.0 Formal Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "build: compile and archive unsigned R8 release; verify: install signed release APK on emulator"
+        required: true
+        default: "build"
+        type: choice
+        options:
+          - build
+          - verify
+      asset_tag:
+        description: "Draft release tag containing verified signed APKs for mode=verify"
+        required: false
+        default: "prologue-1.7.0-release-assets"
+        type: string
+  push:
+    branches:
+      - release/prologue-1.7.0
+    paths:
+      - ".github/workflows/prologue-1-7-release.yml"
+      - ".github/scripts/prologue_1_7_release_audit.py"
+      - ".github/scripts/prologue_1_7_release_verify.py"
+      - ".github/scripts/download_draft_release_assets.py"
+      - "app/build.gradle.kts"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prologue-1-7-release-${{ github.ref }}-${{ github.event.inputs.mode || 'build' }}
+  cancel-in-progress: false
+
+jobs:
+  release-build:
+    name: R8 Release build, unit tests and artifact audit
+    if: ${{ github.event_name == 'push' || inputs.mode == 'build' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 140
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Prepare CI Gradle wrapper and repositories
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+
+      - name: Install Android NDK
+        uses: ./.github/actions/android-ndk
+
+      - name: Audit locked release configuration
+        run: |
+          set -euo pipefail
+          mkdir -p release-output
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "package=com.void.prologue"
+            grep -nE 'applicationId =|versionCode =|versionName =|isMinifyEnabled =|isShrinkResources =|proguardFiles' app/build.gradle.kts
+            grep -nE '^-' app/proguard-rules.pro
+            grep -R -nE 'getIdentifier\(' app/src/main/java/com/dsh/unzip app/src/main/java/moe/ouom/neriplayer || true
+          } | tee release-output/configuration-audit.txt
+          grep -q 'applicationId = "com.void.prologue"' app/build.gradle.kts
+          grep -q 'versionCode = 10700' app/build.gradle.kts
+          grep -q 'versionName = "1.7.0"' app/build.gradle.kts
+          grep -q 'isMinifyEnabled = true' app/build.gradle.kts
+          grep -q 'isShrinkResources = true' app/build.gradle.kts
+          grep -q 'proguard-android-optimize.txt' app/build.gradle.kts
+          grep -q 'proguard-rules.pro' app/build.gradle.kts
+
+      - name: Run Prologue unit tests and release tooling tests
+        run: |
+          set -o pipefail
+          mkdir -p release-output/test-results
+          ./gradlew :app:testDebugUnitTest --tests 'com.dsh.unzip.ui.her.*' --no-daemon --stacktrace 2>&1 | tee release-output/prologue-unit-tests.log
+          python3 -B -m unittest discover -s .github/scripts -p 'test_release_artifacts.py' 2>&1 | tee release-output/release-tooling-tests.log
+          cp -R app/build/test-results/testDebugUnitTest release-output/test-results/ 2>/dev/null || true
+
+      - name: Build Release APK with R8 code and resource shrinking
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --no-daemon --warning-mode all --stacktrace 2>&1 | tee release-output/release-build.log
+          apk="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | sort | head -1)"
+          test -n "$apk"
+          cp "$apk" release-output/unsigned-release.apk
+          mkdir -p release-output/r8-mapping
+          cp -R app/build/outputs/mapping/release/. release-output/r8-mapping/
+          find app/build/outputs/logs -maxdepth 2 -type f -name '*release*' -exec cp {} release-output/ 2>/dev/null || true
+          sha256sum release-output/unsigned-release.apk | tee release-output/unsigned-release.sha256
+
+      - name: Audit R8 mapping, resource shrink and APK identity
+        run: |
+          set -euo pipefail
+          apk="$(find release-output -maxdepth 1 -type f -name '*.apk' | sort | head -1)"
+          python3 -B .github/scripts/prologue_1_7_release_audit.py \
+            --apk "$apk" --mapping-dir release-output/r8-mapping --out release-output/release-audit.txt \
+            2>&1 | tee release-output/release-audit-console.log
+          ls -lh release-output/r8-mapping | tee -a release-output/release-audit.txt
+
+      - name: Upload R8 release build and mapping
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: prologue-1.7.0-unsigned-release-r8
+          path: release-output/**
+          if-no-files-found: error
+
+  signed-install-verify:
+    name: Signed APK upgrade install and R8 runtime smoke
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Download signed release and official baseline APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_TAG: ${{ inputs.asset_tag }}
+        run: |
+          set -euo pipefail
+          python3 -B .github/scripts/download_draft_release_assets.py --tag "$ASSET_TAG" --out release-inputs
+          ls -lh release-inputs
+
+      - name: Enable KVM
+        run: |
+          sudo sh -c 'echo "KERNEL==\"kvm\", GROUP=\"kvm\", MODE=\"0666\", OPTIONS+=\"static_node=kvm\"" > /etc/udev/rules.d/99-kvm4all.rules'
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run signed APK upgrade/install and UI smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: >-
+            -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: python3 -B .github/scripts/prologue_1_7_release_verify.py --input-dir release-inputs --report-dir release-verify-output
+
+      - name: Upload signed install verification records
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: prologue-1.7.0-signed-install-verification
+          path: release-verify-output/**
+          if-no-files-found: warn

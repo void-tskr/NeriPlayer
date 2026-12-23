@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Install/upgrade and black-box smoke verification for the signed Prologue 1.7.0 APK."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+PACKAGE = "com.void.prologue"
+REPORT: list[str] = []
+
+
+def log(message: str) -> None:
+    print(message, flush=True)
+    REPORT.append(message)
+
+
+def run(args: list[str], timeout: int = 180, check: bool = True) -> subprocess.CompletedProcess:
+    proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout, errors="replace")
+    if check and proc.returncode != 0:
+        raise RuntimeError(f"command failed ({proc.returncode}): {' '.join(args)}\n{proc.stdout}")
+    return proc
+
+
+def adb(*args: str, timeout: int = 180, check: bool = True) -> subprocess.CompletedProcess:
+    return run(["adb", *args], timeout=timeout, check=check)
+
+
+def shell(command: str, timeout: int = 120, check: bool = True) -> str:
+    return adb("shell", command, timeout=timeout, check=check).stdout
+
+
+def find_sdk_tool(name: str) -> str:
+    import os
+    import shutil
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or "/usr/local/lib/android/sdk"
+    for candidate in sorted(Path(sdk, "build-tools").glob(f"*/{name}"), reverse=True):
+        if candidate.is_file():
+            return str(candidate)
+    found = shutil.which(name)
+    if not found:
+        raise RuntimeError(f"SDK tool not found: {name}")
+    return found
+
+
+def cert_sha256(apk: Path) -> str:
+    output = run([find_sdk_tool("apksigner"), "verify", "--print-certs", str(apk)]).stdout
+    match = re.search(r"Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})", output)
+    if not match:
+        raise RuntimeError(f"no signer certificate in {apk}:\n{output}")
+    if "DOES NOT VERIFY" in output or "Verifies" not in output:
+        raise RuntimeError(f"APK signature verification failed for {apk}:\n{output}")
+    return match.group(1)
+
+
+def badging(apk: Path) -> tuple[str, str, str]:
+    output = run([find_sdk_tool("aapt2"), "dump", "badging", str(apk)]).stdout
+    match = re.search(r"package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", output)
+    if not match:
+        raise RuntimeError(f"cannot parse package metadata from {apk}")
+    return match.groups()  # type: ignore[return-value]
+
+
+def install(apk: Path) -> None:
+    result = adb("install", "-r", str(apk), timeout=240)
+    text = result.stdout
+    log(f"adb install -r {apk.name}: {text.strip()}")
+    if "Success" not in text:
+        raise RuntimeError(f"install failed for {apk.name}: {text}")
+
+
+def package_info() -> dict[str, str]:
+    text = shell(f"dumpsys package {PACKAGE}")
+    info: dict[str, str] = {}
+    for key in ("versionCode", "versionName", "firstInstallTime", "lastUpdateTime"):
+        match = re.search(rf"{key}=([^\s]+)", text)
+        if match:
+            info[key] = match.group(1)
+    return info
+
+
+def ui_dump(report_dir: Path, label: str) -> ET.Element:
+    for attempt in range(8):
+        adb("shell", "uiautomator", "dump", "/sdcard/release_ui.xml", timeout=60, check=False)
+        xml = adb("exec-out", "cat", "/sdcard/release_ui.xml", timeout=60, check=False).stdout
+        if "<hierarchy" in xml:
+            path = report_dir / f"ui-{label}.xml"
+            path.write_text(xml, encoding="utf-8")
+            return ET.fromstring(xml)
+        time.sleep(1.5)
+    raise RuntimeError(f"uiautomator dump failed for {label}")
+
+
+def texts(root: ET.Element) -> list[str]:
+    result: list[str] = []
+    for node in root.iter("node"):
+        for key in ("text", "content-desc"):
+            value = (node.attrib.get(key) or "").strip()
+            if value and value not in result:
+                result.append(value)
+    return result
+
+
+def find_node(root: ET.Element, label: str) -> ET.Element | None:
+    for node in root.iter("node"):
+        values = [(node.attrib.get("text") or "").strip(), (node.attrib.get("content-desc") or "").strip()]
+        if label in values:
+            return node
+    return None
+
+
+def tap(root: ET.Element, label: str) -> None:
+    node = find_node(root, label)
+    if node is None:
+        raise RuntimeError(f"UI element not found: {label}; visible={texts(root)[:40]}")
+    match = re.search(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds", ""))
+    if not match:
+        raise RuntimeError(f"bad bounds for {label}: {node.attrib.get('bounds')}")
+    x1, y1, x2, y2 = map(int, match.groups())
+    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+    time.sleep(1.2)
+
+
+def tap_if_present(root: ET.Element, label: str) -> bool:
+    node = find_node(root, label)
+    if node is None:
+        return False
+    match = re.search(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.attrib.get("bounds", ""))
+    if not match:
+        return False
+    x1, y1, x2, y2 = map(int, match.groups())
+    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+    time.sleep(1.2)
+    return True
+
+
+def screenshot(report_dir: Path, name: str) -> None:
+    proc = subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    if proc.returncode != 0 or not proc.stdout.startswith(b"\x89PNG"):
+        log(f"WARN screenshot failed: {name}")
+        return
+    (report_dir / f"{name}.png").write_bytes(proc.stdout)
+    log(f"screenshot saved: {name}.png ({len(proc.stdout)} bytes)")
+
+
+def wait_for_text(label: str, timeout: int = 20) -> ET.Element:
+    deadline = time.time() + timeout
+    last: ET.Element | None = None
+    while time.time() < deadline:
+        last = ui_dump(REPORT_DIR, "wait")
+        if label in texts(last):
+            return last
+        time.sleep(1.2)
+    raise RuntimeError(f"timed out waiting for UI text {label!r}; visible={texts(last)[:40] if last is not None else []}")
+
+
+def launch_app() -> None:
+    resolved = shell(f"cmd package resolve-activity --brief {PACKAGE}").strip().splitlines()
+    component = resolved[-1].strip() if resolved else ""
+    if "/" not in component:
+        raise RuntimeError(f"cannot resolve launcher activity: {resolved}")
+    log(f"launcher_component={component}")
+    out = adb("shell", "am", "start", "-W", "-n", component, timeout=90).stdout
+    log(out.strip())
+    time.sleep(3)
+
+
+def verify_sequence(apk_old: Path, apk_new: Path, label: str) -> None:
+    log(f"=== upgrade sequence {label}: {apk_old.name} -> {apk_new.name} ===")
+    adb("uninstall", PACKAGE, check=False)
+    install(apk_old)
+    old_info = package_info()
+    log(f"old package info: {old_info}")
+    install(apk_new)
+    new_info = package_info()
+    log(f"new package info: {new_info}")
+    if new_info.get("versionCode") != "10700" or new_info.get("versionName") != "1.7.0":
+        raise RuntimeError(f"unexpected installed version after upgrade: {new_info}")
+    if old_info.get("firstInstallTime") != new_info.get("firstInstallTime"):
+        raise RuntimeError(f"firstInstallTime changed during upgrade, package may have been reinstalled: {old_info} -> {new_info}")
+    log(f"upgrade {label} preserved firstInstallTime")
+
+
+def main() -> None:
+    global REPORT_DIR
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input-dir", type=Path, required=True)
+    parser.add_argument("--report-dir", type=Path, required=True)
+    args = parser.parse_args()
+    REPORT_DIR = args.report_dir
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    input_dir = args.input_dir
+    new_apk = input_dir / "NeriPlayer-1.7.0.apk"
+    old15 = input_dir / "Prologue-1.5.0-official.apk"
+    old16 = input_dir / "NeriPlayer-1.6.0.apk"
+    for path in (new_apk, old15, old16):
+        if not path.is_file():
+            raise SystemExit(f"missing release input: {path}")
+    try:
+        # Static signature/identity checks before installing anything.
+        for path, expected in ((new_apk, ("com.void.prologue", "10700", "1.7.0")), (old15, ("com.void.prologue", "10500", "1.5.0")), (old16, ("com.void.prologue", "10600", "1.6.0"))):
+            name, code, version = badging(path)
+            cert = cert_sha256(path)
+            log(f"apk[{path.name}] package={name} versionCode={code} versionName={version} sha256={hashlib.sha256(path.read_bytes()).hexdigest()} signer_sha256={cert}")
+            if (name, code, version) != expected:
+                raise RuntimeError(f"APK metadata mismatch for {path.name}: {(name, code, version)} != {expected}")
+        cert15 = cert_sha256(old15)
+        cert16 = cert_sha256(old16)
+        cert17 = cert_sha256(new_apk)
+        if not (cert15 == cert16 == cert17):
+            raise RuntimeError(f"signing certificate mismatch: 1.5.0={cert15} 1.6.0={cert16} 1.7.0={cert17}")
+        log(f"signature_compatibility=OK signer_sha256={cert17}")
+
+        # Wait for emulator boot & unlock.
+        adb("wait-for-device", timeout=120)
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            if shell("getprop sys.boot_completed", check=False).strip() == "1":
+                break
+            time.sleep(2)
+        adb("shell", "input", "keyevent", "82")
+        adb("shell", "wm", "dismiss-keyguard", check=False)
+        for command in (
+            "settings put global window_animation_scale 0",
+            "settings put global transition_animation_scale 0",
+            "settings put global animator_duration_scale 0",
+        ):
+            adb("shell", command, check=False)
+
+        verify_sequence(old15, new_apk, "1.5.0 -> 1.7.0")
+        verify_sequence(old16, new_apk, "1.6.0 -> 1.7.0")
+
+        adb("logcat", "-c", check=False)
+        launch_app()
+        root = ui_dump(REPORT_DIR, "launch")
+        log(f"launch_visible={texts(root)[:60]}")
+        screenshot(REPORT_DIR, "01-launch")
+
+        # Prefer the Prologue role entry if the app's home surface exposes it.
+        if find_node(root, "角色") is not None:
+            tap(root, "角色")
+            root = wait_for_text("身心", timeout=25)
+            log("role status center opened")
+            screenshot(REPORT_DIR, "02-status-health")
+            for tab, marker, shot in (
+                ("脑区", "认知状态", "03-status-brain"),
+                ("自我", "自我状态", "04-status-self"),
+                ("记忆", "记忆库", "05-status-memory"),
+            ):
+                tap(root, tab)
+                root = wait_for_text(marker, timeout=20)
+                screenshot(REPORT_DIR, shot)
+                log(f"status tab verified: {tab} ({marker})")
+            # Verify her settings / data portability surface renders without crashing.
+            if find_node(root, "设定") is not None or "设定" in texts(root):
+                tap(root, "设定")
+                root = wait_for_text("导出全部资料", timeout=20)
+                log("her settings/data portability surface visible")
+                screenshot(REPORT_DIR, "06-her-settings")
+            log("black-box role status center smoke PASS")
+        else:
+            log("role entry not present on default launch surface; launch smoke only")
+            if find_node(root, "对话") is not None or "对话" in texts(root):
+                tap(root, "对话")
+                root = ui_dump(REPORT_DIR, "after-chat")
+                log(f"chat_visible={texts(root)[:60]}")
+
+        logcat = adb("logcat", "-d", "-v", "brief", timeout=90, check=False).stdout
+        (REPORT_DIR / "logcat.txt").write_text(logcat, encoding="utf-8")
+        fatal = [line for line in logcat.splitlines() if "FATAL EXCEPTION" in line or "AndroidRuntime: Process: com.void.prologue" in line]
+        if fatal:
+            raise RuntimeError("crash detected in release logcat: " + " | ".join(fatal[:10]))
+        log("no FATAL EXCEPTION observed")
+        log("release install/upgrade/launch verification PASS")
+    except Exception as exc:
+        log(f"release verification failed: {exc}")
+        try:
+            (REPORT_DIR / "logcat-failure.txt").write_text(adb("logcat", "-d", "-v", "brief", check=False).stdout, encoding="utf-8")
+        except Exception:
+            pass
+        raise
+    finally:
+        (REPORT_DIR / "verification.txt").write_text("\n".join(REPORT) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
