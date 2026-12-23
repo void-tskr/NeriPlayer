@@ -7,6 +7,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -88,6 +90,8 @@ class PrologueHerInnerWorldUiTest {
         compose.onAllNodesWithText("她更愿意在安静时把问题慢慢整理清楚")[0].assertExists()
         compose.onNodeWithTag("inner-belief-${projection.beliefs.single().id}").assertExists()
         compose.onNodeWithTag("inner-interest-${projection.interests.single().id}").assertExists()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag("inner-link-list"))
+        compose.waitForIdle()
         compose.onNodeWithTag("inner-link-list").assertExists()
         val link = projection.worldLinks.single()
         compose.onNodeWithTag("inner-link-${link.id}").performClick()
