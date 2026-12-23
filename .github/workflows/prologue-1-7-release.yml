@@ -11,6 +11,7 @@ on:
         options:
           - build
           - verify
+          - full_tests
       asset_tag:
         description: "Draft release tag containing verified signed APKs for mode=verify"
         required: false
@@ -25,6 +26,8 @@ on:
       - ".github/scripts/prologue_1_7_release_verify.py"
       - ".github/scripts/download_draft_release_assets.py"
       - "app/build.gradle.kts"
+      - "app/src/main/java/com/dsh/unzip/ui/her/**"
+      - "app/src/test/java/com/dsh/unzip/ui/her/**"
 
 permissions:
   contents: read
@@ -118,6 +121,79 @@ jobs:
           name: prologue-1.7.0-unsigned-release-r8
           path: release-output/**
           if-no-files-found: error
+
+  full-unit-tests:
+    name: Full repository JVM regression
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'full_tests' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Prepare CI Gradle wrapper and repositories
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+
+      - name: Install Android NDK
+        uses: ./.github/actions/android-ndk
+
+      - name: Run full repository JVM unit tests
+        shell: bash
+        run: |
+          set +e
+          mkdir -p release-verify-output
+          ./gradlew testDebugUnitTest --continue --no-daemon --stacktrace --init-script .github/scripts/jvm_test_diagnostics.init.gradle > release-verify-output/full-unit-tests.log 2>&1
+          echo $? > release-verify-output/full-unit-tests.exit
+          exit 0
+
+      - name: Summarize full repository unit test XML
+        if: always()
+        run: |
+          python3 - <<'PY' | tee release-verify-output/full-unit-tests-summary.txt
+          import glob, xml.etree.ElementTree as ET
+          files = sorted(glob.glob('**/build/test-results/**/TEST-*.xml', recursive=True))
+          tests = failures = errors = skipped = 0
+          failed = []
+          for path in files:
+              root = ET.parse(path).getroot()
+              tests += int(root.attrib.get('tests', 0))
+              failures += int(root.attrib.get('failures', 0))
+              errors += int(root.attrib.get('errors', 0))
+              skipped += int(root.attrib.get('skipped', 0))
+              for case in root.findall('.//testcase'):
+                  bad = case.find('failure')
+                  if bad is None:
+                      bad = case.find('error')
+                  if bad is not None:
+                      failed.append(f"{case.attrib.get('classname','')}.{case.attrib.get('name','')}")
+          print(f"suites={len(files)} tests={tests} failures={failures} errors={errors} skipped={skipped} passed={tests-failures-errors-skipped}")
+          for item in failed:
+              print(f"FAILED: {item}")
+          PY
+
+      - name: Upload full repository test reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: prologue-1.7.0-full-unit-regression
+          path: |
+            release-verify-output/**
+            **/build/test-results/**/*.xml
+          if-no-files-found: warn
 
   signed-install-verify:
     name: Signed APK upgrade install and R8 runtime smoke

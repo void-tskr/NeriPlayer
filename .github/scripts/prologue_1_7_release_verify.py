@@ -294,6 +294,9 @@ def main() -> None:
             tap(root, "角色")
             root = wait_for_text("身心", timeout=25)
             log("role status center opened")
+            visible_health = texts(root)
+            if any("无权查看" in item or item == "不可访问" for item in visible_health):
+                raise RuntimeError(f"fresh status center still reports denied access: {visible_health[:40]}")
             screenshot(REPORT_DIR, "02-status-health")
             for tab, marker, shot in (
                 ("脑区", "认知状态", "03-status-brain"),
@@ -302,6 +305,9 @@ def main() -> None:
             ):
                 tap(root, tab)
                 root = wait_for_text(marker, timeout=20)
+                visible = texts(root)
+                if any("无权查看" in item or item == "不可访问" for item in visible):
+                    raise RuntimeError(f"fresh status tab {tab} reports denied access: {visible[:40]}")
                 screenshot(REPORT_DIR, shot)
                 log(f"status tab verified: {tab} ({marker})")
             # Verify her settings / data portability surface renders without crashing.
