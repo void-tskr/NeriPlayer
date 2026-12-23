@@ -10,6 +10,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
@@ -284,11 +286,18 @@ class PrologueHerStatusScreenshotTest {
             saveScreenshot("status-self-light")
             compose.onNodeWithTag("status-tab-memory").performClick()
             compose.waitUntil(timeoutMillis = 15_000) {
-                compose.onAllNodesWithText("喜欢轻松自然的聊天").fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithText("记忆库").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.waitForIdle()
+            compose.onAllNodes(hasScrollToIndexAction())[1].performScrollToIndex(6)
+            compose.waitUntil(timeoutMillis = 10_000) {
+                compose.onAllNodesWithText("关于某次开心的互动").fetchSemanticsNodes().isNotEmpty()
             }
             compose.waitForIdle()
             saveScreenshot("status-memory-light")
-            compose.onNodeWithTag("status-memory-card-shot-mem-a").performScrollTo().performClick()
+            compose.onAllNodes(hasScrollToIndexAction())[1].performScrollToIndex(9)
+            compose.waitForIdle()
+            compose.onNodeWithTag("status-memory-card-shot-mem-a").performClick()
             compose.waitUntil(timeoutMillis = 10_000) {
                 compose.onAllNodesWithText("记忆详情").fetchSemanticsNodes().isNotEmpty()
             }
@@ -320,9 +329,12 @@ class PrologueHerStatusScreenshotTest {
             enterStatusCenter()
             compose.onNodeWithTag("status-tab-memory").performClick()
             compose.waitUntil(timeoutMillis = 15_000) {
-                compose.onAllNodesWithText("喜欢轻松自然的聊天").fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithText("记忆库").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithTag("status-memory-card-shot-mem-a").performScrollTo().performClick()
+            compose.waitForIdle()
+            compose.onAllNodes(hasScrollToIndexAction())[1].performScrollToIndex(9)
+            compose.waitForIdle()
+            compose.onNodeWithTag("status-memory-card-shot-mem-a").performClick()
             compose.waitUntil(timeoutMillis = 10_000) {
                 compose.onAllNodesWithText("记忆详情").fetchSemanticsNodes().isNotEmpty()
             }
@@ -372,7 +384,12 @@ class PrologueHerStatusScreenshotTest {
             saveScreenshot("status-self-dark")
             compose.onNodeWithTag("status-tab-memory").performClick()
             compose.waitUntil(timeoutMillis = 15_000) {
-                compose.onAllNodesWithText("喜欢轻松自然的聊天").fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithText("记忆库").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.waitForIdle()
+            compose.onAllNodes(hasScrollToIndexAction())[1].performScrollToIndex(6)
+            compose.waitUntil(timeoutMillis = 10_000) {
+                compose.onAllNodesWithText("关于某次开心的互动").fetchSemanticsNodes().isNotEmpty()
             }
             compose.waitForIdle()
             saveScreenshot("status-memory-dark")
