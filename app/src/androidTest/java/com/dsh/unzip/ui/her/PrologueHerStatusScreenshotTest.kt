@@ -9,6 +9,8 @@ import android.graphics.Paint
 import android.graphics.Shader
 import android.util.Base64
 import android.util.Log
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -271,7 +273,9 @@ class PrologueHerStatusScreenshotTest {
         try {
             compose.setContent {
                 NeriTheme(false, false, false, "885522", uiStyle = UiStyle.Material, animateColors = false) {
-                    PrologueHerScreen(onExit = {})
+                    Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        PrologueHerScreen(onExit = {})
+                    }
                 }
             }
             enterStatusCenter()
@@ -327,7 +331,9 @@ class PrologueHerStatusScreenshotTest {
         try {
             compose.setContent {
                 NeriTheme(false, false, false, "885522", uiStyle = UiStyle.Material, animateColors = false) {
-                    PrologueHerScreen(onExit = {})
+                    Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        PrologueHerScreen(onExit = {})
+                    }
                 }
             }
             enterStatusCenter()
@@ -369,7 +375,9 @@ class PrologueHerStatusScreenshotTest {
         try {
             compose.setContent {
                 NeriTheme(false, true, false, "885522", uiStyle = UiStyle.Material, animateColors = false) {
-                    PrologueHerScreen(onExit = {})
+                    Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        PrologueHerScreen(onExit = {})
+                    }
                 }
             }
             enterStatusCenter()
