@@ -1956,7 +1956,7 @@ internal class PrologueHerStateCoordinator(
             newState.identity.globalEpoch,
             current.identity.globalEpoch + 1L
         )
-        val scopedNewState = PrologueHerScopeIntegrity.isolateUnresolvedScopes(newState)
+        val scopedNewState = newState.isolateUnresolvedScopes()
         scopedNewState.scopeIntegrityFailure()?.let { failure ->
             return@withLock HerStateCommitResult.PermissionDenied("scope integrity failed: $failure")
         }

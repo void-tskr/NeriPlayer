@@ -6,7 +6,7 @@ package com.dsh.unzip.ui.her
  */
 internal object PrologueHerMemoryV16Migration {
     fun normalize(rawState: HerState): HerState {
-        val state = PrologueHerScopeIntegrity.isolateUnresolvedScopes(rawState)
+        val state = rawState.isolateUnresolvedScopes()
         val normalizedMemories = state.memories.mapNotNull { memory ->
             if (memory.id.isBlank()) return@mapNotNull null
             val rawLifecycle = nullableString(memory.lifecycle)
