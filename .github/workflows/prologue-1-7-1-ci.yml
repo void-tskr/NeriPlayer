@@ -108,22 +108,7 @@ jobs:
           set +e
           ./gradlew testDebugUnitTest --continue --no-daemon --stacktrace --init-script .github/scripts/jvm_test_diagnostics.init.gradle > release-verify-output/full-unit-tests.log 2>&1
           echo $? > release-verify-output/full-unit-tests.exit
-          python3 - <<'PYEOF'
-import glob, xml.etree.ElementTree as ET
-s=t=f=e=sk=0
-failed=[]
-for p in glob.glob('**/build/test-results/testDebugUnitTest/*.xml', recursive=True):
-    r=ET.parse(p).getroot()
-    s+=int(r.attrib.get('tests',0)); f+=int(r.attrib.get('failures',0)); e+=int(r.attrib.get('errors',0)); sk+=int(r.attrib.get('skipped',0))
-    for tc in r.iter('testcase'):
-        if tc.find('failure') is not None or tc.find('error') is not None:
-            failed.append(tc.attrib.get('classname','')+'.'+tc.attrib.get('name',''))
-t=s
-with open('release-verify-output/full-unit-tests-summary.txt','w') as out:
-    out.write(f'suites={len(glob.glob("**/build/test-results/testDebugUnitTest/*.xml", recursive=True))} tests={t} failures={f} errors={e} skipped={sk} passed={t-f-e-sk}\n')
-    for x in sorted(failed): out.write('FAILED: '+x+'\n')
-PYEOF
-          cat release-verify-output/full-unit-tests-summary.txt | head -40
+          python3 .github/scripts/prologue_1_7_1_test_summary.py release-verify-output/full-unit-tests-summary.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
