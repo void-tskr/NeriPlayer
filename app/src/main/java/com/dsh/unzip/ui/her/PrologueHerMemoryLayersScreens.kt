@@ -648,7 +648,7 @@ internal fun HerMemoryDetailContent(
 }
 
 @Composable
-private fun HerMemoryEvidenceTraceCard(
+internal fun HerMemoryEvidenceTraceCard(
     detail: HerMemoryDetailUi,
     state: HerState
 ) {

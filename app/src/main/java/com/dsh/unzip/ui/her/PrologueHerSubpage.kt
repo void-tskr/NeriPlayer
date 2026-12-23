@@ -399,7 +399,8 @@ private fun HerPersonaPage(controller: PrologueHerController) {
                         style = style.trim(),
                         boundaries = boundaries.trim(),
                         relationship = relationship.trim(),
-                        avatarBase64 = controller.state.persona.avatarBase64
+                        avatarBase64 = controller.state.persona.avatarBase64,
+                        portraitBase64 = controller.state.persona.portraitBase64
                     )
                 )
                 Toast.makeText(context, "人格已保存", Toast.LENGTH_SHORT).show()

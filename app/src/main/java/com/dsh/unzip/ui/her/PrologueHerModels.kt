@@ -44,7 +44,9 @@ internal data class HerPersona(
     /** 角色级通用关系原则；旧 relationship 保留为 legacy。 */
     val relationshipPrinciples: String = "",
     /** 自定义头像：压缩后的 JPEG Base64；空 = 用名字首字。 */
-    val avatarBase64: String = ""
+    val avatarBase64: String = "",
+    /** 角色主页可替换立绘：压缩后的 JPEG Base64；空 = 回退为头像或名字首字。 */
+    val portraitBase64: String = ""
 )
 
 /** 1.3.0 的旧样本格式，只作为迁移 DTO 保留。 */

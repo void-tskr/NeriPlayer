@@ -121,6 +121,14 @@ internal fun PrologueHerScreen(
     val memoryQueryState = rememberSaveable { mutableStateOf("") }
     val memoryKindState = rememberSaveable { mutableStateOf(HER_MEMORY_FILTER_ALL) }
     val memoryStatusState = rememberSaveable { mutableStateOf(HER_MEMORY_FILTER_ALL) }
+    var statusModuleIndex by rememberSaveable { mutableIntStateOf(HerStatusModule.HEALTH.ordinal) }
+    var statusQuery by rememberSaveable { mutableStateOf("") }
+    var statusKind by rememberSaveable { mutableStateOf(HER_MEMORY_FILTER_ALL) }
+    var statusLayer by rememberSaveable { mutableStateOf(HER_STATUS_LAYER_ALL) }
+    var statusMemoryStatus by rememberSaveable { mutableStateOf(HER_MEMORY_FILTER_ALL) }
+    var statusMemoryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var statusLimit by rememberSaveable { mutableIntStateOf(HER_STATUS_MEMORY_PAGE_SIZE) }
+    val statusViewModel = remember { PrologueHerStatusViewModel() }
     var confirmClear by remember { mutableStateOf(false) }
     val tab = HerTab.entries.getOrElse(tabIndex) { HerTab.Chat }
     val imeVisible = WindowInsets.isImeVisible
@@ -172,6 +180,14 @@ internal fun PrologueHerScreen(
         memoryQueryState.value = ""
         memoryKindState.value = HER_MEMORY_FILTER_ALL
         memoryStatusState.value = HER_MEMORY_FILTER_ALL
+        statusModuleIndex = HerStatusModule.HEALTH.ordinal
+        statusQuery = ""
+        statusKind = HER_MEMORY_FILTER_ALL
+        statusLayer = HER_STATUS_LAYER_ALL
+        statusMemoryStatus = HER_MEMORY_FILTER_ALL
+        statusMemoryId = null
+        statusLimit = HER_STATUS_MEMORY_PAGE_SIZE
+        statusViewModel.clear()
         confirmClear = false
     }
     LaunchedEffect(controller.loaded, controller.state.settings.backgroundEnabled) {
@@ -204,6 +220,7 @@ internal fun PrologueHerScreen(
             Column(Modifier.fillMaxSize()) {
                 HerHeader(
                     controller = controller,
+                    tab = tab,
                     name = controller.state.persona.name.ifBlank { "她" },
                     onBack = onExit,
                     showClear = tab == HerTab.Chat && controller.state.messages.isNotEmpty(),
@@ -223,9 +240,31 @@ internal fun PrologueHerScreen(
                                 subpage = "ai"
                             }
                         )
-                        HerTab.Space -> HerSpaceTab(
+                        HerTab.Space -> HerCharacterStatusCenter(
                             controller = controller,
-                            onOpenDiaryArchive = { subpage = "diary" }
+                            selectedModule = HerStatusModule.entries.getOrElse(statusModuleIndex) { HerStatusModule.HEALTH },
+                            onSelectModule = { statusModuleIndex = it.ordinal },
+                            query = statusQuery,
+                            onQueryChange = { statusQuery = it; statusLimit = HER_STATUS_MEMORY_PAGE_SIZE },
+                            kind = statusKind,
+                            onKindChange = { statusKind = it; statusLimit = HER_STATUS_MEMORY_PAGE_SIZE },
+                            layer = statusLayer,
+                            onLayerChange = {
+                                statusLayer = it
+                                if (it == HER_MEMORY_LAYER_L0) statusMemoryStatus = HER_MEMORY_FILTER_ALL
+                                statusLimit = HER_STATUS_MEMORY_PAGE_SIZE
+                            },
+                            status = statusMemoryStatus,
+                            onStatusChange = { statusMemoryStatus = it; statusLimit = HER_STATUS_MEMORY_PAGE_SIZE },
+                            selectedMemoryId = statusMemoryId,
+                            onSelectMemory = { statusMemoryId = it },
+                            limit = statusLimit,
+                            onLoadMore = {
+                                statusLimit = (statusLimit + HER_STATUS_MEMORY_PAGE_SIZE).coerceAtMost(500)
+                            },
+                            viewModel = statusViewModel,
+                            onOpenDiaryArchive = { subpage = "diary" },
+                            onOpenPersona = { subpage = "persona" }
                         )
                         HerTab.Memory -> HerMemoryTab(
                             controller = controller,
@@ -281,6 +320,7 @@ internal fun PrologueHerScreen(
 @Composable
 private fun HerHeader(
     controller: PrologueHerController,
+    tab: HerTab,
     name: String,
     onBack: () -> Unit,
     showClear: Boolean,
@@ -290,6 +330,7 @@ private fun HerHeader(
     val colors = MaterialTheme.colorScheme
     val configured = PrologueHerAi.isConfigured(controller.state)
     val status = when {
+        tab == HerTab.Space -> "角色状态中心 · 此刻与内在"
         controller.streaming -> "正在想…"
         controller.busyLabel != null -> controller.busyLabel!!
         !configured -> "未开启"

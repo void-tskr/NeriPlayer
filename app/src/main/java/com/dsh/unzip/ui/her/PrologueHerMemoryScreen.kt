@@ -989,12 +989,13 @@ internal fun MemoryMetaRow(label: String, value: String) {
 }
 
 @Composable
-private fun HerMemoryDialog(
+internal fun HerMemoryDialog(
     memory: HerMemory,
     isNew: Boolean,
     onDismiss: () -> Unit,
     onSave: (String, String, Int, Boolean) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    deleteLabel: String = "撤销记忆"
 ) {
     val colors = MaterialTheme.colorScheme
     var content by remember(memory.id) { mutableStateOf(memory.content) }
@@ -1066,7 +1067,7 @@ private fun HerMemoryDialog(
         },
         neutralButton = if (!isNew) {
             {
-                TextButton(onClick = onDelete) { Text("撤销记忆", color = colors.error) }
+                TextButton(onClick = onDelete) { Text(deleteLabel, color = colors.error) }
             }
         } else null,
         dismissButton = {

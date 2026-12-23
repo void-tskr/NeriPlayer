@@ -613,15 +613,21 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
-    fun savePersona(persona: HerPersona) {
+    fun savePersona(
+        persona: HerPersona,
+        onResult: (HerStateCommitResult) -> Unit = {}
+    ) {
         scope.launch {
             val access = localAccess()
             if (access == null) {
-                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主管理权限不可用"))
+                val denied = HerStateCommitResult.PermissionDenied("本地业主管理权限不可用")
+                handleCommitResult(denied)
+                onResult(denied)
                 return@launch
             }
             val result = coordinator.updatePersona(access, "savePersona") { persona }
             handleCommitResult(result)
+            onResult(result)
         }
     }
 
@@ -809,25 +815,40 @@ internal class PrologueHerController(context: Context) {
     }
 
     /** Hard erasure: removes the memory and all direct/derived references and backups. */
-    fun eraseMemoryPermanently(id: String) {
+    fun eraseMemoryPermanently(
+        id: String,
+        onResult: (HerStateCommitResult) -> Unit = {}
+    ) {
         scope.launch {
             val access = localAccess()
             if (access == null) {
-                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
+                val denied = HerStateCommitResult.PermissionDenied("本地业主读取权限不可用")
+                handleCommitResult(denied)
+                onResult(denied)
                 return@launch
             }
-            handleCommitResult(coordinator.eraseMemory(access, id, "user_erasure"))
+            val result = coordinator.eraseMemory(access, id, "user_erasure")
+            handleCommitResult(result)
+            onResult(result)
         }
     }
 
-    fun confirmMemory(id: String, confirmed: Boolean) {
+    fun confirmMemory(
+        id: String,
+        confirmed: Boolean,
+        onResult: (HerStateCommitResult) -> Unit = {}
+    ) {
         scope.launch {
             val access = localAccess()
             if (access == null) {
-                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
+                val denied = HerStateCommitResult.PermissionDenied("本地业主读取权限不可用")
+                handleCommitResult(denied)
+                onResult(denied)
                 return@launch
             }
-            handleCommitResult(memoryManager.confirmMemory(access, id, confirmed))
+            val result = memoryManager.confirmMemory(access, id, confirmed)
+            handleCommitResult(result)
+            onResult(result)
         }
     }
 
@@ -836,15 +857,20 @@ internal class PrologueHerController(context: Context) {
         content: String,
         kind: String,
         importance: Int,
-        confirmed: Boolean = true
+        confirmed: Boolean = true,
+        onResult: (HerStateCommitResult) -> Unit = {}
     ) {
         scope.launch {
             val access = localAccess()
             if (access == null) {
-                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
+                val denied = HerStateCommitResult.PermissionDenied("本地业主读取权限不可用")
+                handleCommitResult(denied)
+                onResult(denied)
                 return@launch
             }
-            handleCommitResult(memoryManager.updateMemory(access, id, content, kind, importance, confirmed))
+            val result = memoryManager.updateMemory(access, id, content, kind, importance, confirmed)
+            handleCommitResult(result)
+            onResult(result)
         }
     }
 

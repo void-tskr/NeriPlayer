@@ -22,11 +22,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -72,7 +74,7 @@ internal object PrologueHerDockAnchor {
 
 internal enum class HerTab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     Chat("对话", Icons.Outlined.ChatBubbleOutline, Icons.Filled.ChatBubble),
-    Space("空间", Icons.Outlined.MenuBook, Icons.Filled.MenuBook),
+    Space("角色", Icons.Outlined.Person, Icons.Filled.Person),
     Memory("记忆", Icons.Outlined.FormatQuote, Icons.Filled.FormatQuote),
     Settings("设定", Icons.Outlined.Tune, Icons.Filled.Tune)
 }
