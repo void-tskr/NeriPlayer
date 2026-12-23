@@ -102,7 +102,7 @@ class PrologueHerStatusScreenshotTest {
             importance = 3, confidence = 0.82f, userConfirmed = false, scopeId = scope.id,
             sourceMessageIds = listOf("shot-msg-2"), sourceChannelId = channel.id,
             sourceConversationId = channel.id, layer = HER_MEMORY_LAYER_L1,
-            lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE, provenanceStatus = HER_PROVENANCE_AVAILABLE,
+            lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE, provenanceStatus = HER_PROVENANCE_UNAVAILABLE,
             createdAt = now - 30_000, updatedAt = now - 8_000
         )
         val memC = HerMemory(
