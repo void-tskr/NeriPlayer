@@ -110,7 +110,8 @@ class PrologueHerStatusUiTest {
             emotion = scope.emotion.copy(ruminationLoad = 0f, pent = emptyMap()),
             selfModel = scope.selfModel.copy(
                 knowledge = HerKnowledgeCalibration(),
-                predictions = emptyList()
+                predictions = emptyList(),
+                conflicts = emptyList()
             )
         )
         val fullState = fixture.state.copy(

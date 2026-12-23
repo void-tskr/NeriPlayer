@@ -252,11 +252,15 @@ class PrologueHerStatusCenterComposeTest {
         assertTrue(compose.onAllNodesWithText("困意").fetchSemanticsNodes().isNotEmpty())
         compose.onNodeWithText("当前时段").assertExists()
         val lightLuminance = surfaceLuminance
-        driver.dark.value = true
+        compose.runOnIdle { driver.dark.value = true }
         compose.waitForIdle()
-        assertTrue("dark surface should be darker", surfaceLuminance < lightLuminance)
+        val darkLuminance = surfaceLuminance
+        assertTrue(
+            "dark surface should be darker (light=$lightLuminance dark=$darkLuminance)",
+            darkLuminance < lightLuminance
+        )
         compose.onNodeWithText("身心状态").assertExists()
-        driver.style.value = UiStyle.Clean
+        compose.runOnIdle { driver.style.value = UiStyle.Clean }
         compose.waitForIdle()
         compose.onNodeWithText("身心状态").assertExists()
 
@@ -386,7 +390,7 @@ class PrologueHerStatusCenterComposeTest {
         setStatus(driver)
         compose.onNodeWithTag("status-tab-memory").performClick()
         compose.waitForIdle()
-        driver.searchFailure.value = true
+        compose.runOnIdle { driver.searchFailure.value = true }
         compose.waitForIdle()
         compose.onNodeWithText("加载记忆失败：模拟读取失败").assertExists()
         compose.onNodeWithText("重试").performClick()
