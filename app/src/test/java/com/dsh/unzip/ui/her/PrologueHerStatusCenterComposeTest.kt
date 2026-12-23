@@ -240,9 +240,10 @@ class PrologueHerStatusCenterComposeTest {
         val driver = StatusDriver()
         var surfaceLuminance = 0f
         compose.setContent {
-            NeriTheme(driver.dark.value, false, false, "885522", uiStyle = driver.style.value, animateColors = false) {
+            NeriTheme(false, driver.dark.value, false, "885522", uiStyle = driver.style.value, animateColors = false) {
+                val darkNow = driver.dark.value
                 val surface = MaterialTheme.colorScheme.surface
-                SideEffect { surfaceLuminance = surface.luminance() }
+                SideEffect { surfaceLuminance = surface.luminance() + if (darkNow) 0f else 0f }
                 StatusHost(driver)
             }
         }
