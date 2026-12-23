@@ -10,6 +10,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -295,6 +297,45 @@ class PrologueHerStatusScreenshotTest {
             compose.onNodeWithText("来源追踪").performScrollTo()
             compose.waitForIdle()
             saveScreenshot("status-memory-source-light")
+        } finally {
+            runBlocking {
+                runCatching {
+                    PrologueHerStore.saveState(
+                        appContext, PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun editMemoryFromStatusCenterDetailUpdatesRealAppState() {
+        installFixture()
+        try {
+            compose.setContent {
+                NeriTheme(false, false, false, "885522", uiStyle = UiStyle.Material, animateColors = false) {
+                    PrologueHerScreen(onExit = {})
+                }
+            }
+            enterStatusCenter()
+            compose.onNodeWithTag("status-tab-memory").performClick()
+            compose.waitUntil(timeoutMillis = 15_000) {
+                compose.onAllNodesWithText("喜欢轻松自然的聊天").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("status-memory-card-shot-mem-a").performScrollTo().performClick()
+            compose.waitUntil(timeoutMillis = 10_000) {
+                compose.onAllNodesWithText("记忆详情").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("编辑").performScrollTo().performClick()
+            compose.waitUntil(timeoutMillis = 10_000) {
+                compose.onAllNodesWithText("编辑记忆").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(hasSetTextAction()).performTextReplacement("喜欢自然亲近的聊天，也喜欢被认真回应。")
+            compose.onNodeWithText("保存").performClick()
+            compose.waitUntil(timeoutMillis = 10_000) {
+                compose.onAllNodesWithText("喜欢自然亲近的聊天，也喜欢被认真回应。", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
         } finally {
             runBlocking {
                 runCatching {

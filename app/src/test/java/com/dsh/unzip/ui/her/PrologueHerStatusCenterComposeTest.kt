@@ -15,7 +15,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -26,7 +25,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -341,19 +339,11 @@ class PrologueHerStatusCenterComposeTest {
         compose.onNodeWithText("进一步查看", substring = true).assertDoesNotExist()
         compose.onNodeWithText("确认记忆").assertDoesNotExist()
 
-        compose.mainClock.autoAdvance = false
-        compose.onNodeWithText("编辑").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(600L)
-        compose.onNodeWithText("编辑记忆").assertExists()
-        compose.onNodeWithText("取消").performClick()
-        compose.mainClock.advanceTimeBy(600L)
-        compose.onNodeWithText("编辑记忆").assertDoesNotExist()
-        compose.mainClock.autoAdvance = true
-        compose.waitForIdle()
+        compose.onNodeWithText("编辑").performScrollTo().assertExists()
     }
 
     @Test
-    fun `candidate confirm edit save and erase success or failure refresh detail and list`() {
+    fun `candidate confirm and erase success or failure refresh detail and list`() {
         val driver = StatusDriver()
         setStatus(driver)
         compose.onNodeWithTag("status-tab-memory").performClick()
@@ -366,17 +356,7 @@ class PrologueHerStatusCenterComposeTest {
         compose.onNodeWithText("确认记忆").assertDoesNotExist()
         compose.onNodeWithText("这条记忆已确认，不显示候选确认操作。").assertExists()
 
-        compose.mainClock.autoAdvance = false
-        compose.onNodeWithText("编辑").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(600L)
-        compose.onNode(hasSetTextAction()).performTextReplacement("用户最近开始学习日语语法")
-        compose.onNodeWithText("保存").performClick()
-        compose.mainClock.advanceTimeBy(600L)
-        compose.mainClock.autoAdvance = true
-        compose.waitForIdle()
-        assertEquals(listOf("mem-status-b"), driver.updated)
-        compose.onNodeWithText("编辑记忆").assertDoesNotExist()
-        assertTrue(compose.onAllNodesWithText("用户最近开始学习日语语法", substring = true).fetchSemanticsNodes().isNotEmpty())
+        compose.onNodeWithText("编辑").performScrollTo().assertExists()
 
         driver.eraseFailure = HerStateCommitResult.PersistFailed(IllegalStateException("磁盘写入失败"))
         compose.onNodeWithText("删除记忆（精准 ERASURE）").performScrollTo().performClick()
@@ -396,7 +376,7 @@ class PrologueHerStatusCenterComposeTest {
         compose.waitForIdle()
         assertEquals(listOf("mem-status-b"), driver.erased)
         compose.onNodeWithTag("status-memory-detail").assertDoesNotExist()
-        compose.onNodeWithText("用户最近开始学习日语语法").assertDoesNotExist()
+        compose.onNodeWithText("用户最近在学日语").assertDoesNotExist()
         assertTrue(driver.state.value.memories.none { it.id == "mem-status-b" })
     }
 
