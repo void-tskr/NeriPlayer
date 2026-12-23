@@ -36,6 +36,9 @@ jobs:
       ROBOLECTRIC_DEPENDENCY_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2/
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -46,6 +49,20 @@ jobs:
           path: ~/.m2/repository/org/robolectric/android-all-instrumented
           key: robolectric-android-sdks-v1-${{ hashFiles('gradle/libs.versions.toml', 'build-logic/convention/src/main/kotlin/Version.kt', '**/src/test/resources/robolectric.properties') }}
           restore-keys: robolectric-android-sdks-v1-
+      - name: Install Android NDK
+        run: |
+          version=$(sed -n 's/.*const val defaultNdkVersion = "\([^"]*\)".*/\1/p' build-logic/convention/src/main/kotlin/Version.kt)
+          if [ -z "$version" ]; then
+            echo "::error::defaultNdkVersion not found in build-logic/convention/src/main/kotlin/Version.kt"
+            exit 1
+          fi
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          ndk_dir="$sdk/ndk/$version"
+          if [ ! -d "$ndk_dir" ]; then
+            yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$version" >/dev/null
+          fi
+          echo "ANDROID_NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ndk_dir" >> "$GITHUB_ENV"
       - name: Prepare Gradle wrapper/mirror
         run: |
           chmod +x gradlew
