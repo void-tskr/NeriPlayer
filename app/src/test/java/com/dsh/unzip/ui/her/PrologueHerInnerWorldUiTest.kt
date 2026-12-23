@@ -96,9 +96,9 @@ class PrologueHerInnerWorldUiTest {
         val link = projection.worldLinks.single()
         compose.onNodeWithTag("inner-link-${link.id}").performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag("inner-link-detail-${link.id}").assertExists()
-        compose.onNodeWithText("关系类型：derived_from").assertExists()
-        compose.onNodeWithText("证据：MEMORY · mem-a").assertExists()
+        compose.onNodeWithTag("inner-link-detail-${link.id}", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("关系类型：derived_from", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("证据：MEMORY · mem-a", useUnmergedTree = true).assertExists()
     }
 
     @Test
