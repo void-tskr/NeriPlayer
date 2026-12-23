@@ -162,7 +162,8 @@ def wait_for_text(label: str, timeout: int = 20) -> ET.Element:
 
 def complete_onboarding_if_needed(report_dir: Path) -> ET.Element:
     priority = (
-        "Enter 序", "进入序", "Continue anyway", "仍然继续",
+        "Enter 序", "进入序", "Not now", "暂不", "稍后", "Skip", "跳过",
+        "Continue anyway", "仍然继续",
         "I have read and agree", "我已阅读并同意",
         "Continue", "继续",
     )
