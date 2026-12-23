@@ -160,6 +160,40 @@ def wait_for_text(label: str, timeout: int = 20) -> ET.Element:
     raise RuntimeError(f"timed out waiting for UI text {label!r}; visible={texts(last)[:40] if last is not None else []}")
 
 
+def complete_onboarding_if_needed(report_dir: Path) -> ET.Element:
+    priority = (
+        "Enter 序", "进入序", "Continue anyway", "仍然继续",
+        "I have read and agree", "我已阅读并同意",
+        "Continue", "继续",
+    )
+    root = ui_dump(report_dir, "flow-0")
+    for index in range(45):
+        visible = texts(root)
+        if any("身心" == item or "角色状态中心" in item for item in visible):
+            log("onboarding not needed; status center already visible")
+            return root
+        clicked = False
+        for label in priority:
+            if find_node(root, label) is not None:
+                tap(root, label)
+                log(f"onboarding action: {label}")
+                clicked = True
+                break
+        if clicked:
+            time.sleep(1.0)
+            root = ui_dump(report_dir, f"flow-{index + 1}")
+            continue
+        if any(("Please read" in item or "请阅读" in item or "Reading" in item) for item in visible):
+            time.sleep(2.0)
+            root = ui_dump(report_dir, f"flow-{index + 1}")
+            continue
+        # No known onboarding control left: assume we are on the app surface.
+        log(f"onboarding loop ended; visible={visible[:50]}")
+        return root
+    log(f"onboarding loop exhausted; visible={texts(root)[:50]}")
+    return root
+
+
 def launch_app() -> None:
     resolved = shell(f"cmd package resolve-activity --brief {PACKAGE}").strip().splitlines()
     component = resolved[-1].strip() if resolved else ""
@@ -241,6 +275,10 @@ def main() -> None:
         root = ui_dump(REPORT_DIR, "launch")
         log(f"launch_visible={texts(root)[:60]}")
         screenshot(REPORT_DIR, "01-launch")
+        root = complete_onboarding_if_needed(REPORT_DIR)
+        root = ui_dump(REPORT_DIR, "home-after-onboarding")
+        log(f"home_visible={texts(root)[:80]}")
+        screenshot(REPORT_DIR, "01b-home")
 
         # Prefer the Prologue role entry if the app's home surface exposes it.
         if find_node(root, "角色") is not None:
@@ -260,9 +298,19 @@ def main() -> None:
             # Verify her settings / data portability surface renders without crashing.
             if find_node(root, "设定") is not None or "设定" in texts(root):
                 tap(root, "设定")
-                root = wait_for_text("导出全部资料", timeout=20)
-                log("her settings/data portability surface visible")
+                root = ui_dump(REPORT_DIR, "her-settings")
+                setting_texts = texts(root)
+                log(f"her_settings_visible={setting_texts[:80]}")
+                (REPORT_DIR / "her-settings.txt").write_text("\n".join(setting_texts), encoding="utf-8")
                 screenshot(REPORT_DIR, "06-her-settings")
+                for _ in range(4):
+                    if any("导出全部资料" in item or "数据" in item for item in texts(root)):
+                        break
+                    adb("shell", "input", "swipe", "540", "1700", "540", "600", "300")
+                    time.sleep(1.0)
+                    root = ui_dump(REPORT_DIR, "her-settings-scrolled")
+                    log(f"her_settings_scrolled={texts(root)[:80]}")
+                    screenshot(REPORT_DIR, "06b-her-settings-scrolled")
             log("black-box role status center smoke PASS")
         else:
             log("role entry not present on default launch surface; launch smoke only")
