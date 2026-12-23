@@ -1980,18 +1980,36 @@ internal class PrologueHerStateCoordinator(
     private suspend fun loadLocked(): HerStateReadResult {
         if (loaded) return loadResult ?: HerStateReadResult.NotFound
         val result = storage.load()
-        loadResult = result
-        state = when (result) {
-            is HerStateReadResult.Success -> result.state
-            HerStateReadResult.NotFound -> PrologueHerStateFactory.newLocalState()
+        val effectiveResult = when (result) {
+            is HerStateReadResult.Success -> {
+                state = result.state
+                result
+            }
+            HerStateReadResult.NotFound -> {
+                // First launch has no authoritative state yet. Bootstrap the local owner,
+                // private scope, local channel and binding once, then persist that identity
+                // before exposing it so a restart cannot mint a different local identity.
+                val initial = PrologueHerStateFactory.newLocalState()
+                state = initial
+                val persisted = withContext(NonCancellable) { storage.save(initial) }
+                if (persisted.isSuccess) {
+                    HerStateReadResult.Success(initial)
+                } else {
+                    HerStateReadResult.NotFound
+                }
+            }
             is HerStateReadResult.DecryptionFailed,
             is HerStateReadResult.JsonParseFailed,
             is HerStateReadResult.Corrupted,
             is HerStateReadResult.UnsupportedVersion,
-            is HerStateReadResult.MigrationFailed -> null
+            is HerStateReadResult.MigrationFailed -> {
+                state = null
+                result
+            }
         }
+        loadResult = effectiveResult
         loaded = true
-        return result
+        return effectiveResult
     }
 }
 

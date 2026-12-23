@@ -107,7 +107,10 @@ internal class PrologueHerController(context: Context) {
             val readable = result is HerStateReadResult.Success || result is HerStateReadResult.NotFound
             state = when (result) {
                 is HerStateReadResult.Success -> result.state
-                HerStateReadResult.NotFound -> HerState()
+                // A missing store is represented by the coordinator's bootstrapped local
+                // state. Mirror that same snapshot instead of discarding its identity.
+                HerStateReadResult.NotFound ->
+                    (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: HerState()
                 else -> HerState()
             }
             if (!readable) {
