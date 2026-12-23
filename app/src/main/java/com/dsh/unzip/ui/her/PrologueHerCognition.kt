@@ -15,10 +15,16 @@ internal object PrologueHerCognition {
 
     internal fun normalize(state: HerState): HerState {
         val current = state.cognition
+        @Suppress("USELESS_CAST")
         val scopes = current.scopes.mapNotNull { (scopeId, raw) ->
             val id = scopeId.trim()
-            if (id.isBlank()) null
-            else id to PrologueHerCognitionEngine.normalizeScope(raw.copy(scopeId = id))
+            if (id.isBlank()) null else {
+                val rawWorld = raw.innerWorld as HerInnerWorldState?
+                val inner = PrologueHerInnerWorldEngine.normalize(
+                    rawWorld ?: PrologueHerInnerWorldEngine.empty(id), id
+                )
+                id to PrologueHerCognitionEngine.normalizeScope(raw.copy(scopeId = id, innerWorld = inner))
+            }
         }.toMap()
         // CharacterGlobal must never carry private Scope-derived data.
         val safeGlobal = HerCognitionGlobalState(
@@ -41,7 +47,10 @@ internal object PrologueHerCognition {
     internal fun advance(state: HerState, scopeId: String, now: Long, asleep: Boolean = false, energy: Float = 1f): HerState {
         if (scopeId.isBlank()) return state
         val current = state.cognition.scopes[scopeId] ?: return state
-        val advanced = PrologueHerCognitionEngine.tick(current, now, asleep, energy)
+        val ticked = PrologueHerCognitionEngine.tick(current, now, asleep, energy)
+        var inner = PrologueHerInnerWorldEngine.advance(ticked.innerWorld, now, scopeId)
+        if (asleep) inner = inner.copy(timeState = inner.timeState.copy(lastMaintenanceAt = now))
+        val advanced = ticked.copy(innerWorld = inner)
         return normalize(state.copy(
             cognition = state.cognition.copy(scopes = state.cognition.scopes + (scopeId to advanced))
         ))

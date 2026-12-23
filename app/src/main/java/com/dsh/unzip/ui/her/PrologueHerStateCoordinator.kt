@@ -1731,7 +1731,104 @@ internal class PrologueHerStateCoordinator(
             sourceChannelIds = channelIds,
             provenanceStatus = HER_PROVENANCE_APPROXIMATE
         )
-        state.copy(reflections = (state.reflections + reflection).takeLast(30))
+        val withReflection = state.copy(reflections = (state.reflections + reflection).takeLast(30))
+        PrologueHerInnerWorld.reflect(
+            withReflection, scopeId, text, validMemories.map { it.id }, validEvents.map { it.id },
+            now, reflection.id
+        ).first
+    }
+
+    /** 1.7.1 governed Inner World proposal: validate locally, apply, persist via Coordinator. */
+    suspend fun submitInnerWorldProposal(
+        access: HerAccessContext,
+        proposal: HerInnerWorldProposal,
+        now: Long = System.currentTimeMillis(),
+        reason: String = "inner_world.proposal"
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = reason
+    ) { state, currentAccess ->
+        val scopeId = currentAccess.scopeId ?: error("missing scope")
+        val result = PrologueHerInnerWorld.submitProposal(state, scopeId, proposal, now)
+        check(result.error == null) { result.error ?: "inner world proposal rejected" }
+        result.state
+    }
+
+    suspend fun updateInnerWorldObject(
+        access: HerAccessContext,
+        proposal: HerInnerWorldProposal,
+        now: Long = System.currentTimeMillis(),
+        reason: String = "inner_world.update"
+    ): HerStateCommitResult = submitInnerWorldProposal(access, proposal, now, reason)
+
+    /** Real-time Inner World advance; idempotent for equal/earlier timestamps. */
+    suspend fun advanceInnerWorld(
+        access: HerAccessContext,
+        now: Long = System.currentTimeMillis(),
+        asleep: Boolean = false,
+        reason: String = "inner_world.advance"
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = reason
+    ) { state, currentAccess ->
+        PrologueHerInnerWorld.advance(
+            state, currentAccess.scopeId.orEmpty(), now, asleep
+        )
+    }
+
+    /** Reflection closed loop (also invoked by existing recordReflection). */
+    suspend fun recordInnerWorldReflection(
+        access: HerAccessContext,
+        content: String,
+        sourceMemoryIds: List<String>,
+        sourceEventIds: List<String>,
+        now: Long = System.currentTimeMillis(),
+        reason: String = "inner_world.reflection"
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = reason
+    ) { state, currentAccess ->
+        val scopeId = currentAccess.scopeId ?: error("missing scope")
+        val text = content.trim()
+        check(text.isNotBlank()) { "reflection content is blank" }
+        val validMemories = state.memories.filter {
+            it.id in sourceMemoryIds && it.scopeId == scopeId && it.revokedAt == null &&
+                it.supersededBy.isNullOrBlank() && it.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED &&
+                it.lifecycle != HER_MEMORY_LIFECYCLE_EXPIRED
+        }
+        val validEvents = state.events.filter {
+            it.id in sourceEventIds && it.scopeId == scopeId &&
+                it.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED
+        }
+        check(validMemories.isNotEmpty() || validEvents.isNotEmpty()) { "reflection needs same-scope evidence" }
+        val channelIds = (
+            validMemories.flatMap { m -> listOf(m.sourceChannelId) + m.sources.map { it.channelId } } +
+                validEvents.flatMap { e -> listOf(e.sourceChannelId) + e.sources.map { it.channelId } }
+            ).filter { it.isNotBlank() }.distinct()
+        val reflection = HerReflection(
+            periodStart = now - 86_400_000L, periodEnd = now, content = text,
+            sourceMemoryIds = validMemories.map { it.id }, sourceEventIds = validEvents.map { it.id },
+            createdAt = now, scopeId = scopeId, sourceChannelIds = channelIds,
+            provenanceStatus = HER_PROVENANCE_APPROXIMATE
+        )
+        val withReflection = state.copy(reflections = (state.reflections + reflection).takeLast(30))
+        PrologueHerInnerWorld.reflect(
+            withReflection, scopeId, text, validMemories.map { it.id }, validEvents.map { it.id },
+            now, reflection.id
+        ).first
+    }
+
+    /** Scope-local Inner World ERASURE entry; retained for explicit/integration tests. */
+    suspend fun eraseInnerWorldReferences(
+        access: HerAccessContext,
+        tombstone: HerMemoryErasureTombstone,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateWithAccess(
+        access = access,
+        reason = "inner_world.erase"
+    ) { state, currentAccess ->
+        if (currentAccess.scopeId != tombstone.scopeId || tombstone.scopeId.isBlank()) state
+        else PrologueHerCognition.eraseReferences(state, tombstone.copy(createdAt = now))
     }
 
     suspend fun updateQuarantine(

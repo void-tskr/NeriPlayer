@@ -616,7 +616,7 @@ private fun StatusTabs(selected: HerStatusModule, onSelect: (HerStatusModule) ->
             ) {
                 Text(
                     module.label,
-                    fontSize = 13.sp,
+                    fontSize = if (HerStatusModule.entries.size > 4) 11.sp else 13.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
                     maxLines = 1
@@ -1155,6 +1155,10 @@ private fun LazyListScope.statusModuleItems(
         }
         HerStatusModule.SELF -> item(key = "status-self") {
             SelfModule(overview.self, overview.accessDenied, actions)
+        }
+        HerStatusModule.INNER_WORLD -> {
+            val projection = PrologueHerInnerWorld.project(state, access)
+            innerWorldItems(projection)
         }
         HerStatusModule.MEMORY -> {
             item(key = "status-memory-overview") {

@@ -11,7 +11,7 @@ package com.dsh.unzip.ui.her
  * Simulation values are role-behaviour parameters, never claims of real physiology.
  */
 
-internal const val HER_COGNITION_SCHEMA_VERSION = 2
+internal const val HER_COGNITION_SCHEMA_VERSION = 3
 internal const val HER_COGNITION_DISCLAIMER = "role_simulation_only"
 internal const val HER_PROVENANCE_SCHEMA_VERSION = 1
 
@@ -30,6 +30,12 @@ internal const val HER_PROV_AGENCY_LOG = "AGENCY_LOG"
 internal const val HER_PROV_KNOWLEDGE = "KNOWLEDGE"
 internal const val HER_PROV_CALIBRATION = "CALIBRATION"
 internal const val HER_PROV_USED_ACT = "USED_ACT"
+internal const val HER_PROV_INNER_INTEREST = "INNER_INTEREST"
+internal const val HER_PROV_INNER_BELIEF = "INNER_BELIEF"
+internal const val HER_PROV_INNER_GOAL = "INNER_GOAL"
+internal const val HER_PROV_INNER_THREAD = "INNER_THREAD"
+internal const val HER_PROV_INNER_LINK = "INNER_LINK"
+internal const val HER_PROV_INNER_PROPOSAL = "INNER_PROPOSAL"
 
 internal data class HerCognitionState(
     val schemaVersion: Int = HER_COGNITION_SCHEMA_VERSION,
@@ -60,6 +66,8 @@ internal data class HerCognitionScopeState(
     val memoryLinks: List<HerEmotionMemoryLink> = emptyList(),
     /** 1.7.0-precise: per-source evidence for recoverable derived state. */
     val provenance: HerCognitionProvenance = HerCognitionProvenance(),
+    /** 1.7.1 Scope-local inner world cognition; never shared in global baseline. */
+    val innerWorld: HerInnerWorldState = HerInnerWorldState(),
     /** Idempotent input-processed keys, bounded; survives process restart. */
     val processedEvents: List<String> = emptyList(),
     val lastSleepAt: Long? = null,

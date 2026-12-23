@@ -12,7 +12,8 @@ internal enum class HerStatusModule(val label: String) {
     HEALTH("身心"),
     BRAIN("脑区"),
     SELF("自我"),
-    MEMORY("记忆")
+    MEMORY("记忆"),
+    INNER_WORLD("内部世界")
 }
 
 internal const val HER_STATUS_LAYER_ALL = "all"

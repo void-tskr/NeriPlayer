@@ -189,6 +189,11 @@ internal object PrologueHerProvenance {
     ): List<HerCognitionSourceRef> =
         verifiedEvidence(provenance, targetType, targetId).flatMap { it.anchors }.distinct()
 
+    private fun innerWorldOf(scope: HerCognitionScopeState): HerInnerWorldState {
+        @Suppress("USELESS_CAST")
+        return (scope.innerWorld as HerInnerWorldState?) ?: PrologueHerInnerWorldEngine.empty(scope.scopeId)
+    }
+
     internal fun targetExists(scope: HerCognitionScopeState, targetType: String, targetId: String): Boolean =
         when (targetType) {
             HER_PROV_EMOTION_LINK -> scope.memoryLinks.any { it.id == targetId }
@@ -204,6 +209,12 @@ internal object PrologueHerProvenance {
                     scope.selfModel.knowledge.lastText.isNotBlank())
             HER_PROV_CALIBRATION -> scope.selfModel.calibration.containsKey(targetId)
             HER_PROV_USED_ACT -> scope.psyche.usedActs.containsKey(targetId)
+            HER_PROV_INNER_INTEREST -> innerWorldOf(scope).interests.any { it.id == targetId }
+            HER_PROV_INNER_BELIEF -> innerWorldOf(scope).beliefs.any { it.id == targetId }
+            HER_PROV_INNER_GOAL -> innerWorldOf(scope).goals.any { it.id == targetId }
+            HER_PROV_INNER_THREAD -> innerWorldOf(scope).openThreads.any { it.id == targetId }
+            HER_PROV_INNER_LINK -> innerWorldOf(scope).worldLinks.any { it.id == targetId }
+            HER_PROV_INNER_PROPOSAL -> innerWorldOf(scope).proposals.any { it.id == targetId }
             else -> false
         }
 
@@ -484,6 +495,13 @@ internal object PrologueHerProvenance {
                 scope.memoryLinks.firstOrNull { it.id == id }?.updatedAt ?: scope.updatedAt
             HER_PROV_CONFLICT ->
                 scope.selfModel.conflicts.firstOrNull { conflictTargetId(it) == id }?.advancedAt ?: scope.updatedAt
+            HER_PROV_INNER_INTEREST -> innerWorldOf(scope).interests.firstOrNull { it.id == id }?.updatedAt ?: scope.updatedAt
+            HER_PROV_INNER_BELIEF -> innerWorldOf(scope).beliefs.firstOrNull { it.id == id }?.updatedAt ?: scope.updatedAt
+            HER_PROV_INNER_GOAL -> innerWorldOf(scope).goals.firstOrNull { it.id == id }?.updatedAt ?: scope.updatedAt
+            HER_PROV_INNER_THREAD -> innerWorldOf(scope).openThreads.firstOrNull { it.id == id }?.updatedAt ?: scope.updatedAt
+            HER_PROV_INNER_LINK -> innerWorldOf(scope).worldLinks.firstOrNull { it.id == id }?.updatedAt ?: scope.updatedAt
+            HER_PROV_INNER_PROPOSAL -> innerWorldOf(scope).proposals.firstOrNull { it.id == id }?.appliedAt
+                ?: innerWorldOf(scope).proposals.firstOrNull { it.id == id }?.createdAt ?: scope.updatedAt
             else -> scope.updatedAt
         }
 
@@ -505,6 +523,13 @@ internal object PrologueHerProvenance {
         ) out += HER_PROV_KNOWLEDGE to "knowledge"
         scope.selfModel.calibration.keys.forEach { out += HER_PROV_CALIBRATION to it }
         scope.psyche.usedActs.keys.forEach { out += HER_PROV_USED_ACT to it }
+        val iw = innerWorldOf(scope)
+        iw.interests.forEach { out += HER_PROV_INNER_INTEREST to it.id }
+        iw.beliefs.forEach { out += HER_PROV_INNER_BELIEF to it.id }
+        iw.goals.forEach { out += HER_PROV_INNER_GOAL to it.id }
+        iw.openThreads.forEach { out += HER_PROV_INNER_THREAD to it.id }
+        iw.worldLinks.forEach { out += HER_PROV_INNER_LINK to it.id }
+        iw.proposals.forEach { out += HER_PROV_INNER_PROPOSAL to it.id }
         return out.distinct()
     }
 
@@ -525,6 +550,7 @@ internal object PrologueHerProvenance {
                 conflicts = emptyList(), knowledge = HerKnowledgeCalibration(), calibration = emptyMap()
             ),
             memoryLinks = emptyList(),
+            innerWorld = PrologueHerInnerWorldEngine.empty(scope.scopeId),
             provenance = HerCognitionProvenance(
                 schemaVersion = HER_PROVENANCE_SCHEMA_VERSION,
                 evidence = emptyList(), legacyUnverifiedTargets = emptyList(),
@@ -732,6 +758,9 @@ internal object PrologueHerProvenance {
                 calibration = scope.selfModel.calibration - id
             ))
             HER_PROV_USED_ACT -> scope.copy(psyche = scope.psyche.copy(usedActs = scope.psyche.usedActs - id))
+            HER_PROV_INNER_INTEREST, HER_PROV_INNER_BELIEF, HER_PROV_INNER_GOAL,
+            HER_PROV_INNER_THREAD, HER_PROV_INNER_LINK, HER_PROV_INNER_PROPOSAL ->
+                scope.copy(innerWorld = PrologueHerInnerWorldEngine.removeNode(innerWorldOf(scope), type, id))
             else -> scope
         }
 
@@ -884,6 +913,14 @@ internal object PrologueHerProvenance {
             HER_PROV_USED_ACT -> scope.copy(psyche = scope.psyche.copy(
                 usedActs = scope.psyche.usedActs + (id to evidence.sumOf { (it.contribution["count"] ?: 1f).toInt() })
             ))
+            HER_PROV_INNER_INTEREST, HER_PROV_INNER_BELIEF, HER_PROV_INNER_GOAL,
+            HER_PROV_INNER_THREAD, HER_PROV_INNER_LINK, HER_PROV_INNER_PROPOSAL -> {
+                val current = innerWorldOf(scope)
+                val next = PrologueHerInnerWorldEngine.recomputeFromEvidence(
+                    current, type, id, evidence, now, allowRaise
+                )
+                if (next == current) scope else scope.copy(innerWorld = next)
+            }
             else -> scope
         }
     }

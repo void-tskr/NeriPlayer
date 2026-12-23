@@ -152,6 +152,12 @@ internal class PrologueHerStateRepository(
         ) {
             return migratePrecisionErasure(state)
         }
+        if (state.schemaVersion == HER_COGNITION_PROVENANCE_SCHEMA_VERSION &&
+            state.legacyMigrationVersion >= HER_LEGACY_MIGRATION_VERSION &&
+            state.examples.isEmpty()
+        ) {
+            return migrateInnerWorld(state)
+        }
 
         val needsMigration = decoded.schemaVersion < HER_SCHEMA_VERSION ||
             state.examples.isNotEmpty() ||
@@ -1453,6 +1459,179 @@ internal class PrologueHerStateRepository(
             return HerStateReadResult.MigrationFailed(
                 from = state.schemaVersion,
                 to = HER_COGNITION_PROVENANCE_SCHEMA_VERSION,
+                cause = it
+            )
+        }
+        return if (readback.schemaVersion == HER_COGNITION_PROVENANCE_SCHEMA_VERSION &&
+            HER_SCHEMA_VERSION >= HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION
+        ) {
+            migrateInnerWorld(readback)
+        } else {
+            HerStateReadResult.Success(readback, migrated = true)
+        }
+    }
+
+    private fun migrateInnerWorld(state: HerState): HerStateReadResult {
+        val prepared = backupBlocking("inner-world-migrate")
+        if (prepared.isFailure) {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = prepared.exceptionOrNull() ?: IllegalStateException("backup failed")
+            )
+        }
+        val backupFile = prepared.getOrNull()
+        val journal = migrationAuditStore.read().getOrElse {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = it
+            )
+        }
+        val current = journal.current
+        val resumable = current != null &&
+            current.kind == HER_MIGRATION_KIND_INNER_WORLD &&
+            current.status in setOf(HER_MIGRATION_STATUS_STARTED, HER_MIGRATION_STATUS_FAILED)
+        if (current != null && current.kind != HER_MIGRATION_KIND_INNER_WORLD &&
+            current.status in setOf(HER_MIGRATION_STATUS_STARTED, HER_MIGRATION_STATUS_FAILED)
+        ) {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = IllegalStateException("earlier migration is still unfinished")
+            )
+        }
+        if (current?.kind == HER_MIGRATION_KIND_INNER_WORLD &&
+            current.status in setOf(
+                HER_MIGRATION_STATUS_STATE_COMMITTED,
+                HER_MIGRATION_STATUS_AUDIT_PENDING,
+                HER_MIGRATION_STATUS_COMPLETED
+            )
+        ) {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = IllegalStateException("Inner world migration is already advanced")
+            )
+        }
+        val migrationId = if (resumable) current!!.id else newHerId("mig")
+        if (resumable && current?.status == HER_MIGRATION_STATUS_STARTED &&
+            state.lastMigrationId == current.id
+        ) {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = IllegalStateException("STARTED Inner world migration conflicts with State marker")
+            )
+        }
+        val startedAt = System.currentTimeMillis()
+        val startedAudit = if (resumable && current?.status == HER_MIGRATION_STATUS_STARTED) {
+            current!!
+        } else {
+            runCatching {
+                migrationAuditStore.begin(
+                    migrationId = migrationId,
+                    fromSchema = state.schemaVersion,
+                    toSchema = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                    backupRef = backupFile?.name,
+                    startedAt = startedAt,
+                    kind = HER_MIGRATION_KIND_INNER_WORLD,
+                    fromLegacyVersion = state.legacyMigrationVersion,
+                    toLegacyVersion = state.legacyMigrationVersion
+                ).getOrThrow()
+            }.getOrElse {
+                return HerStateReadResult.MigrationFailed(
+                    from = state.schemaVersion,
+                    to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                    cause = it
+                )
+            }
+        }
+        val migrated = runCatching {
+            PrologueHerInnerWorldMigration.migrate(
+                state = state,
+                migrationId = migrationId,
+                backupRef = backupFile?.name,
+                startedAt = startedAt
+            )
+        }.getOrElse {
+            migrationAuditStore.fail(startedAudit, it.message ?: "inner world migration failed")
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = it
+            )
+        }
+        val preparedState = runCatching { prepareStateWrite(migrated) }
+        if (preparedState.isFailure) {
+            migrationAuditStore.fail(startedAudit, preparedState.exceptionOrNull()?.message ?: "prepare failed")
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = preparedState.exceptionOrNull() ?: IllegalStateException("prepare failed")
+            )
+        }
+        val preflight = runCatching { preflightCapacity(preparedState.getOrThrow(), backupFile) }
+        if (preflight.isFailure) {
+            migrationAuditStore.fail(startedAudit, preflight.exceptionOrNull()?.message ?: "capacity preflight failed")
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = preflight.exceptionOrNull() ?: IllegalStateException("capacity preflight failed")
+            )
+        }
+        val saved = runCatching { savePreparedBlocking(preparedState.getOrThrow()) }
+        if (saved.isFailure) {
+            migrationAuditStore.fail(startedAudit, saved.exceptionOrNull()?.message ?: "write failed")
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = saved.exceptionOrNull() ?: IllegalStateException("write failed")
+            )
+        }
+        val readback = runCatching { loadBlockingForVerification() }.getOrElse { error ->
+            val restored = if (backupFile != null) runCatching { restoreBlocking(backupFile) }.isSuccess else false
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = IllegalStateException("Inner world readback failed restored=$restored", error)
+            )
+        }
+        if (readback.schemaVersion != HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION ||
+            readback.lastMigrationId != migrationId
+        ) {
+            val restored = if (backupFile != null) runCatching { restoreBlocking(backupFile) }.isSuccess else false
+            migrationAuditStore.fail(startedAudit, "Inner world readback mismatch restored=$restored")
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = IllegalStateException("Inner world readback mismatch restored=$restored")
+            )
+        }
+        val audit = migrated.migrationAudits.lastOrNull { it.id == migrationId }
+            ?: return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = IllegalStateException("Inner world audit missing")
+            )
+        migrationAuditStore.markStateCommitted(audit).getOrElse {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = it
+            )
+        }
+        migrationAuditStore.markAuditPending(audit).getOrElse {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
+                cause = it
+            )
+        }
+        migrationAuditStore.complete(audit).getOrElse {
+            return HerStateReadResult.MigrationFailed(
+                from = state.schemaVersion,
+                to = HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION,
                 cause = it
             )
         }

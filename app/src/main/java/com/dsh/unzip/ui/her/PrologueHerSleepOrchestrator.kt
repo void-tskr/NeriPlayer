@@ -9,6 +9,7 @@ internal enum class HerSleepPhase(val label: String) {
     DEDUPE_CONSOLIDATE("DEDUPE_CONSOLIDATE"),
     RELATE_GRAPH("RELATE_GRAPH"),
     LIFECYCLE("LIFECYCLE"),
+    INNER_WORLD("INNER_WORLD"),
     REINDEX("REINDEX"),
     FINALIZE("FINALIZE")
 }
@@ -447,6 +448,21 @@ internal class PrologueHerSleepOrchestrator(
                     throw IllegalStateException("sleep cognition maintenance failed: $cognition")
                 }
                 onProcessed(handledCount)
+                return 1.0
+            }
+            HerSleepPhase.INNER_WORLD -> {
+                val result = coordinator.advanceInnerWorld(
+                    access = access,
+                    now = now(),
+                    asleep = true,
+                    reason = "sleep.inner_world"
+                )
+                val committed = result as? HerStateCommitResult.Committed
+                    ?: error("sleep inner world maintenance failed: $result")
+                val scopeId = access.scopeId
+                val world = committed.state.cognition.scopes[scopeId]?.innerWorld
+                onProcessed(1 + (world?.interests?.size ?: 0) + (world?.beliefs?.size ?: 0) +
+                    (world?.goals?.size ?: 0) + (world?.openThreads?.size ?: 0) + (world?.worldLinks?.size ?: 0))
                 return 1.0
             }
             HerSleepPhase.REINDEX -> {
