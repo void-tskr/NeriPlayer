@@ -1,0 +1,60 @@
+name: Prologue 1.7.1 Inner World CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "test (targeted), full, build, lint"
+        required: true
+        default: "test"
+        type: choice
+        options: [test, full, build, lint]
+  push:
+    branches:
+      - feature/prologue-1.7.1-inner-world
+      - release/prologue-1.7.1
+    paths:
+      - ".github/workflows/prologue-1-7-1-ci.yml"
+      - "app/src/main/java/com/dsh/unzip/ui/her/**"
+      - "app/src/test/java/com/dsh/unzip/ui/her/**"
+      - "app/build.gradle.kts"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: prologue-1-7-1-${{ github.ref }}-${{ github.event.inputs.mode || 'test' }}
+  cancel-in-progress: false
+
+jobs:
+  targeted-tests:
+    if: ${{ github.event_name == 'push' || inputs.mode == 'test' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      ROBOLECTRIC_DEPENDENCY_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2/
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-android-sdks-v1-${{ hashFiles('gradle/libs.versions.toml', 'build-logic/convention/src/main/kotlin/Version.kt', '**/src/test/resources/robolectric.properties') }}
+          restore-keys: robolectric-android-sdks-v1-
+      - name: Prepare Gradle wrapper/mirror
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+      - name: Run targeted Prologue Her tests
+        run: ./gradlew :app:testDebugUnitTest --tests 'com.dsh.unzip.ui.her.*' --no-daemon --stacktrace
+      - name: Upload targeted test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prologue-1.7.1-targeted-tests
+          path: app/build/test-results/testDebugUnitTest/

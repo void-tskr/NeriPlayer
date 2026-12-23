@@ -87,7 +87,7 @@ internal object PrologueHerInnerWorldEngine {
                 scopeId = scope, strength = clamp(l.strength), confidence = clamp(l.confidence),
                 evidenceIds = l.evidenceIds.filter { r -> r.kind.isNotBlank() && r.id.isNotBlank() }.distinct()
             ) }.take(HER_INNER_WORLD_MAX_LINKS).toList()
-        val proposals = world.proposals.asSequence()
+        val proposals = world.proposals
             .filter { own(it.scopeId) && it.id.isNotBlank() }
             .distinctBy { it.id }
             .map { p -> p.copy(
@@ -98,7 +98,7 @@ internal object PrologueHerInnerWorldEngine {
                     .associate { (k, v) -> k.trim() to v.take(HER_INNER_WORLD_MAX_CHANGE_VALUE) },
                 evidenceIds = p.evidenceIds.filter { r -> r.kind.isNotBlank() && r.id.isNotBlank() }.distinct(),
                 confidence = clamp(p.confidence), reason = p.reason.take(HER_INNER_WORLD_MAX_TEXT)
-            ) }.takeLast(HER_INNER_WORLD_MAX_PROPOSALS).toList()
+            ) }.takeLast(HER_INNER_WORLD_MAX_PROPOSALS)
         val time = world.timeState.copy(
             schemaVersion = HER_INNER_WORLD_SCHEMA_VERSION,
             lastAdvancedAt = max(0L, world.timeState.lastAdvancedAt),

@@ -24,28 +24,33 @@ internal object PrologueHerInnerWorld {
         else -> error("unknown inner world target type")
     }
 
-    private fun contribution(world: HerInnerWorldState, targetType: String, targetId: String): Map<String, Float> =
+    private fun contribution(world: HerInnerWorldState, targetType: String, targetId: String): Map<String, Float> {
+        val out = LinkedHashMap<String, Float>()
         when (targetType) {
             HER_INNER_TYPE_INTEREST -> world.interests.firstOrNull { it.id == targetId }?.let {
-                mapOf(HER_INNER_CHANGE_STRENGTH to it.strength, HER_INNER_CHANGE_CURIOSITY to it.curiosity,
-                    HER_INNER_CHANGE_VALENCE to it.emotionalValence, HER_INNER_CHANGE_CONFIDENCE to it.confidence)
-            }.orEmpty()
+                out[HER_INNER_CHANGE_STRENGTH] = it.strength
+                out[HER_INNER_CHANGE_CURIOSITY] = it.curiosity
+                out[HER_INNER_CHANGE_VALENCE] = it.emotionalValence
+                out[HER_INNER_CHANGE_CONFIDENCE] = it.confidence
+            }
             HER_INNER_TYPE_BELIEF -> world.beliefs.firstOrNull { it.id == targetId }?.let {
-                mapOf(HER_INNER_CHANGE_CONFIDENCE to it.confidence)
-                    + if (it.status == HerBeliefStatus.CONFLICTED || it.contradictionIds.isNotEmpty())
-                        mapOf("contradiction" to 1f) else emptyMap()
-            }.orEmpty()
+                out[HER_INNER_CHANGE_CONFIDENCE] = it.confidence
+                if (it.status == HerBeliefStatus.CONFLICTED || it.contradictionIds.isNotEmpty()) out["contradiction"] = 1f
+            }
             HER_INNER_TYPE_GOAL -> world.goals.firstOrNull { it.id == targetId }?.let {
-                mapOf(HER_INNER_CHANGE_PRIORITY to it.priority, HER_INNER_CHANGE_PROGRESS to it.progress)
-            }.orEmpty()
+                out[HER_INNER_CHANGE_PRIORITY] = it.priority
+                out[HER_INNER_CHANGE_PROGRESS] = it.progress
+            }
             HER_INNER_TYPE_OPEN_THREAD -> world.openThreads.firstOrNull { it.id == targetId }?.let {
-                mapOf(HER_INNER_CHANGE_IMPORTANCE to it.importance)
-            }.orEmpty()
+                out[HER_INNER_CHANGE_IMPORTANCE] = it.importance
+            }
             HER_INNER_TYPE_WORLD_LINK -> world.worldLinks.firstOrNull { it.id == targetId }?.let {
-                mapOf(HER_INNER_CHANGE_STRENGTH to it.strength, HER_INNER_CHANGE_CONFIDENCE to it.confidence)
-            }.orEmpty()
-            else -> emptyMap()
+                out[HER_INNER_CHANGE_STRENGTH] = it.strength
+                out[HER_INNER_CHANGE_CONFIDENCE] = it.confidence
+            }
         }
+        return out
+    }
 
     private fun recordEvidence(
         scope: HerCognitionScopeState,

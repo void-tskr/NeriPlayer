@@ -200,7 +200,7 @@ class PrologueHerStatusCenterComposeTest {
     fun `all four tabs exist switch modules and memory detail stays inside status center`() {
         val driver = StatusDriver()
         setStatus(driver)
-        listOf("health", "brain", "self", "memory").forEach {
+        listOf("health", "brain", "self", "memory", "inner_world").forEach {
             compose.onNodeWithTag("status-tab-$it").assertExists()
         }
         compose.onNodeWithText("身心状态").assertExists()
@@ -220,7 +220,13 @@ class PrologueHerStatusCenterComposeTest {
         compose.waitForIdle()
         compose.onNodeWithText("记忆库").assertExists()
         compose.onNodeWithText("有点开心").assertExists()
+        compose.onNodeWithTag("status-tab-inner_world").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("inner-world-overview").assertExists()
+        compose.onNodeWithTag("inner-world-denied").assertDoesNotExist()
 
+        compose.onNodeWithTag("status-tab-memory").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("用户喜欢清香乌龙茶").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("status-memory-detail").assertExists()

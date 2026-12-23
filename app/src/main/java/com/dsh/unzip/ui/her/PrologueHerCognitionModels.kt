@@ -18,6 +18,7 @@ internal const val HER_PROVENANCE_SCHEMA_VERSION = 1
 internal const val HER_PROV_MESSAGE = "MESSAGE"
 internal const val HER_PROV_MEMORY = "MEMORY"
 internal const val HER_PROV_EVENT = "EVENT"
+internal const val HER_PROV_REFLECTION = "REFLECTION"
 
 internal const val HER_PROV_EMOTION_LINK = "EMOTION_LINK"
 internal const val HER_PROV_RUMINATION = "RUMINATION"
