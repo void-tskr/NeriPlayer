@@ -309,7 +309,7 @@ jobs:
             adb shell am start -W -a android.settings.SETTINGS &&
             adb shell am force-stop --user 0 com.google.android.apps.nexuslauncher &&
             adb shell am force-stop --user 0 com.google.android.googlesdksetup &&
-            { python3 -B .github/scripts/run_connected_tests.py; rc=$?; mkdir -p build/reports/emulator-host; adb exec-out run-as com.void.prologue.debug sh -c 'cd files/screenshots 2>/dev/null && tar -cf - .' > build/reports/emulator-host/status-center-screenshots.tar 2>/dev/null || true; tar -tf build/reports/emulator-host/status-center-screenshots.tar >/dev/null 2>&1 || rm -f build/reports/emulator-host/status-center-screenshots.tar; exit $rc; }
+            { python3 -B .github/scripts/run_connected_tests.py; rc=$?; mkdir -p build/reports/emulator-host; adb exec-out run-as com.void.prologue.debug sh -c 'tar -C /sdcard/Android/data/com.void.prologue.debug/files/prologue-status-screenshots -cf - .' > build/reports/emulator-host/status-center-screenshots.tar 2>/dev/null || true; tar -tf build/reports/emulator-host/status-center-screenshots.tar >/dev/null 2>&1 || rm -f build/reports/emulator-host/status-center-screenshots.tar; exit $rc; }
 
       - name: Classify connected test failure
         id: lane

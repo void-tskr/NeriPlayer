@@ -242,7 +242,10 @@ class PrologueHerStatusScreenshotTest {
     private fun saveScreenshot(name: String) {
         compose.waitForIdle()
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
-        val dir = File(appContext.filesDir, "screenshots").apply { mkdirs() }
+        // Other instrumented tests in the same shard clean filesDir; keep screenshots
+        // in the app-specific external directory so they survive until CI pulls them.
+        val root = appContext.getExternalFilesDir(null) ?: appContext.filesDir
+        val dir = File(root, "prologue-status-screenshots").apply { mkdirs() }
         val file = File(dir, "$name.png")
         FileOutputStream(file).use { out ->
             assertTrue("screenshot encode failed: $name", bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
