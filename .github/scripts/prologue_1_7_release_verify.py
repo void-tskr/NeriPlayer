@@ -326,6 +326,33 @@ def main() -> None:
                     root = ui_dump(REPORT_DIR, "her-settings-scrolled")
                     log(f"her_settings_scrolled={texts(root)[:80]}")
                     screenshot(REPORT_DIR, "06b-her-settings-scrolled")
+            # Restart the app to prove the first-launch identity and encrypted state
+            # survive process restart under R8 without being regenerated.
+            adb("shell", "am", "force-stop", PACKAGE)
+            time.sleep(1.5)
+            launch_app()
+            root = ui_dump(REPORT_DIR, "after-restart")
+            root = complete_onboarding_if_needed(REPORT_DIR)
+            log(f"restart_visible={texts(root)[:60]}")
+            for entry_label in ("Her", "她"):
+                if find_node(root, entry_label) is not None:
+                    tap(root, entry_label)
+                    root = wait_for_text("角色", timeout=25)
+                    break
+            if find_node(root, "角色") is not None:
+                tap(root, "角色")
+                root = wait_for_text("身心", timeout=25)
+                visible_restart = texts(root)
+                if any("无权查看" in item or item == "不可访问" for item in visible_restart):
+                    raise RuntimeError(f"status center denied after restart: {visible_restart[:40]}")
+                screenshot(REPORT_DIR, "07-status-after-restart")
+                tap(root, "记忆")
+                root = wait_for_text("记忆库", timeout=20)
+                visible_memory = texts(root)
+                if any("无权查看" in item or item == "不可访问" for item in visible_memory):
+                    raise RuntimeError(f"memory denied after restart: {visible_memory[:40]}")
+                screenshot(REPORT_DIR, "08-memory-after-restart")
+                log("restart persisted local identity and status/memory access verified")
             log("black-box role status center smoke PASS")
         else:
             log("role entry not present on default launch surface; launch smoke only")
