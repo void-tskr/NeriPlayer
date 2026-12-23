@@ -62,25 +62,20 @@ jobs:
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
-            set +e
             adb shell settings put global hide_error_dialogs 1
             adb shell settings put global heads_up_notifications_enabled 0
             adb shell settings --user 0 put secure anr_show_background 0
             adb shell settings --user 0 put secure immersive_mode_confirmations confirmed
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pkotlin.compiler.execution.strategy=in-process -Pandroid.testInstrumentationRunnerArguments.class=com.dsh.unzip.ui.her.PrologueHerStatusScreenshotTest
-            rc=$?
             mkdir -p build/reports/status-screenshots
-            adb shell run-as com.void.prologue.debug sh -c 'pwd; ls -la /data/user/0/com.void.prologue.debug/app_status-screenshots' > build/reports/status-screenshots/internal-ls.txt 2>&1 || true
-            adb shell run-as com.void.prologue.debug sh -c 'ls -la /sdcard/Android/data/com.void.prologue.debug/files/prologue-status-screenshots' > build/reports/status-screenshots/external-ls.txt 2>&1 || true
-            adb exec-out run-as com.void.prologue.debug sh -c 'cd /data/user/0/com.void.prologue.debug/app_status-screenshots && tar -cf - .' > build/reports/status-screenshots/internal.tar 2> build/reports/status-screenshots/internal-tar.err || true
-            adb exec-out run-as com.void.prologue.debug sh -c 'cd /sdcard/Android/data/com.void.prologue.debug/files/prologue-status-screenshots && tar -cf - .' > build/reports/status-screenshots/external.tar 2> build/reports/status-screenshots/external-tar.err || true
-            adb pull /sdcard/Android/data/com.void.prologue.debug/files/prologue-status-screenshots build/reports/status-screenshots/pulled > build/reports/status-screenshots/pull.log 2>&1 || true
-            for archive in build/reports/status-screenshots/*.tar; do
-              if [ -f "$archive" ]; then
-                tar -tf "$archive" > build/reports/status-screenshots/$(basename "$archive").list 2>/dev/null || rm -f "$archive"
-              fi
-            done
-            exit $rc
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell pm list instrumentation > build/reports/status-screenshots/instrumentations.txt
+            adb shell am instrument -w -e class com.dsh.unzip.ui.her.PrologueHerStatusScreenshotTest "$(adb shell pm list instrumentation | tr -d '\r' | awk '/target=com.void.prologue.debug/{sub(/^instrumentation:/, "", $1); print $1}')" > build/reports/status-screenshots/instrumentation.txt 2>&1
+            adb shell run-as com.void.prologue.debug ls -la /data/user/0/com.void.prologue.debug/app_status-screenshots > build/reports/status-screenshots/internal-ls.txt 2>&1 || true
+            adb exec-out run-as com.void.prologue.debug sh -c 'cd app_status-screenshots && tar -cf - .' > build/reports/status-screenshots/internal.tar || true
+            adb exec-out run-as com.void.prologue.debug sh -c 'cd /sdcard/Android/data/com.void.prologue.debug/files/prologue-status-screenshots && tar -cf - .' > build/reports/status-screenshots/external.tar || true
+            adb pull /sdcard/Android/data/com.void.prologue.debug/files/prologue-status-screenshots build/reports/status-screenshots/pulled || true
+            grep -q 'OK (' build/reports/status-screenshots/instrumentation.txt
 
       - name: Upload screenshot artifacts and reports
         if: always()
