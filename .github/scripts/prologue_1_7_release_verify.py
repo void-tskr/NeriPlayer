@@ -299,8 +299,8 @@ def main() -> None:
                 raise RuntimeError(f"fresh status center still reports denied access: {visible_health[:40]}")
             screenshot(REPORT_DIR, "02-status-health")
             for tab, marker, shot in (
-                ("脑区", "认知状态", "03-status-brain"),
-                ("自我", "自我状态", "04-status-self"),
+                ("脑区", "还没有认知状态记录", "03-status-brain"),
+                ("自我", "还没有自我状态记录", "04-status-self"),
                 ("记忆", "记忆库", "05-status-memory"),
             ):
                 tap(root, tab)
