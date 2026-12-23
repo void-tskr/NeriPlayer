@@ -38,7 +38,7 @@ class PrologueHerStatusUiTest {
         assertTrue(ui.health.bodyClock.any { it.label == "当前时段" && it.value.isNotBlank() })
 
         val brain = ui.brain.metrics.associateBy { it.label }
-        assertEquals("42%", brain.getValue("注意力").value)
+        assertEquals("43%", brain.getValue("注意力").value)
         assertEquals("75%", brain.getValue("记忆可得性").value)
         assertEquals("25%", brain.getValue("思考负荷").value)
         assertEquals("0.30", brain.getValue("预测误差").value)

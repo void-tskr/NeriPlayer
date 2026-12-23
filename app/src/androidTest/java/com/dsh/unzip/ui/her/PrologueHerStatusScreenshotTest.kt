@@ -311,7 +311,7 @@ class PrologueHerStatusScreenshotTest {
         installFixture()
         try {
             compose.setContent {
-                NeriTheme(true, false, false, "885522", uiStyle = UiStyle.Material, animateColors = false) {
+                NeriTheme(false, true, false, "885522", uiStyle = UiStyle.Material, animateColors = false) {
                     PrologueHerScreen(onExit = {})
                 }
             }

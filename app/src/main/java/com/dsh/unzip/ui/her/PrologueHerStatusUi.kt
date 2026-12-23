@@ -5,6 +5,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** Right-side primary tabs of the character status center. */
 internal enum class HerStatusModule(val label: String) {
@@ -241,7 +242,7 @@ private fun clamp01(value: Float): Float =
     if (!value.isFinite()) 0f else value.coerceIn(0f, 1f)
 
 internal fun statusPercent(value: Float?): String =
-    if (value == null) "—" else "${(clamp01(value) * 100f).toInt()}%"
+    if (value == null) "—" else "${(clamp01(value) * 100f).roundToInt().coerceIn(0, 100)}%"
 
 private fun statusSigned(value: Float): String = String.format(Locale.US, "%+.2f", value)
 
@@ -469,7 +470,8 @@ private fun buildBrain(
         ),
         HerStatusMetricUi(
             "记忆可得性", statusPercent(fok), fok,
-            if (fok == null) "尚无检索把握 FOK 记录" else "FOK 检索把握，不是事实正确率"
+            if (fok == null) "尚无检索把握 FOK 记录" else "FOK 检索把握，不是事实正确率",
+            available = fok != null
         ),
         HerStatusMetricUi(
             "思考负荷", statusPercent(thinkingLoad), thinkingLoad,
@@ -477,14 +479,16 @@ private fun buildBrain(
         ),
         HerStatusMetricUi(
             "预测误差", if (predictionError == null) "—" else statusDecimal(predictionError),
-            predictionError, if (checked.isEmpty()) "暂无已核对预测" else "已核对预测的 |命中-信号| 均值"
+            predictionError, if (checked.isEmpty()) "暂无已核对预测" else "已核对预测的 |命中-信号| 均值",
+            available = predictionError != null
         )
     )
     val activities = listOf(
         HerStatusMetricUi("注意力", statusPercent(attention), attention, "选择性注意调制（推导）"),
         HerStatusMetricUi(
             "记忆检索", statusPercent(fok), fok,
-            if (fok == null) "暂无 FOK 记录" else "FOK 检索把握"
+            if (fok == null) "暂无 FOK 记录" else "FOK 检索把握",
+            available = fok != null
         ),
         HerStatusMetricUi(
             "理解把握", "未建模", null, "当前 1.7 模型没有独立理解把握字段",

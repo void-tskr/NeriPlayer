@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
@@ -189,7 +191,7 @@ class PrologueHerStatusCenterComposeTest {
 
     private fun setStatus(driver: StatusDriver) {
         compose.setContent {
-            NeriTheme(driver.dark.value, false, false, "885522", uiStyle = driver.style.value, animateColors = false) {
+            NeriTheme(false, driver.dark.value, false, "885522", uiStyle = driver.style.value, animateColors = false) {
                 StatusHost(driver)
             }
         }
@@ -262,7 +264,7 @@ class PrologueHerStatusCenterComposeTest {
 
         compose.onNodeWithTag("status-tab-brain").performClick()
         compose.waitForIdle()
-        assertTrue(compose.onAllNodesWithText("42%").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithText("43%").fetchSemanticsNodes().isNotEmpty())
         assertTrue(compose.onAllNodesWithText("0.30").fetchSemanticsNodes().isNotEmpty())
         compose.onNodeWithText("进一步查看").performScrollTo().performClick()
         compose.waitForIdle()
@@ -339,12 +341,15 @@ class PrologueHerStatusCenterComposeTest {
         compose.onNodeWithText("进一步查看", substring = true).assertDoesNotExist()
         compose.onNodeWithText("确认记忆").assertDoesNotExist()
 
+        compose.mainClock.autoAdvance = false
         compose.onNodeWithText("编辑").performScrollTo().performClick()
-        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(600L)
         compose.onNodeWithText("编辑记忆").assertExists()
         compose.onNodeWithText("取消").performClick()
-        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(600L)
         compose.onNodeWithText("编辑记忆").assertDoesNotExist()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
     }
 
     @Test
@@ -361,10 +366,13 @@ class PrologueHerStatusCenterComposeTest {
         compose.onNodeWithText("确认记忆").assertDoesNotExist()
         compose.onNodeWithText("这条记忆已确认，不显示候选确认操作。").assertExists()
 
+        compose.mainClock.autoAdvance = false
         compose.onNodeWithText("编辑").performScrollTo().performClick()
-        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(600L)
         compose.onNode(hasSetTextAction()).performTextReplacement("用户最近开始学习日语语法")
         compose.onNodeWithText("保存").performClick()
+        compose.mainClock.advanceTimeBy(600L)
+        compose.mainClock.autoAdvance = true
         compose.waitForIdle()
         assertEquals(listOf("mem-status-b"), driver.updated)
         compose.onNodeWithText("编辑记忆").assertDoesNotExist()
@@ -469,10 +477,16 @@ class PrologueHerStatusCenterNarrowComposeTest {
         search.performScrollTo()
         val searchBounds = search.fetchSemanticsNode().boundsInRoot
         assertTrue(searchBounds.left >= root.left - 1f && searchBounds.right <= root.right + 1f)
-        compose.onNodeWithTag("status-memory-card-mem-status-a").performScrollTo().performClick()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(10)
+        compose.waitForIdle()
+        compose.onNodeWithTag("status-memory-card-mem-status-a").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
         compose.waitForIdle()
         compose.onNodeWithTag("status-memory-detail").assertExists()
-        compose.onNodeWithText("有点开心").assertExists()
         compose.onAllNodesWithText("返回记忆列表").fetchSemanticsNodes().isNotEmpty().let(::assertTrue)
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodesWithText("有点开心").fetchSemanticsNodes().isNotEmpty())
     }
 }
