@@ -383,8 +383,10 @@ class PrologueHerCognitionIntegrationTest {
         assertTrue(loaded is HerStateReadResult.Success)
         val state = (loaded as HerStateReadResult.Success).state
         assertEquals(HER_SCHEMA_VERSION, state.schemaVersion)
-        assertEquals(10, state.schemaVersion)
+        assertEquals(HER_SCHEMA_VERSION, state.schemaVersion)
+        assertEquals(HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION, state.schemaVersion)
         assertTrue(state.migrationAudits.any { it.kind == HER_MIGRATION_KIND_COGNITION && it.toSchema == 9 })
+        assertTrue(state.migrationAudits.any { it.kind == HER_MIGRATION_KIND_INNER_WORLD && it.fromSchema == HER_COGNITION_PROVENANCE_SCHEMA_VERSION })
         assertTrue(state.migrationAudits.any {
             it.kind == HER_MIGRATION_KIND_COGNITION_PROVENANCE &&
                 it.fromSchema == HER_COGNITION_MIGRATION_SCHEMA_VERSION &&
@@ -427,7 +429,7 @@ class PrologueHerCognitionIntegrationTest {
     }
 
     @Test
-    fun `sleep orchestrator reuses seven phases for cognition maintenance and resumes idempotently`() = runTest {
+    fun `sleep orchestrator reuses all current phases including inner world for cognition maintenance and resumes idempotently`() = runTest {
         val base = base()
         val scope = privateScope(base)
         val access = localAccess(base)
@@ -460,7 +462,7 @@ class PrologueHerCognitionIntegrationTest {
         assertTrue(outcome.errors.toString(), outcome.errors.isEmpty())
         assertEquals(HerSleepPhase.entries.map { it.label }, outcome.completedPhases)
         val tasks = taskStore.load().getOrThrow().tasks
-        assertEquals(7, tasks.size)
+        assertEquals(HerSleepPhase.entries.size, tasks.size)
         assertTrue(tasks.all { it.taskType == HER_MEMORY_TASK_TYPE_SLEEP_STAGE })
         val afterSleep = (coordinator.snapshot() as HerStateReadResult.Success).state
         val cog = afterSleep.cognition.scopes.getValue(scope.id)

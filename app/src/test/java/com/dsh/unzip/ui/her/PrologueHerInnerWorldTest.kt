@@ -265,10 +265,11 @@ class PrologueHerInnerWorldTest {
         val invalidField = proposal(scope, HER_INNER_TYPE_GOAL, "goal-a", HerInnerWorldProposalOperation.UPDATE,
             mapOf("arbitraryExec" to "rm -rf"), "a")
         assertNotNull(PrologueHerInnerWorld.submitProposal(withGroup, scope, invalidField, now).error)
-        val badTransition = proposal(scope, HER_INNER_TYPE_GOAL, "goal-a", HerInnerWorldProposalOperation.COMPLETE, evidence = arrayOf("a"))
-        val afterBad = PrologueHerInnerWorld.submitProposal(withGroup, scope, badTransition, now).state
-        // First completion is legal for proposed, second must reject.
-        assertNotNull(PrologueHerInnerWorld.submitProposal(afterBad, scope, badTransition, now + 1).error)
+        val firstComplete = proposal(scope, HER_INNER_TYPE_GOAL, "goal-a", HerInnerWorldProposalOperation.COMPLETE, evidence = arrayOf("a"))
+        val afterComplete = PrologueHerInnerWorld.submitProposal(withGroup, scope, firstComplete, now).state
+        // A fresh second completion proposal on an already terminal goal must reject.
+        val secondComplete = proposal(scope, HER_INNER_TYPE_GOAL, "goal-a", HerInnerWorldProposalOperation.COMPLETE, evidence = arrayOf("a"))
+        assertNotNull(PrologueHerInnerWorld.submitProposal(afterComplete, scope, secondComplete, now + 1).error)
     }
 
     @Test
@@ -346,16 +347,14 @@ class PrologueHerInnerWorldTest {
     @Test
     fun `schema 10 migration adds empty inner world preserves old data and is one way`() {
         val base = seeded("a")
+        val scope = privateScope(base).id
         val old = base.copy(
             schemaVersion = HER_COGNITION_PROVENANCE_SCHEMA_VERSION,
             cognition = base.cognition.copy(
                 schemaVersion = 2,
-                scopes = base.cognition.scopes.mapValues { (_, sc) ->
-                    sc.copy(scopeId = sc.scopeId, innerWorld = PrologueHerInnerWorldEngine.empty(sc.scopeId))
-                }
+                scopes = mapOf(scope to HerCognitionScopeState(scopeId = scope))
             )
         )
-        val scope = privateScope(old).id
         val migrated = PrologueHerInnerWorldMigration.migrate(old, "mig-inner-1", "backup.enc", 1000L, 2000L)
         assertEquals(HER_SCHEMA_VERSION, migrated.schemaVersion)
         assertEquals(HER_COGNITION_SCHEMA_VERSION, migrated.cognition.schemaVersion)

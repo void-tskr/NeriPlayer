@@ -23,6 +23,7 @@ internal object PrologueHerInnerWorldEngine {
     internal fun normalize(world: HerInnerWorldState, scopeId: String, now: Long = 0L): HerInnerWorldState {
         val scope = scopeId.trim()
         if (scope.isBlank()) return empty("")
+        if (world == HerInnerWorldState()) return world
         fun own(v: String) = v.isBlank() || v == scope
         val interests = world.interests.asSequence()
             .filter { own(it.scopeId) && it.id.isNotBlank() && it.topic.isNotBlank() }
@@ -120,7 +121,13 @@ internal object PrologueHerInnerWorldEngine {
     internal fun advance(world: HerInnerWorldState, now: Long, scopeId: String): HerInnerWorldState {
         val w = normalize(world, scopeId)
         val last = w.timeState.lastAdvancedAt
-        if (now <= last || now <= 0L) return w
+        if (now <= 0L) return w
+        if (last == 0L) {
+            // First ever advance anchors the clock at the real current time; it does
+            // not simulate an offline gap starting at Unix epoch zero.
+            return w.copy(timeState = w.timeState.copy(lastAdvancedAt = now, revision = w.timeState.revision + 1))
+        }
+        if (now <= last) return w
         val target = min(now, last + HER_INNER_WORLD_MAX_ADVANCE_TOTAL_MS)
         var cursor = last
         var next = w
@@ -197,9 +204,12 @@ internal object PrologueHerInnerWorldEngine {
             HerInnerWorldProposalOperation.CREATE -> create(world, p, now)
             else -> mutate(world, p, now)
         }
-        return normalize(applied.copy(
+        val updated = normalize(applied.copy(
             proposals = (applied.proposals.filterNot { it.id == p.id } + p).takeLast(HER_INNER_WORLD_MAX_PROPOSALS)
         ), world.scopeId, now)
+        return updated.copy(timeState = updated.timeState.copy(
+            lastAdvancedAt = maxOf(updated.timeState.lastAdvancedAt, now)
+        ))
     }
 
     private fun create(world: HerInnerWorldState, p: HerInnerWorldProposal, now: Long): HerInnerWorldState {

@@ -265,7 +265,8 @@ class PrologueHerPreciseErasureTest {
             cognition = HerCognitionState(schemaVersion = 1, scopes = mapOf(scope.id to oldScope))
         )
         val migrated = PrologueHerPrecisionErasureMigration.migrate(legacy, "m10", null, 1L, 2L)
-        assertEquals(HER_SCHEMA_VERSION, migrated.schemaVersion)
+        // Direct precision migration owns Schema 10; Repository chains 10 -> 11 Inner World.
+        assertEquals(HER_COGNITION_PROVENANCE_SCHEMA_VERSION, migrated.schemaVersion)
         assertEquals(HER_COGNITION_SCHEMA_VERSION, migrated.cognition.schemaVersion)
         val mscope = scopeOf(migrated, scope.id)
         assertTrue(mscope.memoryLinks.any { it.id == "old-link" })

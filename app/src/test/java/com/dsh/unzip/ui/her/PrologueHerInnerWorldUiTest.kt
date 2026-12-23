@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasTestTag
@@ -84,7 +85,8 @@ class PrologueHerInnerWorldUiTest {
         compose.setContent { Host(projection) }
         compose.waitForIdle()
         compose.onNodeWithText("内部世界").assertExists()
-        compose.onNodeWithText("她更愿意在安静时把问题慢慢整理清楚").assertExists()
+        compose.onAllNodesWithText("她更愿意在安静时把问题慢慢整理清楚")[0].assertExists()
+        compose.onNodeWithTag("inner-belief-${projection.beliefs.single().id}").assertExists()
         compose.onNodeWithTag("inner-interest-${projection.interests.single().id}").assertExists()
         compose.onNodeWithTag("inner-link-list").assertExists()
         val link = projection.worldLinks.single()
@@ -105,7 +107,11 @@ class PrologueHerInnerWorldUiTest {
         compose.onNodeWithText("当前 Scope 无权查看内部世界。").assertExists()
         compose.onNodeWithTag("inner-world-overview").assertDoesNotExist()
         assertTrue(denied.goals.isEmpty() && denied.beliefs.isEmpty())
+    }
 
+    @Test
+    fun `large inner world projection remains bounded and contains no erased topic`() {
+        val s = seeded("a")
         val scope = s.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }.id
         val big = HerInnerWorldProjection(
             scopeId = scope, available = true,
@@ -114,11 +120,11 @@ class PrologueHerInnerWorldUiTest {
                     sourceIds = listOf(HerCognitionSourceRef(HER_PROV_MEMORY, "mem-a")), lastEngagedAt = 1234L)
             }
         )
+        assertEquals(HER_INNER_WORLD_MAX_INTERESTS, big.interests.size)
+        assertTrue(big.interests.none { it.topic == "已擦除内容" })
         compose.setContent { Host(big) }
         compose.waitForIdle()
         compose.onNodeWithTag("inner-world-overview").assertExists()
         compose.onNodeWithTag("inner-interest-big-1").assertExists()
-        // No stale deleted topic can exist because projection only contains current objects.
-        assertTrue(big.interests.none { it.topic == "已擦除内容" })
     }
 }
