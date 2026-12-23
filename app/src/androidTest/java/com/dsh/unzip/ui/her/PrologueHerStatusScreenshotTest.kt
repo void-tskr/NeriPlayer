@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Shader
 import android.util.Base64
 import android.util.Log
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.graphics.asAndroidBitmap
