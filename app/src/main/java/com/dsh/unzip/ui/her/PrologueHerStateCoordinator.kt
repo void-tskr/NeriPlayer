@@ -3034,10 +3034,18 @@ private fun validateChangedRecordScopes(
     ) return "unknown scope type"
     val oldMessages = current.messages.associateBy { it.id }
     val changedMessages = transformed.messages.filter { oldMessages[it.id] != it }
-    if (changedMessages.isNotEmpty() &&
-        changedMessages.any { it.channelId.isBlank() || !transformed.scopeMatchesChannel(
-            it.scopeId, it.channelId, requireActiveBinding = true
-        ) }
+    val newMessages = changedMessages.filter { it.id !in oldMessages }
+    val reownedMessages = changedMessages.filter { message ->
+        val old = oldMessages[message.id] ?: return@filter false
+        old.scopeId != message.scopeId || old.channelId != message.channelId ||
+            old.conversationId != message.conversationId
+    }
+    if ((newMessages + reownedMessages).isNotEmpty() &&
+        (newMessages + reownedMessages).any {
+            it.channelId.isBlank() || !transformed.scopeMatchesChannel(
+                it.scopeId, it.channelId, requireActiveBinding = true
+            )
+        }
     ) return "message must belong to an active channel binding in the authorized scope"
     val oldDiaries = current.diaries.associateBy { it.id }
     if (transformed.diaries.any { oldDiaries[it.id] != it } &&

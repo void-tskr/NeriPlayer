@@ -134,8 +134,8 @@ class PrologueHerScopeIsolationTest {
         val (withB, channelB) = addPrivateChannel(state, "openid-b", privateB.id)
         state = withB.copy(
             messages = listOf(
-                message("msg-a", privateA, channelA, "私聊 A 秘密", 1L, "conv-a"),
-                message("msg-b", privateB, channelB, "私聊 B 秘密", 2L, "conv-b")
+                message("msg-a", privateA, channelA, "私聊 A 秘密", 1L),
+                message("msg-b", privateB, channelB, "私聊 B 秘密", 2L)
             ),
             memories = listOf(
                 HerMemory(id = "mem-a", content = "shared-token 私聊 A", scopeId = privateA.id,
@@ -303,8 +303,8 @@ class PrologueHerScopeIsolationTest {
                 HerMemory(id = "g-mem", content = "cross-platform-token", scopeId = groupScope.id)
             )
         )
-        val privateAccess = accessOrNull(state, HER_CHANNEL_QQ_PRIVATE, raw)!!
-        val groupAccess = accessOrNull(state, HER_CHANNEL_QQ_GROUP, raw)!!
+        val privateAccess = accessOrNull(state, HER_CHANNEL_QQ_PRIVATE, raw)!!.copy(conversationId = raw)
+        val groupAccess = accessOrNull(state, HER_CHANNEL_QQ_GROUP, raw)!!.copy(conversationId = raw)
         assertTrue(privateAccess.scopeId != groupAccess.scopeId)
         assertEquals(listOf("p-msg"), state.contextMessages(privateAccess).map { it.id })
         assertEquals(listOf("g-msg"), state.contextMessages(groupAccess).map { it.id })

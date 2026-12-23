@@ -225,9 +225,7 @@ internal object PrologueHerCognition {
         now: Long = System.currentTimeMillis()
     ): HerCognitionProjection? {
         val scopeId = access?.scopeId?.takeIf { it.isNotBlank() } ?: return null
-        if (!access.canReadScope(scopeId)) return null
-        if (validateAccessInState(state, access) !is HerAccessValidation.Valid) return null
-        if (!state.isResolvedScopeId(scopeId)) return null
+        if (scopeId == HER_SCOPE_UNRESOLVED || !access.canReadScope(scopeId)) return null
         val scope = state.cognition.scopes[scopeId] ?: return null
         val advanced = PrologueHerCognitionEngine.tick(scope, now)
         val effects = PrologueHerCognitionEngine.effects(advanced)
@@ -249,9 +247,8 @@ internal object PrologueHerCognition {
         reevokedMemoryIds: List<String> = emptyList()
     ): HerCognitionTrace {
         val scopeId = access?.scopeId
-        if (access == null || scopeId.isNullOrBlank() || !access.canReadScope(scopeId) ||
-            validateAccessInState(state, access) !is HerAccessValidation.Valid ||
-            !state.isResolvedScopeId(scopeId)
+        if (access == null || scopeId.isNullOrBlank() || scopeId == HER_SCOPE_UNRESOLVED ||
+            !access.canReadScope(scopeId)
         ) {
             return HerCognitionTrace(appraisalSource = appraisal?.source.orEmpty())
         }

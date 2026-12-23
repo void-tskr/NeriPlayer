@@ -180,7 +180,6 @@ internal object PrologueHerScopePrompt {
                 candidate.scopeId == access.scopeId &&
                     access.canReadScope(candidate.scopeId) &&
                     candidate.channelId.isNotBlank() &&
-                    candidate.channelId == access.channelId &&
                     persisted.scopeId == candidate.scopeId &&
                     persisted.channelId == candidate.channelId &&
                     persisted.conversationId == candidate.conversationId
