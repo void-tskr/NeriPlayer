@@ -6,6 +6,7 @@ import argparse
 import os
 import re
 import shutil
+import zipfile
 import subprocess
 from pathlib import Path
 
@@ -48,7 +49,7 @@ def main() -> None:
     for line in badging.splitlines():
         if line.startswith(("sdkVersion:", "targetSdkVersion:", "application-label:", "native-code:")):
             log(line)
-    if "sdkVersion:'28'" not in badging:
+    if "sdkVersion:'28'" not in badging and "minSdkVersion:'28'" not in badging:
         errors.append("minSdk is not 28")
     if "targetSdkVersion:'36'" not in badging:
         errors.append("targetSdk is not 36")
@@ -88,6 +89,14 @@ def main() -> None:
                 if re.search(rf"^    [^\n]*\b{field}\b -> {field}$", text, re.M):
                     log(f"  kept_field={field}")
         log(f"her_mapping_sample={her_classes[:5]}")
+    # R8 mapping omits identity members, so also verify the Gson field names survive in DEX.
+    with zipfile.ZipFile(args.apk) as archive:
+        dex_blob = b"".join(archive.read(name) for name in archive.namelist() if re.fullmatch(r"classes\d*\.dex", name))
+    for field_name in ("memories", "messages", "portraitBase64", "content", "schemaVersion"):
+        present = field_name.encode() in dex_blob
+        log(f"dex_gson_field[{field_name}]={present}")
+        if not present:
+            errors.append(f"Gson field name missing from release DEX: {field_name}")
     resource_dump = subprocess.check_output([find_tool("aapt2"), "dump", "resources", str(args.apk)], text=True, errors="replace")
     for needle in ("mipmap/ic_launcher", "mipmap/ic_launcher_round"):
         present = needle in resource_dump
