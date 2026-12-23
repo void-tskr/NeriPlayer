@@ -48,11 +48,13 @@ def find_sdk_tool(name: str) -> str:
 
 
 def cert_sha256(apk: Path) -> str:
-    output = run([find_sdk_tool("apksigner"), "verify", "--print-certs", str(apk)]).stdout
-    match = re.search(r"Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})", output)
-    if not match:
-        raise RuntimeError(f"no signer certificate in {apk}:\n{output}")
-    if "DOES NOT VERIFY" in output or "Verifies" not in output:
+    proc = subprocess.run(
+        [find_sdk_tool("apksigner"), "verify", "--print-certs", str(apk)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180, errors="replace",
+    )
+    output = proc.stdout
+    match = re.search(r"(?:V3\.0 Signer:|Signer #\d+|Signer:)[^\n]*certificate SHA-256 digest: ([0-9a-f]{64})", output)
+    if proc.returncode != 0 or not match or "DOES NOT VERIFY" in output:
         raise RuntimeError(f"APK signature verification failed for {apk}:\n{output}")
     return match.group(1)
 
