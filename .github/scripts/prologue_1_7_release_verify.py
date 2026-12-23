@@ -188,6 +188,18 @@ def complete_onboarding_if_needed(report_dir: Path) -> ET.Element:
             time.sleep(2.0)
             root = ui_dump(report_dir, f"flow-{index + 1}")
             continue
+        onboarding_markers = (
+            "Welcome to Prologue", "Step 1 of 3", "Step 2 of 3", "Step 3 of 3",
+            "Look & feel", "Privacy", "Choose language", "You are all set",
+            "Final confirmation", "Playback notifications are recommended",
+        )
+        if any(marker in item for item in visible for marker in onboarding_markers):
+            # Page transition, privacy countdown, or a permission confirmation can
+            # briefly expose no actionable button; wait for the next frame instead of
+            # mistaking onboarding for the app home.
+            time.sleep(1.5)
+            root = ui_dump(report_dir, f"flow-{index + 1}")
+            continue
         # No known onboarding control left: assume we are on the app surface.
         log(f"onboarding loop ended; visible={visible[:50]}")
         return root
