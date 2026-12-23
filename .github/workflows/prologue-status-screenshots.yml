@@ -67,9 +67,7 @@ jobs:
             adb shell settings put global heads_up_notifications_enabled 0
             adb shell settings --user 0 put secure anr_show_background 0
             adb shell settings --user 0 put secure immersive_mode_confirmations confirmed
-            ./gradlew :app:connectedDebugAndroidTest --no-daemon \
-              -Pkotlin.compiler.execution.strategy=in-process \
-              -Pandroid.testInstrumentationRunnerArguments.class=com.dsh.unzip.ui.her.PrologueHerStatusScreenshotTest
+            ./gradlew :app:connectedDebugAndroidTest --no-daemon -Pkotlin.compiler.execution.strategy=in-process -Pandroid.testInstrumentationRunnerArguments.class=com.dsh.unzip.ui.her.PrologueHerStatusScreenshotTest
             rc=$?
             mkdir -p build/reports/status-screenshots
             adb shell run-as com.void.prologue.debug sh -c 'pwd; ls -la /data/user/0/com.void.prologue.debug/app_status-screenshots' > build/reports/status-screenshots/internal-ls.txt 2>&1 || true
