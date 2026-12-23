@@ -8,7 +8,12 @@ on:
         required: true
         default: "test"
         type: choice
-        options: [test, full, build, lint]
+        options: [test, full, build, lint, verify]
+      asset_tag:
+        description: "Temporary release tag for signed APK verification"
+        required: false
+        default: "prologue-1.7.1-release-assets"
+        type: string
   push:
     branches:
       - feature/prologue-1.7.1-inner-world
@@ -181,3 +186,44 @@ jobs:
         with:
           name: prologue-1.7.1-r8-release
           path: release-output/
+
+  signed-verify:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          submodules: recursive
+      - name: Download signed 1.7.1 APK and official baselines
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_TAG: ${{ inputs.asset_tag }}
+        run: |
+          set -euo pipefail
+          python3 -B .github/scripts/download_draft_release_assets.py --tag "$ASSET_TAG" --out release-inputs
+          ls -lh release-inputs
+      - name: Enable KVM
+        run: |
+          sudo sh -c 'echo "KERNEL==\"kvm\", GROUP=\"kvm\", MODE=\"0666\", OPTIONS+=\"static_node=kvm\"" > /etc/udev/rules.d/99-kvm4all.rules'
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run signed 1.7.1 upgrade/install and Inner World UI smoke
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: >-
+            -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: python3 -B .github/scripts/prologue_1_7_1_release_verify.py --input-dir release-inputs --report-dir release-verify-output
+      - name: Upload signed install verification records
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: prologue-1.7.1-signed-install-verification
+          path: release-verify-output/**
+          if-no-files-found: warn
