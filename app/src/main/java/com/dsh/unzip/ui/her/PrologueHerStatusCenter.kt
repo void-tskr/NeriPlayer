@@ -616,10 +616,13 @@ private fun StatusTabs(selected: HerStatusModule, onSelect: (HerStatusModule) ->
             ) {
                 Text(
                     module.label,
-                    fontSize = if (HerStatusModule.entries.size > 4) 11.sp else 13.sp,
+                    fontSize = if (HerStatusModule.entries.size > 4) 9.5.sp else 13.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.testTag("status-tab-label-${module.name.lowercase()}")
                 )
             }
         }

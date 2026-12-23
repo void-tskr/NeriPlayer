@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -220,6 +221,7 @@ class PrologueHerStatusCenterComposeTest {
         compose.waitForIdle()
         compose.onNodeWithText("记忆库").assertExists()
         compose.onNodeWithText("有点开心").assertExists()
+        compose.onNodeWithTag("status-tab-label-inner_world", useUnmergedTree = true).assertTextEquals("内部世界")
         compose.onNodeWithTag("status-tab-inner_world").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("inner-world-overview").assertExists()
