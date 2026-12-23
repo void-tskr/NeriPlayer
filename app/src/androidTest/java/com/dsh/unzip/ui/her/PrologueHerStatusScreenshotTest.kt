@@ -1,5 +1,6 @@
 package com.dsh.unzip.ui.her
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -243,9 +244,9 @@ class PrologueHerStatusScreenshotTest {
         compose.waitForIdle()
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         // Other instrumented tests in the same shard clean filesDir; keep screenshots
-        // in the app-specific external directory so they survive until CI pulls them.
-        val root = appContext.getExternalFilesDir(null) ?: appContext.filesDir
-        val dir = File(root, "prologue-status-screenshots").apply { mkdirs() }
+        // in a sibling app-private directory (app_status-screenshots) that survives those
+        // cleanups and is readable by run-as during CI collection.
+        val dir = appContext.getDir("status-screenshots", Context.MODE_PRIVATE).apply { mkdirs() }
         val file = File(dir, "$name.png")
         FileOutputStream(file).use { out ->
             assertTrue("screenshot encode failed: $name", bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
