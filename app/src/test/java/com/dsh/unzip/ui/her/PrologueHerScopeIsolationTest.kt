@@ -34,9 +34,8 @@ class PrologueHerScopeIsolationTest {
         channelType: String,
         externalAccountId: String
     ): HerAccessContext? {
-        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
-        val resolution = PrologueHerScopeResolver(coordinator).resolve(
-            state.characterInstanceId, channelType, externalAccountId
+        val resolution = resolveScopeInState(
+            state, state.characterInstanceId, channelType, externalAccountId
         )
         return (resolution as? HerScopeResolution.Granted)?.access
     }
@@ -99,13 +98,17 @@ class PrologueHerScopeIsolationTest {
             verifiedBy = "local_owner",
             permissionVersion = 1L
         )
-        return state.copy(
-            identity = state.identity.copy(
-                scopes = state.identity.scopes + groupScope,
-                channels = state.identity.channels + channel,
-                bindings = state.identity.bindings + binding
-            )
-        ) to groupScope to channel
+        return Triple(
+            state.copy(
+                identity = state.identity.copy(
+                    scopes = state.identity.scopes + groupScope,
+                    channels = state.identity.channels + channel,
+                    bindings = state.identity.bindings + binding
+                )
+            ),
+            groupScope,
+            channel
+        )
     }
 
     private fun message(
@@ -558,8 +561,7 @@ class PrologueHerScopeIsolationTest {
                         updatedAt = 1_000L
                     )
                 )
-            ),
-            updatedAt = 1_000L
+            )
         )
         val normalized = PrologueHerCognition.normalize(state)
         val privateAccess = localAccess(normalized)
