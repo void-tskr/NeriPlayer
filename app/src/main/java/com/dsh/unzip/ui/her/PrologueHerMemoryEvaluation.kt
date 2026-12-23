@@ -57,6 +57,7 @@ internal object PrologueHerMemoryEvaluation {
         query: String,
         now: Long
     ): HerRecall {
+        if (validateAccessInState(state, access) !is HerAccessValidation.Valid) return HerRecall()
         val cache = PrologueHerStores.vectorCacheOrEmpty()
         val model = state.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" }
         val queryVector: List<Float>? = null

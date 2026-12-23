@@ -527,7 +527,10 @@ class PrologueHerService : Service() {
             content = content,
             source = "qq",
             images = message.images,
-            externalMessageId = message.msgId
+            externalMessageId = message.msgId,
+            scopeId = access.scopeId.orEmpty(),
+            channelId = access.channelId,
+            conversationId = access.conversationId ?: access.channelId
         )
         trace?.contextMessageIds = (trace.contextMessageIds + userMessage.id).distinct()
         try {
@@ -601,7 +604,11 @@ class PrologueHerService : Service() {
                     )
                 }
             }
-            val assistant = HerChatMessage(role = "assistant", content = reply, source = "qq")
+            val assistant = HerChatMessage(
+                role = "assistant", content = reply, source = "qq",
+                scopeId = access.scopeId.orEmpty(), channelId = access.channelId,
+                conversationId = access.conversationId ?: access.channelId
+            )
             trace?.contextMessageIds = (trace.contextMessageIds + assistant.id).distinct()
             val replyOutcome = outcome
             val outbox = HerQqOutboxRecord(
@@ -1581,7 +1588,10 @@ class PrologueHerService : Service() {
                 role = "assistant",
                 content = text,
                 source = "qq",
-                proactive = true
+                proactive = true,
+                scopeId = qqAccess.scopeId.orEmpty(),
+                channelId = qqAccess.channelId,
+                conversationId = qqAccess.conversationId ?: qqAccess.channelId
             )
             val outbox = HerQqOutboxRecord(
                 idempotencyKey = idempotencyKey,
@@ -1614,7 +1624,10 @@ class PrologueHerService : Service() {
                 role = "assistant",
                 content = text,
                 source = "local",
-                proactive = true
+                proactive = true,
+                scopeId = access.scopeId.orEmpty(),
+                channelId = access.channelId,
+                conversationId = access.conversationId ?: access.channelId
             )
             val result = coordinator.updateWithAccess(
                 access = access,

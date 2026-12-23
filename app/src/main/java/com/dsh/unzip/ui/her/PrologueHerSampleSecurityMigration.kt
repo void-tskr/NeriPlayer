@@ -120,4 +120,4 @@ internal fun normalizeImportedState(state: HerState): HerState =
         qqInbox = emptyList(),
         qqOutbox = emptyList(),
         qqGatewaySession = null
-    )
+    ).let { PrologueHerScopeIntegrity.isolateUnresolvedScopes(it) }

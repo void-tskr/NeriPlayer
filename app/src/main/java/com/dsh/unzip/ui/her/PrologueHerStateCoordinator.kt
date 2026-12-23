@@ -1956,9 +1956,13 @@ internal class PrologueHerStateCoordinator(
             newState.identity.globalEpoch,
             current.identity.globalEpoch + 1L
         )
-        val next = newState.copy(
+        val scopedNewState = PrologueHerScopeIntegrity.isolateUnresolvedScopes(newState)
+        scopedNewState.scopeIntegrityFailure()?.let { failure ->
+            return@withLock HerStateCommitResult.PermissionDenied("scope integrity failed: $failure")
+        }
+        val next = scopedNewState.copy(
             stateRevision = current.stateRevision + 1,
-            identity = newState.identity.copy(globalEpoch = nextEpoch)
+            identity = scopedNewState.identity.copy(globalEpoch = nextEpoch)
         )
         val saved = withContext(NonCancellable) { storage.save(next) }
         if (saved.isFailure) {
@@ -3009,7 +3013,57 @@ private fun validateScopeWrite(
         validateScopedList("dialogueSamples", current.dialogueSamples, transformed.dialogueSamples, { it.id }, { it.scopeId }, authorizedScopeId),
         validateScopedList("evaluationSamples", current.evaluationSamples, transformed.evaluationSamples, { it.id }, { it.scopeId }, authorizedScopeId)
     )
-    return errors.firstOrNull { it != null }
+    errors.firstOrNull { it != null }?.let { return it }
+    return validateChangedRecordScopes(current, transformed, authorizedScopeId)
+}
+
+/**
+ * Strengthens validateScopedList with record-type/Scope semantics. Only records
+ * added or changed in this transaction are checked, so untouched legacy records
+ * remain preserved and isolated by the read boundary.
+ */
+private fun validateChangedRecordScopes(
+    current: HerState,
+    transformed: HerState,
+    authorizedScopeId: String
+): String? {
+    val scope = transformed.resolvedScope(authorizedScopeId)
+        ?: return "authorized scope identity is unresolved"
+    if (scope.type != HER_SCOPE_TYPE_PRIVATE && scope.type != HER_SCOPE_TYPE_GROUP &&
+        scope.type != HER_SCOPE_TYPE_CHARACTER
+    ) return "unknown scope type"
+    val oldMessages = current.messages.associateBy { it.id }
+    val changedMessages = transformed.messages.filter { oldMessages[it.id] != it }
+    if (changedMessages.isNotEmpty() &&
+        changedMessages.any { it.channelId.isBlank() || !transformed.scopeMatchesChannel(
+            it.scopeId, it.channelId, requireActiveBinding = true
+        ) }
+    ) return "message must belong to an active channel binding in the authorized scope"
+    val oldDiaries = current.diaries.associateBy { it.id }
+    if (transformed.diaries.any { oldDiaries[it.id] != it } &&
+        scope.type != HER_SCOPE_TYPE_PRIVATE
+    ) return "diaries require a private scope"
+    val oldReflections = current.reflections.associateBy { it.id }
+    if (transformed.reflections.any { oldReflections[it.id] != it } &&
+        scope.type != HER_SCOPE_TYPE_PRIVATE
+    ) return "reflections require a private scope"
+    val oldSelf = current.selfVersions.associateBy { it.id }
+    if (transformed.selfVersions.any { oldSelf[it.id] != it } &&
+        scope.type != HER_SCOPE_TYPE_PRIVATE
+    ) return "self versions require a private scope"
+    val oldCursors = current.memoryExtractionCursors.associateBy { it.scopeId }
+    if (transformed.memoryExtractionCursors.any { oldCursors[it.scopeId] != it } &&
+        scope.type != HER_SCOPE_TYPE_PRIVATE
+    ) return "memory extraction cursors require a private scope"
+    val oldMemories = current.memories.associateBy { it.id }
+    if (transformed.memories.any { oldMemories[it.id] != it } &&
+        scope.type == HER_SCOPE_TYPE_CHARACTER
+    ) return "memory cannot be created in character scope"
+    val oldEvents = current.events.associateBy { it.id }
+    if (transformed.events.any { oldEvents[it.id] != it } &&
+        scope.type == HER_SCOPE_TYPE_CHARACTER
+    ) return "event cannot be created in character scope"
+    return null
 }
 
 private fun <T> validateScopedList(

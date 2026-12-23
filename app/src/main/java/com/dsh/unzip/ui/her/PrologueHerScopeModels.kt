@@ -216,9 +216,19 @@ internal object PrologueHerIdentityBootstrap {
         ).also { scopes += it }
 
         val channels = identity.channels.toMutableList()
-        val localChannel = channels.firstOrNull {
+        val existingLocalChannel = channels.firstOrNull {
             it.characterInstanceId == characterId && it.channelType == HER_CHANNEL_LOCAL
-        } ?: HerChannel(
+        }
+        val localChannel = if (existingLocalChannel != null &&
+            existingLocalChannel.externalAccountId.isBlank()
+        ) {
+            existingLocalChannel.copy(
+                externalAccountId = HER_LOCAL_EXTERNAL_ID,
+                updatedAt = now
+            ).also { fixed ->
+                channels[channels.indexOf(existingLocalChannel)] = fixed
+            }
+        } else existingLocalChannel ?: HerChannel(
             characterInstanceId = characterId,
             channelType = HER_CHANNEL_LOCAL,
             externalAccountId = HER_LOCAL_EXTERNAL_ID,
@@ -355,19 +365,44 @@ internal fun resolveScopeInState(
     if (characterInstanceId.isBlank() || characterInstanceId != state.characterInstanceId) {
         return HerScopeResolution.Denied("character instance mismatch")
     }
-    val channels = state.identity.channels.filter {
-        it.characterInstanceId == characterInstanceId && it.channelType == channelType
-    }
-    val channel = if (channelType == HER_CHANNEL_LOCAL) {
-        val local = channels.filter { it.externalAccountId == HER_LOCAL_EXTERNAL_ID }
-        when {
-            local.size == 1 -> local.single()
-            channels.size == 1 -> channels.single()
-            else -> return HerScopeResolution.Denied("ambiguous local channel")
+    val channel: HerChannel = when (channelType) {
+        HER_CHANNEL_LOCAL -> {
+            if (externalAccountId != HER_LOCAL_EXTERNAL_ID) {
+                return HerScopeResolution.Denied("local channel identity mismatch")
+            }
+            val local = state.identity.channels.filter {
+                it.characterInstanceId == characterInstanceId &&
+                    it.channelType == HER_CHANNEL_LOCAL &&
+                    it.externalAccountId == HER_LOCAL_EXTERNAL_ID
+            }
+            when {
+                local.isEmpty() -> return HerScopeResolution.Unbound("local channel not found")
+                local.size > 1 -> return HerScopeResolution.Denied("ambiguous local channel identity")
+                else -> local.single()
+            }
         }
-    } else {
-        channels.firstOrNull { it.externalAccountId == externalAccountId }
-            ?: return HerScopeResolution.Unbound("channel not found")
+        HER_CHANNEL_QQ_PRIVATE, HER_CHANNEL_QQ_GROUP -> {
+            if (externalAccountId.isBlank()) {
+                return HerScopeResolution.Denied("external channel identity missing")
+            }
+            val matching = state.identity.channels.filter {
+                it.characterInstanceId == characterInstanceId &&
+                    it.channelType == channelType &&
+                    it.externalAccountId == externalAccountId
+            }
+            when {
+                matching.isEmpty() -> return HerScopeResolution.Unbound("channel not found")
+                matching.size > 1 -> return HerScopeResolution.Denied("ambiguous channel identity")
+                else -> matching.single()
+            }
+        }
+        else -> return HerScopeResolution.Denied("unknown channel type")
+    }
+    if (channel.characterInstanceId != characterInstanceId ||
+        channel.externalAccountId.isBlank() ||
+        channel.stableIdentityKey() == null
+    ) {
+        return HerScopeResolution.Denied("channel identity incomplete")
     }
     val channelBindings = state.identity.bindings.filter { it.channelId == channel.id }
     if (channelBindings.isEmpty()) return HerScopeResolution.Unbound("binding not found")
@@ -393,10 +428,18 @@ internal fun resolveScopeInState(
     if (binding.characterInstanceId != characterInstanceId) {
         return HerScopeResolution.Denied("binding character mismatch")
     }
-    val scope = state.identity.scopes.firstOrNull { it.id == binding.scopeId }
-        ?: return HerScopeResolution.Denied("scope not found")
+    val scopeMatches = state.identity.scopes.filter { it.id == binding.scopeId }
+    if (scopeMatches.size != 1) {
+        return HerScopeResolution.Denied(
+            if (scopeMatches.isEmpty()) "scope not found" else "ambiguous scope identity"
+        )
+    }
+    val scope = scopeMatches.single()
     if (scope.characterInstanceId != characterInstanceId) {
         return HerScopeResolution.Denied("scope character mismatch")
+    }
+    if (!scope.hasStableIdentity()) {
+        return HerScopeResolution.Denied("scope identity incomplete")
     }
     when (channelType) {
         HER_CHANNEL_LOCAL, HER_CHANNEL_QQ_PRIVATE -> {
@@ -417,16 +460,33 @@ internal fun resolveScopeInState(
             if (scope.type != HER_SCOPE_TYPE_GROUP || binding.userId != null) {
                 return HerScopeResolution.Denied("group scope mismatch")
             }
-            if (scope.externalGroupId != null && scope.externalGroupId != channel.externalAccountId) {
+            if (scope.ownerUserId != null) {
+                return HerScopeResolution.Denied("group scope owner must be empty")
+            }
+            if (scope.externalGroupId.isNullOrBlank() ||
+                scope.externalGroupId != channel.externalAccountId
+            ) {
                 return HerScopeResolution.Denied("group identity mismatch")
+            }
+            val sameIdentityScopes = state.identity.scopes.filter {
+                it.characterInstanceId == characterInstanceId &&
+                    it.type == HER_SCOPE_TYPE_GROUP &&
+                    it.externalGroupId == scope.externalGroupId
+            }
+            if (sameIdentityScopes.size != 1) {
+                return HerScopeResolution.Denied("ambiguous group scope identity")
             }
         }
         else -> return HerScopeResolution.Denied("unknown channel type")
     }
 
-    val characterScope = state.identity.scopes.firstOrNull {
+    val characterScopes = state.identity.scopes.filter {
         it.characterInstanceId == characterInstanceId && it.type == HER_SCOPE_TYPE_CHARACTER
     }
+    if (characterScopes.size > 1) {
+        return HerScopeResolution.Denied("ambiguous character scope identity")
+    }
+    val characterScope = characterScopes.singleOrNull()
     val grants = buildList {
         if (characterScope != null) {
             add(HerScopeGrant(characterScope.id, setOf(HER_SCOPE_CAPABILITY_READ)))
@@ -473,6 +533,13 @@ internal fun validateAccessInState(
     if (access.characterInstanceId != state.characterInstanceId) {
         return HerAccessValidation.Invalid("character instance mismatch")
     }
+    val accessScopeId = access.scopeId?.trim().orEmpty()
+    if (accessScopeId.isBlank() || accessScopeId == HER_SCOPE_UNRESOLVED) {
+        return HerAccessValidation.Invalid("missing scope")
+    }
+    if (access.channelId.isBlank()) {
+        return HerAccessValidation.Invalid("missing channel identity")
+    }
     val channel = state.identity.channels.firstOrNull { it.id == access.channelId }
         ?: return HerAccessValidation.Invalid("channel not found")
     val binding = state.identity.bindings.firstOrNull { it.id == access.bindingId }
@@ -502,10 +569,11 @@ internal fun validateAccessInState(
     }
     if (!access.conversationId.isNullOrBlank() &&
         state.messages.none {
-            it.conversationId == access.conversationId && it.channelId == access.channelId
+            it.conversationId == access.conversationId && it.channelId == access.channelId &&
+                it.scopeId == accessScopeId && access.canReadScope(it.scopeId)
         }
     ) {
-        return HerAccessValidation.Invalid("conversation does not belong to channel")
+        return HerAccessValidation.Invalid("conversation does not belong to channel scope")
     }
     if (expected.bindingId != access.bindingId ||
         expected.scopeId != access.scopeId ||

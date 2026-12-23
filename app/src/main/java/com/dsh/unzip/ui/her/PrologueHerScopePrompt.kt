@@ -97,6 +97,7 @@ internal object PrologueHerScopePrompt {
         access: HerAccessContext,
         day: String = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
     ): HerDiaryPromptInput {
+        if (!state.isPrivateAccess(access)) return HerDiaryPromptInput(day, "", emptyList())
         val herName = state.persona.name.ifBlank { "她" }
         val dayMessages = state.scopedMessages(access).filter {
             it.content.isNotBlank() && Instant.ofEpochMilli(it.createdAt)
@@ -114,6 +115,7 @@ internal object PrologueHerScopePrompt {
         state: HerState,
         access: HerAccessContext
     ): HerSelfPromptInput {
+        if (!state.isPrivateAccess(access)) return HerSelfPromptInput("", "", "", "")
         val herName = state.persona.name.ifBlank { "她" }
         val existing = state.scopedSelfVersions(access)
             .filter { it.content.isNotBlank() }
@@ -154,6 +156,12 @@ internal object PrologueHerScopePrompt {
         sinceMessageId: String? = null,
         batchMessages: List<HerChatMessage>? = null
     ): HerExtractionPromptInput {
+        if (!state.isPrivateAccess(access)) {
+            return HerExtractionPromptInput(
+                transcriptMessages = emptyList(), scopedMemories = emptyList(),
+                scopedEvents = emptyList(), transcript = "", existing = "", events = ""
+            )
+        }
         val scopedMessages = state.scopedMessages(access)
         val scopedMemories = activeMemories(state, access)
         val scopedEvents = activeEvents(state, access)
@@ -164,11 +172,24 @@ internal object PrologueHerScopePrompt {
         val transcriptMessages: List<HerChatMessage>
         val transcript: String
         if (batchMessages != null) {
+            // A caller-supplied batch is only an order/content carrier; every entry
+            // must resolve to an authorized message in this exact Scope and channel.
+            val authorizedById = scopedMessages.associateBy { it.id }
+            val verifiedBatch = batchMessages.filter { candidate ->
+                val persisted = authorizedById[candidate.id] ?: return@filter false
+                candidate.scopeId == access.scopeId &&
+                    access.canReadScope(candidate.scopeId) &&
+                    candidate.channelId.isNotBlank() &&
+                    candidate.channelId == access.channelId &&
+                    persisted.scopeId == candidate.scopeId &&
+                    persisted.channelId == candidate.channelId &&
+                    persisted.conversationId == candidate.conversationId
+            }
             // Batch order is already stable (createdAt, id). Keep the earliest complete
             // messages that fit the prompt budget so a later cursor never skips them.
             val selected = ArrayList<HerChatMessage>()
             var length = 0
-            for (message in batchMessages) {
+            for (message in verifiedBatch) {
                 val line = lineFor(message)
                 val separator = if (selected.isEmpty()) 0 else 1
                 if (length + separator + line.length > HER_EXTRACTION_TRANSCRIPT_MAX_CHARS) break
@@ -239,6 +260,9 @@ internal object PrologueHerScopePrompt {
         access: HerAccessContext,
         now: Long = System.currentTimeMillis()
     ): HerReflectionPromptInput {
+        if (!state.isPrivateAccess(access)) {
+            return HerReflectionPromptInput(periodStart = now, periodEnd = now)
+        }
         val previousEnd = state.scopedReflections(access)
             .filter { it.periodEnd > 0L }
             .maxOfOrNull { it.periodEnd }

@@ -226,6 +226,8 @@ internal object PrologueHerCognition {
     ): HerCognitionProjection? {
         val scopeId = access?.scopeId?.takeIf { it.isNotBlank() } ?: return null
         if (!access.canReadScope(scopeId)) return null
+        if (validateAccessInState(state, access) !is HerAccessValidation.Valid) return null
+        if (!state.isResolvedScopeId(scopeId)) return null
         val scope = state.cognition.scopes[scopeId] ?: return null
         val advanced = PrologueHerCognitionEngine.tick(scope, now)
         val effects = PrologueHerCognitionEngine.effects(advanced)
@@ -247,7 +249,13 @@ internal object PrologueHerCognition {
         reevokedMemoryIds: List<String> = emptyList()
     ): HerCognitionTrace {
         val scopeId = access?.scopeId
-        val scope = scopeId?.let { state.cognition.scopes[it] }
+        if (access == null || scopeId.isNullOrBlank() || !access.canReadScope(scopeId) ||
+            validateAccessInState(state, access) !is HerAccessValidation.Valid ||
+            !state.isResolvedScopeId(scopeId)
+        ) {
+            return HerCognitionTrace(appraisalSource = appraisal?.source.orEmpty())
+        }
+        val scope = state.cognition.scopes[scopeId]
             ?: return HerCognitionTrace(appraisalSource = appraisal?.source.orEmpty())
         val projection = project(state, access, now)
         val summary = projection?.promptSummary ?: "模拟内在状态：平静"

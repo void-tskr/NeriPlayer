@@ -228,6 +228,7 @@ internal object PrologueHerRetrieval {
         decision: HerDecision,
         queryVector: List<Float>?
     ): List<HerDebugSampleCandidate> {
+        if (validateAccessInState(state, access) !is HerAccessValidation.Valid) return emptyList()
         val samples = state.dialogueSamples.filter {
             access.canReadScope(it.scopeId) &&
                 it.userText.isNotBlank() && it.herText.isNotBlank()

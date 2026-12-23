@@ -590,7 +590,10 @@ internal object PrologueHerExportMapper {
         }
         fun mappedScope(sourceScopeId: String?): String? {
             val source = sourceScopeId?.trim().orEmpty()
-            return if (source.isBlank()) privateScope.id else scopeMap[source]
+            // Missing ownership is never silently assigned to the importer's private
+            // Scope (including old exports): keep it explicitly unresolved/isolated.
+            if (source.isBlank() || source == HER_SCOPE_UNRESOLVED) return HER_SCOPE_UNRESOLVED
+            return scopeMap[source]
         }
         // Stable message ID mapping is built before memories/events/revisions.
         val messageIdMap = LinkedHashMap<String, String>()
