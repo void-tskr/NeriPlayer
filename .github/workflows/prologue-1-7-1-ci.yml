@@ -75,3 +75,124 @@ jobs:
         with:
           name: prologue-1.7.1-targeted-tests
           path: app/build/test-results/testDebugUnitTest/
+
+  full-unit-tests:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'full' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ROBOLECTRIC_DEPENDENCY_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2/
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-android-sdks-v1-${{ hashFiles('gradle/libs.versions.toml', 'build-logic/convention/src/main/kotlin/Version.kt', '**/src/test/resources/robolectric.properties') }}
+          restore-keys: robolectric-android-sdks-v1-
+      - uses: ./.github/actions/android-ndk
+      - name: Prepare Gradle wrapper/mirror
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+      - name: Run full repository JVM unit tests
+        run: |
+          mkdir -p release-verify-output
+          set +e
+          ./gradlew testDebugUnitTest --continue --no-daemon --stacktrace --init-script .github/scripts/jvm_test_diagnostics.init.gradle > release-verify-output/full-unit-tests.log 2>&1
+          echo $? > release-verify-output/full-unit-tests.exit
+          python3 - <<'PYEOF'
+import glob, xml.etree.ElementTree as ET
+s=t=f=e=sk=0
+failed=[]
+for p in glob.glob('**/build/test-results/testDebugUnitTest/*.xml', recursive=True):
+    r=ET.parse(p).getroot()
+    s+=int(r.attrib.get('tests',0)); f+=int(r.attrib.get('failures',0)); e+=int(r.attrib.get('errors',0)); sk+=int(r.attrib.get('skipped',0))
+    for tc in r.iter('testcase'):
+        if tc.find('failure') is not None or tc.find('error') is not None:
+            failed.append(tc.attrib.get('classname','')+'.'+tc.attrib.get('name',''))
+t=s
+with open('release-verify-output/full-unit-tests-summary.txt','w') as out:
+    out.write(f'suites={len(glob.glob("**/build/test-results/testDebugUnitTest/*.xml", recursive=True))} tests={t} failures={f} errors={e} skipped={sk} passed={t-f-e-sk}\n')
+    for x in sorted(failed): out.write('FAILED: '+x+'\n')
+PYEOF
+          cat release-verify-output/full-unit-tests-summary.txt | head -40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prologue-1.7.1-full-regression
+          path: release-verify-output/
+
+  lint:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'lint' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: ./.github/actions/android-ndk
+      - name: Prepare Gradle wrapper/mirror
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+      - name: Lint debug variant
+        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prologue-1.7.1-lint
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+            app/build/reports/lint-results-debug.txt
+
+  release-build:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'build' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 140
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: ./.github/actions/android-ndk
+      - name: Prepare Gradle wrapper/mirror
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+      - name: Build R8 Release APK
+        run: ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --no-daemon --stacktrace
+      - name: Collect release outputs and mapping
+        run: |
+          mkdir -p release-output
+          find app/build/outputs/apk/release -type f -name '*.apk' -exec cp {} release-output/ \;
+          find app/build -type f -name 'mapping.txt' -exec cp {} release-output/mapping.txt \;
+          find app/build -type f -name 'seeds.txt' -exec cp {} release-output/seeds.txt \;
+          find app/build -type f -name 'usage.txt' -exec cp {} release-output/usage.txt \;
+          find app/build -type f -name 'configuration.txt' -exec cp {} release-output/configuration.txt \;
+          ls -lh release-output
+          sha256sum release-output/* > release-output/SHA256SUMS.txt
+          cat release-output/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prologue-1.7.1-r8-release
+          path: release-output/
