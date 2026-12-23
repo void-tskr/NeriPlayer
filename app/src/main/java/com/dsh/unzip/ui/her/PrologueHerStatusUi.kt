@@ -240,7 +240,7 @@ internal fun buildHerStatusGraph(
 private fun clamp01(value: Float): Float =
     if (!value.isFinite()) 0f else value.coerceIn(0f, 1f)
 
-private fun statusPercent(value: Float?): String =
+internal fun statusPercent(value: Float?): String =
     if (value == null) "—" else "${(clamp01(value) * 100f).toInt()}%"
 
 private fun statusSigned(value: Float): String = String.format(Locale.US, "%+.2f", value)
