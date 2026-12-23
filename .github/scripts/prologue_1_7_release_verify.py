@@ -281,7 +281,15 @@ def main() -> None:
         log(f"home_visible={texts(root)[:80]}")
         screenshot(REPORT_DIR, "01b-home")
 
-        # Prefer the Prologue role entry if the app's home surface exposes it.
+        # The global bottom bar opens the Prologue surface via Destinations.Her
+        # (English label "Her", Chinese label "她"); the inner Prologue dock then
+        # opens the unified role status center via "角色".
+        for entry_label in ("Her", "她"):
+            if find_node(root, entry_label) is not None:
+                tap(root, entry_label)
+                log(f"opened global Her destination via {entry_label}")
+                root = wait_for_text("角色", timeout=25)
+                break
         if find_node(root, "角色") is not None:
             tap(root, "角色")
             root = wait_for_text("身心", timeout=25)
