@@ -201,7 +201,7 @@ class PrologueHerBehaviorCoordinatorTest {
     }
 
     private class FakeStorage(
-        initial: HerState = HerState(),
+        private val initial: HerState = HerState(),
         private val failSave: Boolean = false
     ) : HerStateStorage {
         var savedState: HerState? = null
