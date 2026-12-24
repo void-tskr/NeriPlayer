@@ -495,6 +495,46 @@ class PrologueHerQqPairingTest {
     }
 
     @Test
+    fun `channel and global failure throttles remain enforced`() = runTest {
+        val badCommand = "PAIR ${"f".repeat(32)} ${"a".repeat(40)}"
+        val channelCoordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val channelLocal = localAccess(channelCoordinator)
+        val created = channelCoordinator.createQqPairingSession(channelLocal, now = 800_000L) as HerPairingCreateOutcome.Created
+        repeat(HER_PAIRING_CHANNEL_MAX_FAILS) { index ->
+            val result = channelCoordinator.redeemQqPairing(
+                channelLocal, badCommand, "throttled-openid", now = 800_001L + index
+            )
+            assertTrue(result is HerPairingRedeemOutcome.Rejected)
+        }
+        val channelLocked = channelCoordinator.redeemQqPairing(
+            channelLocal, created.command, "throttled-openid", now = 800_100L
+        )
+        assertTrue(channelLocked is HerPairingRedeemOutcome.Rejected)
+        assertEquals("rate_limited", (channelLocked as HerPairingRedeemOutcome.Rejected).reason)
+        // Channel lock is isolated to that QQ identity; the session itself was not consumed and another identity can pair.
+        val otherIdentity = channelCoordinator.redeemQqPairing(
+            channelLocal, created.command, "other-openid", now = 800_101L
+        )
+        assertTrue(otherIdentity is HerPairingRedeemOutcome.PendingActivation)
+
+        val globalCoordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val globalLocal = localAccess(globalCoordinator)
+        val globalCreated = globalCoordinator.createQqPairingSession(globalLocal, now = 900_000L) as HerPairingCreateOutcome.Created
+        repeat(HER_PAIRING_GLOBAL_MAX_FAILS) { index ->
+            val result = globalCoordinator.redeemQqPairing(
+                globalLocal, badCommand, "global-openid-$index", now = 900_001L + index
+            )
+            assertTrue(result is HerPairingRedeemOutcome.Rejected)
+        }
+        val globalLocked = globalCoordinator.redeemQqPairing(
+            globalLocal, globalCreated.command, "fresh-openid", now = 900_200L
+        )
+        assertTrue(globalLocked is HerPairingRedeemOutcome.Rejected)
+        assertEquals("rate_limited", (globalLocked as HerPairingRedeemOutcome.Rejected).reason)
+        assertTrue(snapshot(globalCoordinator).identity.bindingSessions.single().status == HER_PAIRING_SESSION_OPEN)
+    }
+
+    @Test
     fun `pair command parser and masked identity do not expose full openid`() {
         val token = "0123456789abcdef0123456789abcdef"
         val code = "abcdef0123456789abcdef0123456789abcdef01"
