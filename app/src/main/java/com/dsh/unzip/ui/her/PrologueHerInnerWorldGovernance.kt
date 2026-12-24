@@ -20,7 +20,7 @@ internal object PrologueHerInnerWorldGovernance {
                     it.lifecycle != HER_MEMORY_LIFECYCLE_EXPIRED
             }
             HER_PROV_EVENT -> state.events.any {
-                it.id == ref.id && it.scopeId == scopeId && it.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED
+                it.id == ref.id && it.scopeId == scopeId && isUsableEvidenceEvent(it)
             }
             HER_PROV_MESSAGE -> state.messages.any {
                 it.id == ref.id && it.scopeId == scopeId && it.content.trim().isNotEmpty() &&

@@ -230,6 +230,7 @@ class PrologueHerPreciseErasureR2Test {
                 scopes = mapOf(
                     target.id to HerCognitionScopeState(
                         scopeId = target.id,
+                        innerWorld = PrologueHerInnerWorldEngine.empty(target.id),
                         psyche = HerPsycheState(
                             cares = listOf(HerCareItem(careText, 0.9f, 0.6f, sourceCount, 5000L))
                         ),
@@ -237,6 +238,7 @@ class PrologueHerPreciseErasureR2Test {
                     ),
                     other.id to HerCognitionScopeState(
                         scopeId = other.id,
+                        innerWorld = PrologueHerInnerWorldEngine.empty(other.id),
                         psyche = HerPsycheState(
                             cares = listOf(HerCareItem(otherCare, 0.7f, 0.5f, 1, 5L))
                         ),

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -77,16 +76,19 @@ private fun InnerWorldCard(
     subtitle: String = "",
     body: @Composable () -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().testTag(tag),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-            if (subtitle.isNotBlank()) {
-                Text(subtitle, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+    val colors = MaterialTheme.colorScheme
+    // Use the same app-wide frosted glass card as every other Prologue module.
+    HerGlassCard(modifier = Modifier.fillMaxWidth().testTag(tag)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+        if (subtitle.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                subtitle, fontSize = 11.5.sp, lineHeight = 16.sp,
+                color = colors.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             body()
         }
     }
@@ -94,10 +96,13 @@ private fun InnerWorldCard(
 
 private fun LazyListScope.section(title: String, subtitle: String) {
     item(key = "inner-title-$title") {
-        Column(Modifier.padding(top = 4.dp)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-            Text(subtitle, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(2.dp))
+            Text(
+                subtitle, fontSize = 11.sp, lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -120,9 +125,12 @@ internal fun LazyListScope.innerWorldItems(
             title = "内部世界",
             subtitle = "Scope 私有认知 · 只显示真实证据形成的状态"
         ) {
-            Text("活跃兴趣 ${projection.activeInterestCount} · 有效信念 ${projection.effectiveBeliefCount} · 内部目标 ${projection.activeGoalCount} · 未完成事项 ${projection.unresolvedThreadCount}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
-            Text("最近推进：${innerWorldTime(projection.lastAdvancedAt)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("最近反思：${innerWorldTime(projection.lastReflectionAt ?: 0L)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "活跃兴趣 ${projection.activeInterestCount} · 有效信念 ${projection.effectiveBeliefCount} · 内部目标 ${projection.activeGoalCount} · 未完成事项 ${projection.unresolvedThreadCount}",
+                fontSize = 12.5.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurface
+            )
+            Text("最近推进：${innerWorldTime(projection.lastAdvancedAt)}", fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("最近反思：${innerWorldTime(projection.lastReflectionAt ?: 0L)}", fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val total = projection.interests.size + projection.beliefs.size + projection.goals.size + projection.openThreads.size + projection.worldLinks.size
             if (total == 0) {
                 Text("还没有内部世界记录。认知只会从真实经历、证据和反思中逐步形成。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -23,8 +23,13 @@ internal object PrologueHerInnerWorldEngine {
     internal fun normalize(world: HerInnerWorldState, scopeId: String, now: Long = 0L): HerInnerWorldState {
         val scope = scopeId.trim()
         if (scope.isBlank()) return empty("")
-        if (world == HerInnerWorldState()) return world
-        fun own(v: String) = v.isBlank() || v == scope
+        if (world == HerInnerWorldState()) return empty(scope)
+        val worldScope = world.scopeId.trim()
+        // Never adopt an unbound non-default container or a container tagged
+        // with another Scope into this Scope. Foreign/unbound data is isolated
+        // by returning the canonical empty state for this Scope only.
+        if (worldScope != scope) return empty(scope)
+        fun own(v: String) = v == scope
         val interests = world.interests.asSequence()
             .filter { own(it.scopeId) && it.id.isNotBlank() && it.topic.isNotBlank() }
             .distinctBy { it.id }
@@ -112,9 +117,66 @@ internal object PrologueHerInnerWorldEngine {
         )
         return world.copy(
             schemaVersion = HER_INNER_WORLD_SCHEMA_VERSION, scopeId = scope,
-            interests = interests, beliefs = beliefs, goals = goals, openThreads = threads,
+            interests = interests,
+            beliefs = reconcileBeliefContradictions(beliefs, links),
+            goals = goals, openThreads = threads,
             worldLinks = links, proposals = proposals, reflectionState = reflection, timeState = time
         )
+    }
+
+    /**
+     * Contradiction status is derived from currently valid CONTRADICTS links,
+     * never from a permanently stamped evidence contribution. When the last
+     * contradiction disappears, confidence preserved from support calibration
+     * decides ADOPTED vs CANDIDATE (never unconditional ADOPTED).
+     */
+    private fun reconcileBeliefContradictions(
+        beliefs: List<HerBelief>,
+        links: List<HerWorldLink>
+    ): List<HerBelief> {
+        if (beliefs.isEmpty()) return beliefs
+        val byTarget = links
+            .filter {
+                it.relationType == HerInnerWorldRelationType.CONTRADICTS &&
+                    it.status != HerWorldLinkStatus.INVALID &&
+                    it.targetType == HER_INNER_TYPE_BELIEF
+            }
+            .groupBy({ it.targetId }, { it.sourceId })
+        return beliefs.map { belief ->
+            val contradictionIds = byTarget[belief.id].orEmpty().filter { it.isNotBlank() }.distinct()
+            val contradicts = contradictionIds.isNotEmpty()
+            val wasConflicted = belief.status == HerBeliefStatus.CONFLICTED || belief.contradictionIds.isNotEmpty()
+            val status = when {
+                belief.status == HerBeliefStatus.INVALID || belief.status == HerBeliefStatus.SUPERSEDED -> belief.status
+                contradicts -> HerBeliefStatus.CONFLICTED
+                wasConflicted -> if (belief.confidence >= beliefConfidenceForEvidence(2)) {
+                    HerBeliefStatus.ADOPTED
+                } else HerBeliefStatus.CANDIDATE
+                else -> belief.status
+            }
+            val updated = belief.copy(contradictionIds = contradictionIds, status = status)
+            // Only touch updatedAt when derived contradiction state actually changes.
+            if (belief.contradictionIds != contradictionIds || belief.status != status) {
+                updated.copy(updatedAt = maxOf(belief.updatedAt, links.maxOfOrNull { it.updatedAt } ?: 0L))
+            } else belief
+        }
+    }
+
+    /** Bind/isolate every scope's inner world before persistence (save path defense-in-depth). */
+    internal fun bindStateScopes(state: HerState): HerState {
+        if (state.cognition.scopes.isEmpty()) return state
+        var changed = false
+        val scopes = state.cognition.scopes.mapValues { (rawId, scope) ->
+            val id = rawId.trim()
+            if (id.isBlank()) return@mapValues scope
+            @Suppress("USELESS_CAST")
+            val rawWorld = (scope.innerWorld as HerInnerWorldState?) ?: empty(id)
+            val normalized = normalize(rawWorld, id)
+            if (scope.scopeId == id && normalized == rawWorld) scope
+            else { changed = true; scope.copy(scopeId = id, innerWorld = normalized) }
+        }
+        if (!changed) return state
+        return state.copy(cognition = state.cognition.copy(scopes = scopes))
     }
 
     /** Time advance: idempotent, bounded, piecewise over offline gaps; never invents experiences. */
@@ -193,16 +255,15 @@ internal object PrologueHerInnerWorldEngine {
     internal fun applyAppliedProposal(
         world: HerInnerWorldState,
         proposal: HerInnerWorldProposal,
-        now: Long
+        now: Long,
+        sourceKeyOf: (HerCognitionSourceRef) -> String = { "${it.kind}:${it.id}" }
     ): HerInnerWorldState {
         val p = proposal.copy(status = HerInnerWorldProposalStatus.APPLIED, appliedAt = now)
         val existingProposal = world.proposals.any { it.id == p.id && it.status == HerInnerWorldProposalStatus.APPLIED }
         if (existingProposal) return world
-        val evidence = p.evidenceIds.distinct()
-        val ch = p.proposedChanges
         val applied = when (p.operation) {
-            HerInnerWorldProposalOperation.CREATE -> create(world, p, now)
-            else -> mutate(world, p, now)
+            HerInnerWorldProposalOperation.CREATE -> create(world, p, now, sourceKeyOf)
+            else -> mutate(world, p, now, sourceKeyOf)
         }
         val updated = normalize(applied.copy(
             proposals = (applied.proposals.filterNot { it.id == p.id } + p).takeLast(HER_INNER_WORLD_MAX_PROPOSALS)
@@ -212,11 +273,17 @@ internal object PrologueHerInnerWorldEngine {
         ))
     }
 
-    private fun create(world: HerInnerWorldState, p: HerInnerWorldProposal, now: Long): HerInnerWorldState {
+    private fun create(
+        world: HerInnerWorldState,
+        p: HerInnerWorldProposal,
+        now: Long,
+        sourceKeyOf: (HerCognitionSourceRef) -> String
+    ): HerInnerWorldState {
         val id = p.targetId?.takeIf { it.isNotBlank() } ?: p.id
         val ch = p.proposedChanges
-        val ev = p.evidenceIds.distinct()
-        val conf = min(p.confidence, beliefConfidenceForEvidence(ev.distinctBy { it.kind to it.id }.size)).coerceAtLeast(0.05f)
+        val ev = p.evidenceIds.distinct().distinctBy(sourceKeyOf)
+        val independent = ev.size
+        val conf = min(p.confidence, beliefConfidenceForEvidence(independent)).coerceAtLeast(0.05f)
         return when (p.targetType) {
             HER_INNER_TYPE_INTEREST -> world.copy(interests = world.interests + HerInterest(
                 id = id, scopeId = world.scopeId, topic = ch[HER_INNER_CHANGE_TOPIC].orEmpty().trim(),
@@ -225,14 +292,14 @@ internal object PrologueHerInnerWorldEngine {
                 curiosity = ch[HER_INNER_CHANGE_CURIOSITY]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 0.25f,
                 emotionalValence = ch[HER_INNER_CHANGE_VALENCE]?.toFloatOrNull()?.coerceIn(-1f, 1f) ?: 0f,
                 sourceIds = ev, firstInterestedAt = now, lastEngagedAt = now, updatedAt = now,
-                status = HerInterestStatus.CANDIDATE, confidence = interestConfidenceForEvidence(ev.size)
+                status = HerInterestStatus.CANDIDATE, confidence = interestConfidenceForEvidence(independent)
             ))
             HER_INNER_TYPE_BELIEF -> world.copy(beliefs = world.beliefs + HerBelief(
                 id = id, scopeId = world.scopeId, subject = ch["subject"].orEmpty().trim(),
                 proposition = ch[HER_INNER_CHANGE_PROPOSITION].orEmpty().trim(),
                 category = HerInnerWorldCategory.from(ch[HER_INNER_CHANGE_CATEGORY].orEmpty()) ?: HerInnerWorldCategory.EXPERIENCE,
                 confidence = conf, evidenceIds = ev, formedAt = now, updatedAt = now,
-                status = if (ev.distinctBy { it.kind to it.id }.size >= 2) HerBeliefStatus.ADOPTED else HerBeliefStatus.CANDIDATE
+                status = if (independent >= 2) HerBeliefStatus.ADOPTED else HerBeliefStatus.CANDIDATE
             ))
             HER_INNER_TYPE_GOAL -> world.copy(goals = world.goals + HerGoal(
                 id = id, scopeId = world.scopeId, title = ch[HER_INNER_CHANGE_TITLE].orEmpty().trim(),
@@ -278,28 +345,41 @@ internal object PrologueHerInnerWorldEngine {
         }
     }
 
-    private fun mutate(world: HerInnerWorldState, p: HerInnerWorldProposal, now: Long): HerInnerWorldState {
+    private fun mutate(
+        world: HerInnerWorldState,
+        p: HerInnerWorldProposal,
+        now: Long,
+        sourceKeyOf: (HerCognitionSourceRef) -> String
+    ): HerInnerWorldState {
         val id = p.targetId.orEmpty(); val ch = p.proposedChanges
-        val addEvidence = p.evidenceIds.distinct()
+        val addEvidence = p.evidenceIds.distinct().distinctBy(sourceKeyOf)
         return when (p.targetType) {
             HER_INNER_TYPE_INTEREST -> world.copy(interests = world.interests.map { o ->
                 if (o.id != id) o else when (p.operation) {
                     HerInnerWorldProposalOperation.REINFORCE -> {
-                        val fresh = addEvidence.filter { it !in o.sourceIds }
-                        val strength = if (fresh.isEmpty()) o.strength else clamp(o.strength + 0.08f * fresh.size)
-                        o.copy(scopeId = world.scopeId, strength = strength, curiosity = if (fresh.isEmpty()) o.curiosity else clamp(o.curiosity + 0.05f * fresh.size),
-                            sourceIds = (o.sourceIds + addEvidence).distinct(), lastEngagedAt = if (fresh.isEmpty()) o.lastEngagedAt else now,
-                            updatedAt = now, reinforcementCount = o.reinforcementCount + (if (fresh.isEmpty()) 0 else 1),
-                            status = if (fresh.isNotEmpty() && o.status == HerInterestStatus.DORMANT) HerInterestStatus.ACTIVE else if (fresh.isNotEmpty() && o.status == HerInterestStatus.CANDIDATE) HerInterestStatus.ACTIVE else o.status)
+                        val oldKeys = o.sourceIds.map(sourceKeyOf).toSet()
+                        val fresh = addEvidence.filter { sourceKeyOf(it) !in oldKeys }
+                        if (fresh.isEmpty()) o else {
+                            val strength = clamp(o.strength + 0.08f * fresh.size)
+                            o.copy(scopeId = world.scopeId, strength = strength,
+                                curiosity = clamp(o.curiosity + 0.05f * fresh.size),
+                                sourceIds = (o.sourceIds + fresh).distinct(), lastEngagedAt = now,
+                                updatedAt = now, reinforcementCount = o.reinforcementCount + 1,
+                                status = if (o.status == HerInterestStatus.DORMANT || o.status == HerInterestStatus.CANDIDATE) HerInterestStatus.ACTIVE else o.status)
+                        }
                     }
-                    HerInnerWorldProposalOperation.UPDATE -> o.copy(
-                        description = ch[HER_INNER_CHANGE_DESCRIPTION] ?: o.description,
-                        strength = ch[HER_INNER_CHANGE_STRENGTH]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: o.strength,
-                        curiosity = ch[HER_INNER_CHANGE_CURIOSITY]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: o.curiosity,
-                        emotionalValence = ch[HER_INNER_CHANGE_VALENCE]?.toFloatOrNull()?.coerceIn(-1f, 1f) ?: o.emotionalValence,
-                        sourceIds = (o.sourceIds + addEvidence).distinct(), updatedAt = now,
-                        status = if (o.status == HerInterestStatus.DORMANT) HerInterestStatus.ACTIVE else o.status
-                    )
+                    HerInnerWorldProposalOperation.UPDATE -> {
+                        val oldKeys = o.sourceIds.map(sourceKeyOf).toSet()
+                        val fresh = addEvidence.filter { sourceKeyOf(it) !in oldKeys }
+                        o.copy(
+                            description = ch[HER_INNER_CHANGE_DESCRIPTION] ?: o.description,
+                            strength = ch[HER_INNER_CHANGE_STRENGTH]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: o.strength,
+                            curiosity = ch[HER_INNER_CHANGE_CURIOSITY]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: o.curiosity,
+                            emotionalValence = ch[HER_INNER_CHANGE_VALENCE]?.toFloatOrNull()?.coerceIn(-1f, 1f) ?: o.emotionalValence,
+                            sourceIds = (o.sourceIds + fresh).distinct(), updatedAt = now,
+                            status = if (o.status == HerInterestStatus.DORMANT) HerInterestStatus.ACTIVE else o.status
+                        )
+                    }
                     HerInnerWorldProposalOperation.ARCHIVE -> o.copy(status = HerInterestStatus.ARCHIVED, updatedAt = now)
                     HerInnerWorldProposalOperation.RESUME -> o.copy(status = if (o.status == HerInterestStatus.ARCHIVED) o.status else HerInterestStatus.ACTIVE, updatedAt = now)
                     HerInnerWorldProposalOperation.REVOKE -> o.copy(status = HerInterestStatus.ARCHIVED, updatedAt = now)
@@ -308,12 +388,13 @@ internal object PrologueHerInnerWorldEngine {
             })
             HER_INNER_TYPE_BELIEF -> world.copy(beliefs = world.beliefs.map { o ->
                 if (o.id != id) o else {
-                    val ev = (o.evidenceIds + addEvidence).distinct()
-                    val unique = ev.distinctBy { it.kind to it.id }.size
+                    val oldKeys = o.evidenceIds.map(sourceKeyOf).toSet()
+                    val fresh = addEvidence.filter { sourceKeyOf(it) !in oldKeys }
+                    val ev = (o.evidenceIds + fresh).distinct()
+                    val unique = ev.map(sourceKeyOf).distinct().size
                     val confidence = min(p.confidence.coerceIn(0f, 0.65f), beliefConfidenceForEvidence(unique))
                     when (p.operation) {
                         HerInnerWorldProposalOperation.REINFORCE -> {
-                            val fresh = addEvidence.filter { it !in o.evidenceIds }
                             if (fresh.isEmpty()) o else o.copy(
                                 evidenceIds = ev, confidence = max(o.confidence, confidence).coerceAtMost(0.65f),
                                 reinforcementCount = o.reinforcementCount + 1,
@@ -403,9 +484,13 @@ internal object PrologueHerInnerWorldEngine {
             "interest" to next.interests.map { it.id }.toSet(), "belief" to next.beliefs.map { it.id }.toSet(),
             "goal" to next.goals.map { it.id }.toSet(), "open_thread" to next.openThreads.map { it.id }.toSet()
         )
-        return next.copy(worldLinks = next.worldLinks.filter {
+        val links = next.worldLinks.filter {
             ids[it.sourceType]?.contains(it.sourceId) == true && ids[it.targetType]?.contains(it.targetId) == true
-        })
+        }
+        return next.copy(
+            worldLinks = links,
+            beliefs = reconcileBeliefContradictions(next.beliefs, links)
+        )
     }
 
     private fun targetsFor(provType: String): String? = when (provType) {
@@ -446,16 +531,26 @@ internal object PrologueHerInnerWorldEngine {
             }
             HER_PROV_INNER_BELIEF -> {
                 val old = world.beliefs.firstOrNull { it.id == targetId } ?: return world
-                val contradictory = evidence.sumOf { (it.contribution["contradiction"] ?: 0f).toDouble() }.toFloat() > 0f
+                val contradictionIds = world.worldLinks
+                    .filter {
+                        it.relationType == HerInnerWorldRelationType.CONTRADICTS &&
+                            it.status != HerWorldLinkStatus.INVALID &&
+                            it.targetType == HER_INNER_TYPE_BELIEF && it.targetId == targetId
+                    }
+                    .map { it.sourceId }.filter { it.isNotBlank() }.distinct()
+                val contradictory = contradictionIds.isNotEmpty()
                 val conf = minOld(old.confidence, beliefConfidenceForEvidence(independent))
                 val status = when {
-                    contradictory -> HerBeliefStatus.CONFLICTED
                     old.status == HerBeliefStatus.SUPERSEDED || old.status == HerBeliefStatus.INVALID -> old.status
-                    independent >= 2 -> if (old.status in setOf(HerBeliefStatus.ADOPTED, HerBeliefStatus.CANDIDATE, HerBeliefStatus.QUESTIONED)) HerBeliefStatus.ADOPTED else old.status
+                    contradictory -> HerBeliefStatus.CONFLICTED
+                    independent >= 2 -> HerBeliefStatus.ADOPTED
                     else -> HerBeliefStatus.CANDIDATE
                 }
                 world.copy(beliefs = world.beliefs.map {
-                    if (it.id != targetId) it else it.copy(evidenceIds = anchors, confidence = conf, status = status, updatedAt = now)
+                    if (it.id != targetId) it else it.copy(
+                        evidenceIds = anchors, confidence = conf,
+                        contradictionIds = contradictionIds, status = status, updatedAt = now
+                    )
                 })
             }
             HER_PROV_INNER_GOAL -> {

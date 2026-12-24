@@ -222,6 +222,9 @@ class PrologueHerStatusCenterComposeTest {
         compose.onNodeWithText("记忆库").assertExists()
         compose.onNodeWithText("有点开心").assertExists()
         compose.onNodeWithTag("status-tab-label-inner_world", useUnmergedTree = true).assertTextEquals("内部世界")
+        val healthBounds = compose.onNodeWithTag("status-tab-health").fetchSemanticsNode().boundsInRoot
+        val memoryBounds = compose.onNodeWithTag("status-tab-memory").fetchSemanticsNode().boundsInRoot
+        assertTrue("five tabs should use two airy rows", memoryBounds.top >= healthBounds.bottom)
         compose.onNodeWithTag("status-tab-inner_world").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("inner-world-overview").assertExists()

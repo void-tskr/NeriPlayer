@@ -218,6 +218,7 @@ class PrologueHerCognitionIntegrationTest {
         )
         val foreignScope = HerCognitionScopeState(
             scopeId = otherScope.id,
+            innerWorld = PrologueHerInnerWorldEngine.empty(otherScope.id),
             emotion = HerEmotionState(dims = mapOf("喜" to 0.4f), ruminationId = "foreign-link"),
             memoryLinks = listOf(foreignLink),
             selfModel = HerSelfModelState(predictions = listOf(HerSelfPrediction(id = "fp", kind = "feel", emotion = "喜", due = 1L))),

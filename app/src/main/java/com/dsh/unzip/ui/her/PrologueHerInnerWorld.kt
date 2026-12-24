@@ -34,8 +34,9 @@ internal object PrologueHerInnerWorld {
                 out[HER_INNER_CHANGE_CONFIDENCE] = it.confidence
             }
             HER_INNER_TYPE_BELIEF -> world.beliefs.firstOrNull { it.id == targetId }?.let {
+                // Support evidence stores only support calibration; conflict is derived
+                // from currently valid CONTRADICTS WorldLinks at recompute time.
                 out[HER_INNER_CHANGE_CONFIDENCE] = it.confidence
-                if (it.status == HerBeliefStatus.CONFLICTED || it.contradictionIds.isNotEmpty()) out["contradiction"] = 1f
             }
             HER_INNER_TYPE_GOAL -> world.goals.firstOrNull { it.id == targetId }?.let {
                 out[HER_INNER_CHANGE_PRIORITY] = it.priority
@@ -52,7 +53,28 @@ internal object PrologueHerInnerWorld {
         return out
     }
 
+    /** Independent evidence identity: memories/events sharing one source message are one origin. */
+    internal fun sourceKeyFor(state: HerState, scopeId: String, ref: HerCognitionSourceRef): String = when (ref.kind) {
+        HER_PROV_MESSAGE -> "MESSAGE:${ref.id}"
+        HER_PROV_MEMORY -> {
+            val memory = state.memories.firstOrNull { it.id == ref.id && it.scopeId == scopeId }
+            val origin = memory?.sourceMessageId?.takeIf { it.isNotBlank() }
+                ?: memory?.sourceMessageIds?.firstOrNull { it.isNotBlank() }
+            if (origin != null) "MESSAGE:$origin" else "MEMORY:${ref.id}"
+        }
+        HER_PROV_EVENT -> {
+            val event = state.events.firstOrNull { it.id == ref.id && it.scopeId == scopeId }
+            val origin = event?.sourceMessageId?.takeIf { it.isNotBlank() }
+                ?: event?.sourceMessageIds?.firstOrNull { it.isNotBlank() }
+            if (origin != null) "MESSAGE:$origin" else "EVENT:${ref.id}"
+        }
+        HER_PROV_REFLECTION -> "REFLECTION:${ref.id}"
+        else -> "${ref.kind}:${ref.id}"
+    }
+
     private fun recordEvidence(
+        state: HerState,
+        scopeId: String,
         scope: HerCognitionScopeState,
         world: HerInnerWorldState,
         targetType: String,
@@ -63,13 +85,15 @@ internal object PrologueHerInnerWorld {
     ): HerCognitionScopeState {
         var provenance = scope.provenance
         val contribution = contribution(world, targetType, targetId)
-        for (ref in refs.distinct()) {
-            if (ref.kind.isBlank() || ref.id.isBlank()) continue
+        val grouped = refs.distinct()
+            .filter { it.kind.isNotBlank() && it.id.isNotBlank() }
+            .groupBy { sourceKeyFor(state, scopeId, it) }
+        for ((sourceKey, anchors) in grouped) {
             provenance = PrologueHerProvenance.recordEvidence(
                 provenance = provenance,
                 targetType = provType(targetType),
                 targetId = targetId,
-                source = HerCognitionSourceDraft(sourceKey = "${ref.kind}:${ref.id}", anchors = listOf(ref)),
+                source = HerCognitionSourceDraft(sourceKey = sourceKey, anchors = anchors),
                 contribution = contribution,
                 text = "",
                 now = now
@@ -79,19 +103,23 @@ internal object PrologueHerInnerWorld {
     }
 
     private fun recordProposalEvidence(
+        state: HerState,
+        scopeId: String,
         scope: HerCognitionScopeState,
         proposal: HerInnerWorldProposal,
         now: Long
     ): HerCognitionScopeState {
         var provenance = scope.provenance
         val contribution = mapOf(HER_INNER_CHANGE_CONFIDENCE to proposal.confidence)
-        for (ref in proposal.evidenceIds.distinct()) {
-            if (ref.kind.isBlank() || ref.id.isBlank()) continue
+        val grouped = proposal.evidenceIds.distinct()
+            .filter { it.kind.isNotBlank() && it.id.isNotBlank() }
+            .groupBy { sourceKeyFor(state, scopeId, it) }
+        for ((sourceKey, anchors) in grouped) {
             provenance = PrologueHerProvenance.recordEvidence(
                 provenance = provenance,
                 targetType = HER_PROV_INNER_PROPOSAL,
                 targetId = proposal.id,
-                source = HerCognitionSourceDraft(sourceKey = "${ref.kind}:${ref.id}", anchors = listOf(ref)),
+                source = HerCognitionSourceDraft(sourceKey = sourceKey, anchors = anchors),
                 contribution = contribution, text = "", now = now
             )
         }
@@ -99,36 +127,26 @@ internal object PrologueHerInnerWorld {
     }
 
     private fun syncEvidence(
+        state: HerState,
+        scopeId: String,
         scope: HerCognitionScopeState,
         world: HerInnerWorldState,
         proposal: HerInnerWorldProposal,
         now: Long
     ): HerCognitionScopeState {
         val scopeWithWorld = scope.copy(innerWorld = world)
-        var updated = recordEvidence(
-            scope = recordProposalEvidence(scopeWithWorld, proposal, now),
+        val proposalRecorded = recordProposalEvidence(state, scopeId, scopeWithWorld, proposal, now)
+        // Evidence is recorded only on the proposal's own target. CONTRADICTS conflict
+        // state and contradictionIds are derived in the engine from valid links, so
+        // support evidence never carries a permanent conflict stamp.
+        return recordEvidence(
+            state = state, scopeId = scopeId, scope = proposalRecorded,
             world = world,
             targetType = proposal.targetType,
             targetId = proposal.targetId.orEmpty(),
             refs = proposal.evidenceIds,
             confidence = proposal.confidence, now = now
         )
-        // A CONTRADICTS link marks the target belief as conflicted (not a fact change).
-        val link = world.worldLinks.firstOrNull { it.id == proposal.targetId }
-        if (proposal.targetType == HER_INNER_TYPE_WORLD_LINK && link?.relationType == HerInnerWorldRelationType.CONTRADICTS) {
-            val newWorld = world.copy(beliefs = world.beliefs.map { b ->
-                if (b.id == link.targetId && link.targetType == HER_INNER_TYPE_BELIEF && link.sourceId !in b.contradictionIds)
-                    b.copy(contradictionIds = b.contradictionIds + link.sourceId, status = HerBeliefStatus.CONFLICTED, updatedAt = now)
-                else b
-            })
-            updated = updated.copy(innerWorld = newWorld)
-            val target = newWorld.beliefs.firstOrNull { it.id == link.targetId }
-            if (target != null) updated = recordEvidence(
-                scope = updated, world = newWorld, targetType = HER_INNER_TYPE_BELIEF,
-                targetId = target.id, refs = target.evidenceIds, confidence = target.confidence, now = now
-            )
-        }
-        return updated
     }
 
     private fun ensureScope(state: HerState, scopeId: String): HerCognitionScopeState =
@@ -153,9 +171,10 @@ internal object PrologueHerInnerWorld {
             return ApplyResult(state, error = validation.reason)
         }
         val p = (validation as PrologueHerInnerWorldGovernance.Validation.Valid).proposal
-        val applied = PrologueHerInnerWorldEngine.applyAppliedProposal(world, p, now)
+        val sourceKeyOf: (HerCognitionSourceRef) -> String = { ref -> sourceKeyFor(state, scopeId, ref) }
+        val applied = PrologueHerInnerWorldEngine.applyAppliedProposal(world, p, now, sourceKeyOf)
         if (applied == world) return ApplyResult(state, p)
-        var newScope = syncEvidence(scope, applied, p, now).copy(updatedAt = now)
+        var newScope = syncEvidence(state, scopeId, scope, applied, p, now).copy(updatedAt = now)
         newScope = PrologueHerProvenance.reconcile(newScope, state, allowIds = p.evidenceIds.map { it.id }.toSet())
         newScope = PrologueHerProvenance.reconcile(newScope, state)
         val candidate = state.copy(cognition = state.cognition.copy(
@@ -191,7 +210,7 @@ internal object PrologueHerInnerWorld {
             }
             sourceEventIds.distinct().forEach { id ->
                 state.events.firstOrNull { it.id == id && it.scopeId == scopeId }?.let {
-                    if (it.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED) add(HerCognitionSourceRef(HER_PROV_EVENT, it.id))
+                    if (isUsableEvidenceEvent(it)) add(HerCognitionSourceRef(HER_PROV_EVENT, it.id))
                 }
             }
         }.distinct()
@@ -201,7 +220,7 @@ internal object PrologueHerInnerWorld {
         if (key in world0.reflectionState.processedKeys) {
             return state to HerInnerWorldReflectionResult(skippedReason = "already reflected")
         }
-        val count = refs.distinctBy { it.kind to it.id }.size
+        val count = refs.map { sourceKeyFor(state, scopeId, it) }.distinct().size
         val beliefProposition = text.take(160)
         val existingBelief = world0.beliefs.firstOrNull { b ->
             b.status !in setOf(HerBeliefStatus.INVALID, HerBeliefStatus.SUPERSEDED) &&
@@ -229,10 +248,11 @@ internal object PrologueHerInnerWorld {
             targetId = interestId,
             operation = if (existingInterest != null) HerInnerWorldProposalOperation.REINFORCE else HerInnerWorldProposalOperation.CREATE,
             proposedChanges = if (existingInterest == null) mapOf(
-                HER_INNER_CHANGE_TOPIC to topic, HER_INNER_CHANGE_DESCRIPTION to "由真实反思与证据形成",
-                HER_INNER_CHANGE_STRENGTH to "0.25", HER_INNER_CHANGE_CURIOSITY to "0.30"
+                HER_INNER_CHANGE_TOPIC to topic,
+                HER_INNER_CHANGE_DESCRIPTION to "候选关注线索；尚不足以单独形成长期兴趣",
+                HER_INNER_CHANGE_STRENGTH to "0.20", HER_INNER_CHANGE_CURIOSITY to "0.25"
             ) else emptyMap(),
-            evidenceIds = refs, confidence = 0.3f, reason = "reflection:${key}", createdAt = now
+            evidenceIds = refs, confidence = 0.25f, reason = "reflection:${key}", createdAt = now
         )
         var working = state
         val appliedIds = ArrayList<String>()

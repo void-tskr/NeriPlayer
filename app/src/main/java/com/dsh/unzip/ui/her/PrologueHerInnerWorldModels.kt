@@ -20,6 +20,12 @@ internal const val HER_INNER_WORLD_MAX_ADVANCE_STEP_MS = 7L * 86_400_000L
 internal const val HER_INNER_WORLD_MAX_ADVANCE_TOTAL_MS = 365L * 86_400_000L
 
 
+/** Shared lifecycle validity check for Event evidence across governance, reflection and ERASURE. */
+internal fun isUsableEvidenceEvent(event: HerEvent): Boolean =
+    event.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED &&
+        event.lifecycle != HER_MEMORY_LIFECYCLE_EXPIRED &&
+        event.revokedAt == null && event.supersededBy.isNullOrBlank()
+
 internal const val HER_INNER_TYPE_INTEREST = "interest"
 internal const val HER_INNER_TYPE_BELIEF = "belief"
 internal const val HER_INNER_TYPE_GOAL = "goal"

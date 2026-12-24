@@ -1666,7 +1666,10 @@ internal class PrologueHerStateRepository(
     }
 
     internal fun prepareStateWrite(state: HerState): HerPreparedStateWrite {
-        val plain = gson.toJson(state).toByteArray(Charsets.UTF_8)
+        // Save-path guard: an old/missing innerWorld or a foreign-scope container
+        // must never be persisted unbound or re-attributed to another Scope.
+        val bound = PrologueHerInnerWorldEngine.bindStateScopes(state)
+        val plain = gson.toJson(bound).toByteArray(Charsets.UTF_8)
         val encrypted = cipher.encrypt(plain)
         return HerPreparedStateWrite(
             stateRevision = state.stateRevision,

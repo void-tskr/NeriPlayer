@@ -85,7 +85,7 @@ internal object PrologueHerProvenance {
                 it.lifecycle != HER_MEMORY_LIFECYCLE_EXPIRED &&
                 (it.sourceMessageId == source || it.sourceMessageIds.contains(source))
         } || state.events.any {
-            it.scopeId == scopeId && it.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED &&
+            it.scopeId == scopeId && isUsableEvidenceEvent(it) &&
                 (it.sourceMessageId == source || it.sourceMessageIds.contains(source))
         }
         if (validMessage || referenced) anchors += HerCognitionSourceRef(HER_PROV_MESSAGE, source)
@@ -98,7 +98,7 @@ internal object PrologueHerProvenance {
         for (event in state.events) {
             if (event.scopeId == scopeId &&
                 (event.sourceMessageId == source || event.sourceMessageIds.contains(source)) &&
-                event.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED
+                isUsableEvidenceEvent(event)
             ) anchors += HerCognitionSourceRef(HER_PROV_EVENT, event.id)
         }
         return HerCognitionSourceDraft(sourceKey = source, anchors = anchors.toList())
@@ -191,7 +191,9 @@ internal object PrologueHerProvenance {
 
     private fun innerWorldOf(scope: HerCognitionScopeState): HerInnerWorldState {
         @Suppress("USELESS_CAST")
-        return (scope.innerWorld as HerInnerWorldState?) ?: PrologueHerInnerWorldEngine.empty(scope.scopeId)
+        val raw = (scope.innerWorld as HerInnerWorldState?) ?: PrologueHerInnerWorldEngine.empty(scope.scopeId)
+        val id = scope.scopeId.trim()
+        return if (id.isNotBlank()) PrologueHerInnerWorldEngine.normalize(raw, id) else raw
     }
 
     internal fun targetExists(scope: HerCognitionScopeState, targetType: String, targetId: String): Boolean =
@@ -263,7 +265,7 @@ internal object PrologueHerProvenance {
                 }
                 HER_PROV_EVENT -> {
                     val event = state.events.firstOrNull { it.id == ref.id && it.scopeId == scopeId }
-                    if (!(ref.id in allowIds || (event != null && event.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED))) {
+                    if (!(ref.id in allowIds || (event != null && isUsableEvidenceEvent(event)))) {
                         return emptyList()
                     }
                     result += HerCognitionSourceRef(HER_PROV_EVENT, ref.id)
@@ -281,7 +283,7 @@ internal object PrologueHerProvenance {
                             it.lifecycle != HER_MEMORY_LIFECYCLE_EXPIRED &&
                             (it.sourceMessageId == ref.id || it.sourceMessageIds.contains(ref.id))
                     } || state.events.any {
-                        it.scopeId == scopeId && it.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED &&
+                        it.scopeId == scopeId && isUsableEvidenceEvent(it) &&
                             (it.sourceMessageId == ref.id || it.sourceMessageIds.contains(ref.id))
                     }
                     if (!(validMessage || referenced)) return emptyList()
@@ -302,7 +304,7 @@ internal object PrologueHerProvenance {
                 ) result += HerCognitionSourceRef(HER_PROV_MEMORY, memory.id)
             }
             for (event in state.events) {
-                if (event.scopeId == scopeId && event.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED &&
+                if (event.scopeId == scopeId && isUsableEvidenceEvent(event) &&
                     (event.sourceMessageId == sourceKey || event.sourceMessageIds.contains(sourceKey))
                 ) result += HerCognitionSourceRef(HER_PROV_EVENT, event.id)
             }

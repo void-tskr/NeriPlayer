@@ -586,49 +586,64 @@ internal fun HerStatusCenterContent(
 @Composable
 private fun StatusTabs(selected: HerStatusModule, onSelect: (HerStatusModule) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        HerStatusModule.entries.forEach { module ->
-            val active = module == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .testTag("status-tab-${module.name.lowercase()}")
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        if (active) colors.primaryContainer.copy(alpha = 0.90f)
-                        else colors.surfaceContainerHigh.copy(alpha = 0.72f)
-                    )
-                    .border(
-                        1.dp,
-                        if (active) colors.primary.copy(alpha = 0.55f) else colors.outlineVariant.copy(alpha = 0.55f),
-                        RoundedCornerShape(12.dp)
-                    )
-                    .selectable(
-                        selected = active,
-                        role = Role.Tab,
-                        onClick = { onSelect(module) }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    module.label,
-                    fontSize = if (HerStatusModule.entries.size > 4) 9.5.sp else 13.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.testTag("status-tab-label-${module.name.lowercase()}")
+    val modules = HerStatusModule.entries
+    val crowded = modules.size > 4
+    @Composable
+    fun TabButton(module: HerStatusModule, modifier: Modifier) {
+        val active = module == selected
+        Box(
+            modifier = modifier
+                .height(if (crowded) 38.dp else 40.dp)
+                .testTag("status-tab-${module.name.lowercase()}")
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (active) colors.primaryContainer.copy(alpha = 0.90f)
+                    else colors.surfaceContainerHigh.copy(alpha = 0.72f)
                 )
+                .border(
+                    1.dp,
+                    if (active) colors.primary.copy(alpha = 0.55f) else colors.outlineVariant.copy(alpha = 0.55f),
+                    RoundedCornerShape(12.dp)
+                )
+                .selectable(selected = active, role = Role.Tab, onClick = { onSelect(module) }),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                module.label,
+                fontSize = if (crowded) 12.5.sp else 13.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                maxLines = 1, softWrap = false,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 4.dp)
+                    .testTag("status-tab-label-${module.name.lowercase()}")
+            )
+        }
+    }
+    if (crowded) {
+        // Five modules are grouped 3 + 2 instead of squeezing five labels into one
+        // narrow row; the second row gives Memory/Inner World comfortable touch width.
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            modules.chunked(3).forEach { rowModules ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    rowModules.forEach { module ->
+                        TabButton(module, Modifier.weight(1f))
+                    }
+                }
             }
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            modules.forEach { module -> TabButton(module, Modifier.weight(1f)) }
         }
     }
 }
-
 @Composable
 private fun StatusChip(
     label: String,
