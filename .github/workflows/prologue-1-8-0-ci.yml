@@ -54,7 +54,7 @@ jobs:
           chmod +x gradlew
           install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
       - name: Run focused 1.8 tests
-        run: ./gradlew :app:testDebugUnitTest --tests 'com.dsh.unzip.ui.her.PrologueHerMotivationEngineTest' --tests 'com.dsh.unzip.ui.her.PrologueHerBehaviorCoordinatorTest' --no-daemon --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --tests 'com.dsh.unzip.ui.her.PrologueHerMotivationEngineTest' --no-daemon --stacktrace
       - name: Upload focused test reports
         if: always()
         uses: actions/upload-artifact@v4

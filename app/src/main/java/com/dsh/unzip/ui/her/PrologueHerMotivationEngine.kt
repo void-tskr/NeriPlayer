@@ -567,6 +567,7 @@ internal object PrologueHerMotivationEngine {
         val constraints = mutableListOf<String>()
         if (!state.settings.behaviorEnabled) constraints += "behavior_disabled"
         if (state.behavior.migrationState != HerBehaviorMigrationState.CONFIRMED) constraints += "migration_pending"
+        if (state.characterBody.sleep.mode == HerSleepMode.ASLEEP) constraints += "asleep"
         val scopePolicy = state.behavior.scopes[scopeId]
         if (scopePolicy?.policyOutreachOptOut == true) constraints += "outreach_opt_out"
         if (isQuietNow(now, state.settings.activeQuietStart, state.settings.activeQuietEnd)) constraints += "quiet_window"
