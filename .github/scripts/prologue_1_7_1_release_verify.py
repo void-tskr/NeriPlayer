@@ -306,6 +306,15 @@ def main() -> None:
         verify_sequence(old15, new_apk, "1.5.0 -> 1.7.1")
         verify_sequence(old16, new_apk, "1.6.0 -> 1.7.1")
 
+        # Clean install of the signed 1.7.1 APK after both upgrade paths.
+        adb("uninstall", PACKAGE, check=False)
+        install(new_apk)
+        fresh_info = package_info()
+        log(f"fresh install package info: {fresh_info}")
+        if fresh_info.get("versionCode") != "10701" or fresh_info.get("versionName") != "1.7.1":
+            raise RuntimeError(f"unexpected fresh installed version: {fresh_info}")
+        log("fresh install 1.7.1 succeeded")
+
         adb("logcat", "-c", check=False)
         adb("shell", "am", "force-stop", "com.google.android.apps.nexuslauncher", check=False)
         adb("shell", "am", "force-stop", "com.google.android.googlesdksetup", check=False)
