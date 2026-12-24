@@ -2,6 +2,7 @@ package com.dsh.unzip.ui.her
 
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonParser
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -39,8 +40,8 @@ class PrologueHerInnerWorldFixTest {
             messages = ids.map { HerChatMessage(id = "msg-$it", content = "真实经历$it", createdAt = 10L, scopeId = sc.id) },
             memories = ids.map { id ->
                 HerMemory(
-                    id = "mem-$it", content = "真实记忆$it", scopeId = sc.id,
-                    sourceMessageIds = listOf("msg-$it"), sourceMessageId = "msg-$it",
+                    id = "mem-$id", content = "真实记忆$id", scopeId = sc.id,
+                    sourceMessageIds = listOf("msg-$id"), sourceMessageId = "msg-$id",
                     layer = HER_MEMORY_LAYER_L1, lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE
                 )
             }
@@ -129,7 +130,7 @@ class PrologueHerInnerWorldFixTest {
     }
 
     @Test
-    fun `real schema 10 encrypted state migrates with bound inner world preserves data and persists first interest and belief`() {
+    fun `real schema 10 encrypted state migrates with bound inner world preserves data and persists first interest and belief`() = runTest {
         val b = base(); val sc = privateScope(b)
         val old = b.copy(
             schemaVersion = 10,
@@ -233,7 +234,7 @@ class PrologueHerInnerWorldFixTest {
     }
 
     @Test
-    fun `repository save path binds an unbound empty inner world before encryption`() {
+    fun `repository save path binds an unbound empty inner world before encryption`() = runTest {
         val b = base(); val sc = privateScope(b)
         val state = b.copy(cognition = HerCognitionState(
             schemaVersion = HER_COGNITION_SCHEMA_VERSION,
@@ -405,7 +406,7 @@ class PrologueHerInnerWorldFixTest {
     @Test
     fun `expired or revoked event evidence is rejected and existing inner-world evidence is invalidated`() {
         var s = seeded("a"); val sc = privateScope(s).id
-        val event = HerEvent(id = "evt-active", summary = "真实事件", scopeId = sc.id,
+        val event = HerEvent(id = "evt-active", summary = "真实事件", scopeId = sc,
             sourceMessageId = "msg-a", sourceMessageIds = listOf("msg-a"),
             lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE, createdAt = 10L)
         s = s.copy(events = listOf(event))
