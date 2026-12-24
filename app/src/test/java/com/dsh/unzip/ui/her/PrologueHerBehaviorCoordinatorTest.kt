@@ -19,7 +19,7 @@ class PrologueHerBehaviorCoordinatorTest {
         val storage = FakeStorage(PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState()))
         val coordinator = PrologueHerStateCoordinator(storage)
         val access = localAccess(coordinator)
-        coordinator.updateSettings(access, "test") {
+        val settingsResult = coordinator.updateSettings(access, "test") {
             it.copy(
                 activeEnabled = true,
                 activeIntervalMinutes = 60,
@@ -27,8 +27,10 @@ class PrologueHerBehaviorCoordinatorTest {
                 activeQuietEnd = 0
             )
         }
-        coordinator.setBehaviorEnabled(access, true, base)
-        coordinator.updateWithAccess(access, reason = "seed-message") { state, current ->
+        assertTrue("updateSettings failed: $settingsResult", settingsResult is HerStateCommitResult.Committed)
+        val enableResult = coordinator.setBehaviorEnabled(access, true, base)
+        assertTrue("setBehaviorEnabled failed: $enableResult", enableResult is HerStateCommitResult.Committed)
+        val seedResult = coordinator.updateWithAccess(access, reason = "seed-message") { state, current ->
             state.withMessage(HerChatMessage(
                 role = "user",
                 content = "今天想聊聊音乐",
@@ -38,12 +40,13 @@ class PrologueHerBehaviorCoordinatorTest {
                 conversationId = current.conversationId ?: current.channelId
             ))
         }
+        assertTrue("seed message failed: $seedResult", seedResult is HerStateCommitResult.Committed)
         val tick = coordinator.tickMotivation(access, base)
-        assertTrue(tick is HerStateCommitResult.Committed)
+        assertTrue("tick failed: $tick", tick is HerStateCommitResult.Committed)
         var state = (coordinator.snapshot() as HerStateReadResult.Success).state
-        val scheduled = state.behavior.intents.values.single {
+        val scheduled = state.behavior.intents.values.singleOrNull {
             it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE && it.status == HER_ACTION_STATUS_SCHEDULED
-        }
+        } ?: error("no scheduled action; frame=${state.motivation.lastDriveFrame}; desires=${state.motivation.desires}; intents=${state.behavior.intents}; settings=${state.settings.behaviorEnabled}/${state.settings.activeEnabled}/${state.behavior.migrationState}")
         assertTrue(state.motivation.desires.any { it.scopeId == scheduled.scopeId })
         assertNotNull(state.motivation.lastDriveFrame)
 
@@ -137,7 +140,8 @@ class PrologueHerBehaviorCoordinatorTest {
             ),
             behavior = initial.behavior.copy(migrationState = HerBehaviorMigrationState.CONFIRMED)
         )
-        assertTrue(coordinator.replace(access, "seed-scopes", seeded) is HerStateCommitResult.Committed)
+        val seedScopesResult = coordinator.replace(access, "seed-scopes", seeded)
+        assertTrue("seed scopes failed: $seedScopesResult", seedScopesResult is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
         val state = (coordinator.snapshot() as HerStateReadResult.Success).state
         val a = HerActionIntent(
@@ -172,10 +176,11 @@ class PrologueHerBehaviorCoordinatorTest {
             idempotencyKey = "b",
             revision = 1L
         )
-        assertTrue(coordinator.replace(
+        val seedActionsResult = coordinator.replace(
             access, "seed-actions",
             state.copy(behavior = state.behavior.copy(intents = mapOf(a.id to a, b.id to b)))
-        ) is HerStateCommitResult.Committed)
+        )
+        assertTrue("seed actions failed: $seedActionsResult", seedActionsResult is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
         val results = listOf(a.id, b.id).map { id ->
             async { coordinator.submitMotivationIntent(access, id, base) }
