@@ -4119,6 +4119,22 @@ private fun fillNewRecordScopes(
     )
 }
 
+private fun HerBehaviorState.withoutRevisions(): HerBehaviorState = copy(
+    roleGlobalOutreachBudget = roleGlobalOutreachBudget.copy(revision = 0L),
+    scopes = scopes.mapValues { (_, scope) ->
+        scope.copy(
+            revision = 0L,
+            scheduler = scope.scheduler.copy(
+                revision = 0L,
+                localNotificationBudget = scope.scheduler.localNotificationBudget.copy(revision = 0L),
+                qqPrivateBudget = scope.scheduler.qqPrivateBudget.copy(revision = 0L)
+            )
+        )
+    },
+    intents = intents.mapValues { (_, action) -> action.copy(revision = 0L) },
+    scheduler = scheduler.copy(revision = 0L)
+)
+
 private fun validateScopeWrite(
     current: HerState,
     transformed: HerState,
@@ -4150,7 +4166,9 @@ private fun validateScopeWrite(
         if (transformed.memoryEvidences != current.memoryEvidences) return "memory evidence is governance-only"
         if (transformed.eventRevisions != current.eventRevisions) return "event revisions are governance-only"
     }
-    if (!governance && transformed.behavior != current.behavior) return "behavior state requires a controlled Coordinator API"
+    if (!governance && transformed.behavior.withoutRevisions() != current.behavior.withoutRevisions()) {
+        return "behavior state requires a controlled Coordinator API"
+    }
     if (!governance && transformed.motivation != current.motivation) return "motivation state requires a controlled Coordinator API"
     if (!governance && transformed.characterBody != current.characterBody) return "character body state requires a controlled Coordinator API"
     if (transformed.identity != current.identity) return "identity/binding/epoch fields are management-only"

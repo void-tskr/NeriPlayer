@@ -12,7 +12,7 @@ import org.junit.Test
 import java.io.IOException
 
 class PrologueHerBehaviorCoordinatorTest {
-    private val base = 1_700_000_000_000L
+    private val base = System.currentTimeMillis()
 
     @Test
     fun `tick generates submits and dispatches local notification with real budget and message states`() = runTest {
