@@ -354,4 +354,115 @@ class PrologueHerMotivationEngineTest {
         assertEquals(0, result.state.behavior.roleGlobalOutreachBudget.globalReservedCountToday)
     }
 
+
+    @Test
+    fun `role global budget blocks qq after local reservation in same scope`() {
+        var state = PrologueHerMotivationNormalize.normalize(
+            PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        )
+        val scope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }.id
+        state = state.copy(
+            settings = state.settings.copy(
+                behaviorEnabled = true,
+                activeEnabled = true,
+                activeIntervalMinutes = 60,
+                activeQuietStart = 0,
+                activeQuietEnd = 0,
+                globalDailyLimit = 1,
+                localNotificationDailyLimit = 5,
+                qqPrivateDailyLimit = 5
+            )
+        )
+        state = PrologueHerMotivationNormalize.normalize(state, base)
+        val localAction = HerActionIntent(
+            id = "act-local-budget",
+            scopeId = scope,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_READY,
+            targetKind = "local",
+            targetChannel = HER_CHANNEL_LOCAL,
+            summary = "local",
+            createdAt = base,
+            updatedAt = base,
+            idempotencyKey = "local-budget",
+            revision = 1L
+        )
+        val qqAction = localAction.copy(
+            id = "act-qq-budget",
+            targetKind = "qq",
+            targetChannel = HER_CHANNEL_QQ_PRIVATE,
+            idempotencyKey = "qq-budget"
+        )
+        val (afterLocal, reservedLocal) = PrologueHerMotivationEngine.reserveBudget(state, localAction, base)
+        assertNotNull(reservedLocal)
+        val (afterQq, reservedQq) = PrologueHerMotivationEngine.reserveBudget(afterLocal, qqAction, base)
+        assertNull(reservedQq)
+        assertEquals(1, afterQq.behavior.roleGlobalOutreachBudget.globalReservedCountToday)
+        assertEquals(1, afterQq.behavior.scopes.getValue(scope).scheduler.localNotificationBudget.reservedCountToday)
+        assertEquals(0, afterQq.behavior.scopes.getValue(scope).scheduler.qqPrivateBudget.reservedCountToday)
+    }
+
+    @Test
+    fun `sleep policy starts at onset and wakes when pressure falls`() {
+        var state = HerState()
+        state = state.copy(characterBody = state.characterBody.copy(
+            sleep = state.characterBody.sleep.copy(
+                pressure = 0.9,
+                mode = HerSleepMode.AWAKE,
+                lastAdvancedAt = base,
+                lastWakeAt = null
+            )
+        ))
+        val asleep = PrologueHerMotivationEngine.applySleepPolicy(state, base + 1_000L)
+        assertEquals(HerSleepMode.ASLEEP, asleep.characterBody.sleep.mode)
+        val lowPressure = asleep.copy(characterBody = asleep.characterBody.copy(
+            sleep = asleep.characterBody.sleep.copy(pressure = 0.1)
+        ))
+        val awake = PrologueHerMotivationEngine.applySleepPolicy(lowPressure, base + 2_000L)
+        assertEquals(HerSleepMode.AWAKE, awake.characterBody.sleep.mode)
+    }
+
+    @Test
+    fun `asleep state blocks outreach drive candidate`() {
+        var state = PrologueHerMotivationNormalize.normalize(
+            PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        )
+        val scope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }.id
+        state = state.copy(
+            settings = state.settings.copy(behaviorEnabled = true, activeEnabled = true),
+            behavior = state.behavior.copy(migrationState = HerBehaviorMigrationState.CONFIRMED),
+            characterBody = state.characterBody.copy(sleep = state.characterBody.sleep.copy(
+                pressure = 0.9,
+                mode = HerSleepMode.ASLEEP,
+                lastAdvancedAt = base,
+                sleepStartedAt = base
+            )),
+            motivation = state.motivation.copy(
+                desires = listOf(HerDesire(
+                    id = "desire-sleep",
+                    scopeId = scope,
+                    proposition = "想联系",
+                    normalizedKey = "想联系",
+                    intensity = 0.9f,
+                    status = HerDesireStatus.ACTIVE,
+                    createdAt = base,
+                    revision = 1L
+                ))
+            )
+        )
+        val frame = PrologueHerMotivationEngine.buildDriveFrame(state, scope, base + 1_000L)
+        assertTrue("asleep" in frame.constraints)
+        val outreach = frame.candidates.single { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE }
+        assertFalse(outreach.allowed)
+        assertEquals("asleep", outreach.blockedReason)
+    }
+
+    @Test
+    fun `message visibility accepts only normal and sent`() {
+        assertEquals(
+            setOf(HerChatMessageDeliveryStatus.NORMAL, HerChatMessageDeliveryStatus.SENT),
+            HerChatMessageDeliveryStatus.entries.filter { PrologueHerMotivationEngine.isVisibleChatMessage(it) }.toSet()
+        )
+    }
+
 }
