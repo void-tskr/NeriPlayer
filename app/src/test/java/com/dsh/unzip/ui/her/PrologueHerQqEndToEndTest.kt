@@ -215,7 +215,7 @@ class PrologueHerQqEndToEndTest {
     }
 
     private fun newUnattachedService(): PrologueHerService {
-        val service = Robolectric.newInstanceOf(PrologueHerService::class.java) as PrologueHerService
+        val service = Robolectric.buildService(PrologueHerService::class.java).get()
         val context = ApplicationProvider.getApplicationContext<Context>()
         val attach = ContextWrapper::class.java.getDeclaredMethod(
             "attachBaseContext", Context::class.java
