@@ -571,7 +571,9 @@ internal object PrologueHerMotivationEngine {
         val scopePolicy = state.behavior.scopes[scopeId]
         if (scopePolicy?.policyOutreachOptOut == true) constraints += "outreach_opt_out"
         if (isQuietNow(now, state.settings.activeQuietStart, state.settings.activeQuietEnd)) constraints += "quiet_window"
-        val latestMessageAt = state.messages.filter { it.scopeId == scopeId }.maxOfOrNull { it.createdAt } ?: 0L
+        val latestMessageAt = state.messages.filter {
+            it.scopeId == scopeId && isVisibleChatMessage(it.deliveryStatus)
+        }.maxOfOrNull { it.createdAt } ?: 0L
         val intervalMs = state.settings.activeIntervalMinutes.coerceIn(15, 24 * 60) * 60_000L
         if (latestMessageAt > 0L && now - latestMessageAt < intervalMs) constraints += "recent_chat_guard"
         val target = resolveTarget(state, scopeId)
@@ -761,7 +763,9 @@ internal object PrologueHerMotivationEngine {
         if (budget.outreachCountToday + budget.reservedCountToday >= budget.dailyLimit) return false
         if (role.globalCooldownUntil != null && now < role.globalCooldownUntil) return false
         if (budget.cooldownUntil != null && now < budget.cooldownUntil) return false
-        val recent = normalized.messages.filter { it.scopeId == scopeId }.maxOfOrNull { it.createdAt } ?: 0L
+        val recent = normalized.messages.filter {
+            it.scopeId == scopeId && isVisibleChatMessage(it.deliveryStatus)
+        }.maxOfOrNull { it.createdAt } ?: 0L
         val interval = normalized.settings.activeIntervalMinutes.coerceIn(15, 24 * 60) * 60_000L
         if (recent > 0L && now - recent < interval) return false
         return true

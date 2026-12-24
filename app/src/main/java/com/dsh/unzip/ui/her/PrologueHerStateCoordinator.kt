@@ -3067,7 +3067,9 @@ internal class PrologueHerStateCoordinator(
         val scope = state.behavior.scopes[action.scopeId]?.scheduler
         val channel = if (action.targetChannel == HER_CHANNEL_QQ_PRIVATE) scope?.qqPrivateBudget else scope?.localNotificationBudget
         val interval = state.settings.activeIntervalMinutes.coerceIn(15, 24 * 60) * 60_000L
-        val recent = state.messages.filter { it.scopeId == action.scopeId }.maxOfOrNull { it.createdAt } ?: 0L
+        val recent = state.messages.filter {
+            it.scopeId == action.scopeId && PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus)
+        }.maxOfOrNull { it.createdAt } ?: 0L
         val nextDay = run {
             val zoned = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault())
             zoned.toLocalDate().plusDays(1).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
