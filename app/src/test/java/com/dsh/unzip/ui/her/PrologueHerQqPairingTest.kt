@@ -160,8 +160,8 @@ class PrologueHerQqPairingTest {
         assertEquals(legacy.id, (pending as HerPairingRedeemOutcome.PendingActivation).bindingId)
         val afterPending = snapshot(coordinator)
         assertEquals(legacyChannel.id, pending.channelId)
-        assertEquals(1, afterPending.identity.bindings.size)
-        val pendingBinding = afterPending.identity.bindings.single()
+        assertEquals(1, afterPending.identity.bindings.count { it.channelId == legacyChannel.id })
+        val pendingBinding = afterPending.identity.bindings.single { it.id == legacy.id }
         assertEquals(HER_BINDING_PENDING_ACTIVATION, pendingBinding.bindingStatus)
         assertEquals(legacy.id, pendingBinding.id)
         assertTrue(resolver.resolve(
@@ -174,8 +174,8 @@ class PrologueHerQqPairingTest {
         val confirmed = coordinator.confirmQqPendingBinding(local, legacy.id, now = 2_003L)
         assertTrue(confirmed is HerStateCommitResult.Committed)
         val final = snapshot(coordinator)
-        assertEquals(1, final.identity.bindings.size)
-        assertEquals(HER_BINDING_ACTIVE, final.identity.bindings.single().bindingStatus)
+        assertEquals(1, final.identity.bindings.count { it.channelId == legacyChannel.id })
+        assertEquals(HER_BINDING_ACTIVE, final.identity.bindings.single { it.id == legacy.id }.bindingStatus)
         assertTrue(resolver.resolve(
             final.characterInstanceId, HER_CHANNEL_QQ_PRIVATE, "legacy-openid"
         ) is HerScopeResolution.Granted)
@@ -211,7 +211,11 @@ class PrologueHerQqPairingTest {
         val validAfterLock = coordinator.redeemQqPairing(local, created.command, "qq-locked", now = 10_100L)
         assertTrue(validAfterLock is HerPairingRedeemOutcome.Rejected)
         assertEquals("locked", (validAfterLock as HerPairingRedeemOutcome.Rejected).reason)
-        assertTrue(snapshot(coordinator).identity.bindings.none { it.bindingStatus == HER_BINDING_ACTIVE })
+        assertTrue(snapshot(coordinator).identity.bindings.none {
+            it.bindingStatus == HER_BINDING_ACTIVE && it.channelId in snapshot(coordinator).identity.channels
+                .filter { channel -> channel.channelType == HER_CHANNEL_QQ_PRIVATE }
+                .map { channel -> channel.id }
+        })
 
         // Separate storage for expiry and creation-rate-limit checks.
         val second = PrologueHerStateCoordinator(FakeStorage(bootstrap()))

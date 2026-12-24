@@ -1,9 +1,6 @@
 package com.dsh.unzip.ui.her
 
 import android.app.Application
-import android.content.Context
-import android.content.ContextWrapper
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
@@ -214,15 +211,8 @@ class PrologueHerQqEndToEndTest {
         assertFalse(final.messages.any { it.content.contains("我还") && it.content.contains("回过神来") })
     }
 
-    private fun newUnattachedService(): PrologueHerService {
-        val service = Robolectric.buildService(PrologueHerService::class.java).get()
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val attach = ContextWrapper::class.java.getDeclaredMethod(
-            "attachBaseContext", Context::class.java
-        ).apply { isAccessible = true }
-        attach.invoke(service, context)
-        return service
-    }
+    private fun newUnattachedService(): PrologueHerService =
+        Robolectric.buildService(PrologueHerService::class.java).get()
 
     private fun field(target: Any, name: String): java.lang.reflect.Field =
         target.javaClass.getDeclaredField(name).apply { isAccessible = true }
