@@ -11,7 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -84,7 +84,7 @@ class PrologueHerQqEndToEndTest {
     }
 
     @Test
-    fun `paired QQ private message reaches gateway inbox AI reply outbox and QQ send`() = runTest {
+    fun `paired QQ private message reaches gateway inbox AI reply outbox and QQ send`() = runBlocking {
         val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(
             HerState(
                 settings = HerSettings(
