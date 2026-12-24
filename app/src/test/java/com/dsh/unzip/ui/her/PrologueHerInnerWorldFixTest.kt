@@ -389,7 +389,7 @@ class PrologueHerInnerWorldFixTest {
         assertEquals(HerInterestStatus.CANDIDATE, interest.status)
         assertTrue(interest.strength <= 0.25f)
         assertTrue(interest.description.contains("候选"))
-        assertTrue(interest.sourceIds.size == 2)
+        assertEquals(1, interest.sourceIds.size)
         // Same-origin second memory cannot reinforce/inflate the candidate belief.
         val reinforced = apply(s, sc, proposal(
             sc, HER_INNER_TYPE_BELIEF, belief.id, HerInnerWorldProposalOperation.REINFORCE,
