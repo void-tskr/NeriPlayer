@@ -183,7 +183,7 @@ class PrologueHerFreshStateIdentityTest {
     fun `existing identified state is loaded unchanged without bootstrap write`() = runTest {
         val bootstrapped = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
         val scopeId = bootstrapped.localAccess().scopeId!!
-        val existing = bootstrapped.copy(
+        val existing = PrologueHerMotivationNormalize.normalize(bootstrapped.copy(
             persona = HerPersona(name = "已有角色"),
             memories = listOf(
                 HerMemory(
@@ -194,7 +194,7 @@ class PrologueHerFreshStateIdentityTest {
                     lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE
                 )
             )
-        )
+        ))
         val storage = DurableStorage(initial = existing)
         val coordinator = PrologueHerStateCoordinator(storage)
 

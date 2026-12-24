@@ -578,10 +578,10 @@ class PrologueHerQqPairingTest {
             verifiedBy = "local_owner",
             permissionVersion = 1L
         )
-        val seeded = base.copy(identity = base.identity.copy(
+        val seeded = PrologueHerMotivationNormalize.normalize(base.copy(identity = base.identity.copy(
             channels = base.identity.channels + channel,
             bindings = base.identity.bindings + binding
-        ))
+        )))
         val coordinator = PrologueHerStateCoordinator(FakeStorage(seeded))
         val qqAccess = (PrologueHerScopeResolver(coordinator).resolve(
             seeded.characterInstanceId, HER_CHANNEL_QQ_PRIVATE, "existing-qq"

@@ -1558,7 +1558,7 @@ internal object PrologueHerMotivationEngine {
                 } else outbox
             },
             messages = next.messages.map { message ->
-                if (message.scopeId == scopeId && (message.id in sourceIds || message.id in relatedMessageIds)) {
+                if (message.scopeId == scopeId && message.id in relatedMessageIds) {
                     message.copy(
                         content = "",
                         deliveryStatus = HerChatMessageDeliveryStatus.ERASED,

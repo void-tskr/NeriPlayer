@@ -170,7 +170,7 @@ class PrologueHerInnerWorldFixTest {
         val loaded = loadedResult as HerStateReadResult.Success
         assertTrue(loaded.migrated)
         val migratedState = loaded.state
-        assertEquals(11, migratedState.schemaVersion)
+        assertEquals(HER_SCHEMA_VERSION, migratedState.schemaVersion)
         assertEquals(HER_COGNITION_SCHEMA_VERSION, migratedState.cognition.schemaVersion)
         assertEquals("旧版本里的记忆 A", migratedState.memories.first { it.id == "old-mem-a" }.content)
         assertEquals("旧版本事件", migratedState.events.single().summary)
