@@ -308,4 +308,93 @@ class PrologueHerQqReliabilityCoordinatorTest {
         assertNull(coordinator.claimQqOutbox(access, deferred.id).record)
     }
 
+
+    @Test
+    fun `begin dispatch crash recovery distinguishes pre-dispatch and post-dispatch sending`() = runTest {
+        val initial = bootstrap()
+        val scope = initial.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val now = System.currentTimeMillis()
+        val old = now - HER_QQ_OUTBOX_SENDING_STALE_MS - 10_000L
+        val actionA = HerActionIntent(
+            id = "act-crash-a",
+            scopeId = scope.id,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_SUBMITTED,
+            deliveryState = HER_DELIVERY_QUEUED,
+            targetKind = "qq_private",
+            targetChannel = HER_CHANNEL_QQ_PRIVATE,
+            summary = "pre-dispatch",
+            createdAt = old,
+            updatedAt = old,
+            revision = 1L,
+            delivery = HerActionDeliveryRef(localMessageId = "msg-crash-a", dispatchStartedAt = null)
+        )
+        val actionB = actionA.copy(
+            id = "act-crash-b",
+            status = HER_ACTION_STATUS_PROCESSING,
+            deliveryState = HER_DELIVERY_UNKNOWN,
+            summary = "post-dispatch",
+            delivery = HerActionDeliveryRef(localMessageId = "msg-crash-b", dispatchStartedAt = old),
+            revision = 1L
+        )
+        val msgA = HerChatMessage(
+            id = "msg-crash-a",
+            role = "assistant",
+            content = "pre-dispatch",
+            source = "qq",
+            scopeId = scope.id,
+            deliveryStatus = HerChatMessageDeliveryStatus.PENDING_SEND,
+            createdAt = old
+        )
+        val msgB = HerChatMessage(
+            id = "msg-crash-b",
+            role = "assistant",
+            content = "post-dispatch",
+            source = "qq",
+            scopeId = scope.id,
+            deliveryStatus = HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED,
+            createdAt = old
+        )
+        val outA = HerQqOutboxRecord(
+            id = "out-crash-a",
+            idempotencyKey = "crash-a",
+            targetKind = HER_QQ_KIND_PRIVATE,
+            targetId = "open-1",
+            content = "pre-dispatch",
+            status = HER_QQ_OUTBOX_STATUS_SENDING,
+            createdAt = old,
+            updatedAt = old,
+            lastAttemptAt = old,
+            localMessageId = "msg-crash-a",
+            sourceActionIntentId = actionA.id
+        )
+        val outB = outA.copy(
+            id = "out-crash-b",
+            idempotencyKey = "crash-b",
+            content = "post-dispatch",
+            localMessageId = "msg-crash-b",
+            sourceActionIntentId = actionB.id,
+            dispatchStartedAt = old
+        )
+        val seeded = initial.copy(
+            behavior = initial.behavior.copy(
+                intents = mapOf(actionA.id to actionA, actionB.id to actionB)
+            ),
+            qqOutbox = listOf(outA, outB),
+            messages = listOf(msgA, msgB)
+        )
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(initial))
+        var access = localAccess(coordinator)
+        assertTrue(coordinator.replace(access, "seed-crash", seeded) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        assertTrue(coordinator.recoverStaleQqSending(access, now = now) is HerStateCommitResult.Committed)
+        val state = snapshot(coordinator)
+        assertEquals(HER_QQ_OUTBOX_STATUS_PENDING, state.qqOutbox.first { it.id == outA.id }.status)
+        assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, state.qqOutbox.first { it.id == outB.id }.status)
+        assertEquals(HER_ACTION_STATUS_SUBMITTED, state.behavior.intents.getValue(actionA.id).status)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(actionB.id).status)
+        assertEquals(HerChatMessageDeliveryStatus.PENDING_SEND, state.messages.first { it.id == msgA.id }.deliveryStatus)
+        assertEquals(HerChatMessageDeliveryStatus.UNKNOWN, state.messages.first { it.id == msgB.id }.deliveryStatus)
+    }
+
 }
