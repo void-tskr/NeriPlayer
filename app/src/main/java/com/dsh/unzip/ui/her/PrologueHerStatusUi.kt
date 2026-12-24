@@ -54,12 +54,24 @@ internal data class HerStatusMoodUi(
     val shiftLabel: String
 )
 
+internal data class HerStatusUnknownActionUi(
+    val actionId: String = "",
+    val actionType: String = "",
+    val summary: String = "",
+    val since: Long = 0L,
+    val sinceLabel: String = "",
+    val capacityState: String = HER_UNKNOWN_CAPACITY_NONE,
+    val reviewState: String = HER_UNKNOWN_REVIEW_NONE,
+    val intentionId: String? = null
+)
+
 internal data class HerStatusHealthUi(
     val available: Boolean,
     val metrics: List<HerStatusMetricUi> = emptyList(),
     val emotions: List<HerStatusEmotionUi> = emptyList(),
     val mood: HerStatusMoodUi = HerStatusMoodUi("未记录", "还没有身心状态记录", "", ""),
     val bodyClock: List<HerStatusMetricUi> = emptyList(),
+    val unknownActions: List<HerStatusUnknownActionUi> = emptyList(),
     val details: List<HerStatusDetailGroupUi> = emptyList()
 )
 
@@ -496,12 +508,28 @@ private fun buildHealth(
         "情绪维度：${emotions.size} 个（当前 / 快速变化 / 持续余波在展开页逐项显示）",
         "1.8 真实状态：SleepPressure=${if (hasSleep) statusPercent(pressure) else "未记录"}，主要驱动力=${frame?.primary ?: "未记录"}，UNKNOWN=$unknownCount，角色级预算=$budgetUsed/${roleBudget.globalDailyLimit}；不伪造真实生理/用户已读数据"
     )
+    val unknownActions = state.behavior.intents.values
+        .filter { it.scopeId == scopeId && it.status == HER_ACTION_STATUS_UNKNOWN }
+        .sortedBy { it.updatedAt }
+        .map { action ->
+            HerStatusUnknownActionUi(
+                actionId = action.id,
+                actionType = action.actionType,
+                summary = action.summary.take(80),
+                since = action.unknownGovernance?.since ?: action.updatedAt,
+                sinceLabel = statusTime(action.unknownGovernance?.since ?: action.updatedAt),
+                capacityState = action.unknownGovernance?.capacityState ?: HER_UNKNOWN_CAPACITY_NONE,
+                reviewState = action.unknownGovernance?.reviewState ?: HER_UNKNOWN_REVIEW_NONE,
+                intentionId = action.sourceIntentionId
+            )
+        }
     return HerStatusHealthUi(
         available = true,
         metrics = metrics,
         emotions = emotions,
         mood = mood,
         bodyClock = bodyClock,
+        unknownActions = unknownActions,
         details = listOf(
             HerStatusDetailGroupUi("身心数据说明", detailLines, "暂无身心记录")
         )

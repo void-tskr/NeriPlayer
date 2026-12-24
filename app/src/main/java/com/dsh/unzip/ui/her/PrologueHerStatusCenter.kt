@@ -122,7 +122,11 @@ internal class HerStatusActions(
     val writeDiary: () -> Unit = {},
     val generateSelf: () -> Unit = {},
     val openDiaryArchive: () -> Unit = {},
-    val openPersona: () -> Unit = {}
+    val openPersona: () -> Unit = {},
+    val checkUnknownDispatches: () -> Unit = {},
+    val isolateUnknown: (String) -> Unit = {},
+    val markUnknownUnresolved: (String) -> Unit = {},
+    val endUnknownIntention: (String) -> Unit = {}
 )
 
 internal fun herStatusCommitError(result: HerStateCommitResult): String = when (result) {
@@ -290,7 +294,11 @@ internal fun HerCharacterStatusCenter(
         writeDiary = { controller.generateDiary() },
         generateSelf = { controller.generateSelf() },
         openDiaryArchive = onOpenDiaryArchive,
-        openPersona = onOpenPersona
+        openPersona = onOpenPersona,
+        checkUnknownDispatches = { controller.checkUnknownDispatches() },
+        isolateUnknown = { controller.isolateUnknown(it) },
+        markUnknownUnresolved = { controller.markUnknownUnresolved(it) },
+        endUnknownIntention = { controller.endUnknownIntention(it) }
     )
 
     HerStatusCenterContent(
@@ -1166,7 +1174,7 @@ private fun LazyListScope.statusModuleItems(
 ) {
     when (selectedModule) {
         HerStatusModule.HEALTH -> item(key = "status-health") {
-            HealthModule(overview.health, overview.accessDenied)
+            HealthModule(overview.health, overview.accessDenied, actions)
         }
         HerStatusModule.BRAIN -> item(key = "status-brain") {
             BrainModule(overview.brain, overview.accessDenied)
@@ -1614,7 +1622,11 @@ private fun StatusDetailsExpandable(
 }
 
 @Composable
-private fun HealthModule(health: HerStatusHealthUi, accessDenied: Boolean) {
+private fun HealthModule(
+    health: HerStatusHealthUi,
+    accessDenied: Boolean,
+    actions: HerStatusActions
+) {
     val colors = MaterialTheme.colorScheme
     var showAllEmotions by rememberSaveable { mutableStateOf(false) }
     var showDetails by rememberSaveable { mutableStateOf(false) }
@@ -1682,6 +1694,44 @@ private fun HealthModule(health: HerStatusHealthUi, accessDenied: Boolean) {
                 fontSize = 10.5.sp,
                 color = colors.onSurfaceVariant
             )
+        }
+        if (health.unknownActions.isNotEmpty()) {
+            StatusSectionHeader(
+                "UNKNOWN 待复核",
+                "只做手动复核/隔离/结束 Intention；不会自动标记失败、退款或重试"
+            )
+            HerGlassCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "当前有 ${health.unknownActions.size} 个结果未确认的行动",
+                        fontSize = 12.5.sp,
+                        color = colors.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = actions.checkUnknownDispatches) { Text("检查") }
+                }
+                health.unknownActions.forEachIndexed { index, action ->
+                    if (index > 0) Spacer(Modifier.height(8.dp))
+                    Text(
+                        "${action.actionType} · ${action.summary.ifBlank { "（无摘要）" }}",
+                        fontSize = 12.5.sp,
+                        color = colors.onSurface
+                    )
+                    Text(
+                        "开始：${action.sinceLabel.ifBlank { "未记录" }} · 容量：${action.capacityState} · 复核：${action.reviewState}",
+                        fontSize = 10.sp,
+                        lineHeight = 15.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { actions.isolateUnknown(action.actionId) }) { Text("隔离") }
+                        if (!action.intentionId.isNullOrBlank()) {
+                            TextButton(onClick = { actions.endUnknownIntention(action.intentionId) }) { Text("结束 Intention") }
+                        }
+                        TextButton(onClick = { actions.markUnknownUnresolved(action.actionId) }) { Text("标记未解决") }
+                    }
+                }
+            }
         }
         StatusSectionHeader("身体时钟", "只展示可用字段；未建模项明确标注")
         HerGlassCard {

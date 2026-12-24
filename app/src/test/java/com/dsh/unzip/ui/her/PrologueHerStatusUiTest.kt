@@ -285,4 +285,34 @@ class PrologueHerStatusUiTest {
         assertEquals("", legacy.persona.portraitBase64)
         assertEquals("旧角色", legacy.persona.name)
     }
+
+    @Test
+    fun `health exposes current scope unknown actions for manual review`() {
+        val fixture = herStatusFixture()
+        val unknown = HerActionIntent(
+            id = "act-status-unknown",
+            scopeId = fixture.scopeId,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_UNKNOWN,
+            summary = "等待确认的主动消息",
+            sourceIntentionId = "intent-status-unknown",
+            updatedAt = fixture.now,
+            unknownGovernance = HerUnknownGovernance(
+                since = fixture.now,
+                capacityState = HER_UNKNOWN_CAPACITY_ACTIVE,
+                reviewState = HER_UNKNOWN_REVIEW_NONE
+            ),
+            revision = 1L
+        )
+        val state = fixture.state.copy(
+            behavior = fixture.state.behavior.copy(intents = mapOf(unknown.id to unknown))
+        )
+        val ui = buildHerStatusCenterUi(state, fixture.access, null, emptyList(), fixture.now)
+        val item = ui.health.unknownActions.single()
+        assertEquals("act-status-unknown", item.actionId)
+        assertEquals("intent-status-unknown", item.intentionId)
+        assertEquals(HER_UNKNOWN_CAPACITY_ACTIVE, item.capacityState)
+        assertEquals(HER_UNKNOWN_REVIEW_NONE, item.reviewState)
+    }
+
 }

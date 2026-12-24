@@ -624,6 +624,57 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
+    fun checkUnknownDispatches() {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主管理权限不可用"))
+                return@launch
+            }
+            handleCommitResult(coordinator.checkUnknownDispatches(access, System.currentTimeMillis()))
+        }
+    }
+
+    fun isolateUnknown(actionId: String) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主管理权限不可用"))
+                return@launch
+            }
+            val result = coordinator.isolateUnknown(access, actionId, "manual_review", System.currentTimeMillis())
+            handleCommitResult(result)
+            if (result is HerStateCommitResult.Committed) syncService(reloadQq = true)
+        }
+    }
+
+    fun markUnknownUnresolved(actionId: String) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主管理权限不可用"))
+                return@launch
+            }
+            val result = coordinator.completeUnknownReview(
+                access, actionId, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED, null, System.currentTimeMillis()
+            )
+            handleCommitResult(result)
+        }
+    }
+
+    fun endUnknownIntention(intentionId: String) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主管理权限不可用"))
+                return@launch
+            }
+            val result = coordinator.endUnknownIntention(access, intentionId, "manual_review", System.currentTimeMillis())
+            handleCommitResult(result)
+            if (result is HerStateCommitResult.Committed) syncService(reloadQq = true)
+        }
+    }
+
     fun saveSettings(settings: HerSettings) {
         scope.launch {
             val access = localAccess()
