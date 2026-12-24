@@ -60,7 +60,7 @@ class PrologueHerBehaviorCoordinatorTest {
         assertFalse(PrologueHerMotivationEngine.isVisibleChatMessage(hidden.deliveryStatus))
 
         val gate = coordinator.beginLocalMotivationDispatch(access, scheduled.id, base)
-        assertTrue(gate is HerBehaviorDispatchGate.Started)
+        assertEquals(HerBehaviorDispatchGate.Started, gate)
         state = (coordinator.snapshot() as HerStateReadResult.Success).state
         action = state.behavior.intents[scheduled.id]!!
         assertEquals(HER_ACTION_STATUS_PROCESSING, action.status)

@@ -402,7 +402,7 @@ internal object PrologueHerMotivationEngine {
         val desires = state.motivation.desires.map { desire ->
             if (desire.id != desireId) desire
             else desire.copy(
-                intensity = (desire.intensity * HER_DESIRE_SATISFY_DECAY).coerceIn(0f, 1f),
+                intensity = (desire.intensity * HER_DESIRE_SATISFY_DECAY.toFloat()).coerceIn(0f, 1f),
                 status = HerDesireStatus.SATISFIED,
                 lastSatisfiedAt = now,
                 coolingUntil = now + HER_DESIRE_COOLING_MS,
@@ -435,7 +435,7 @@ internal object PrologueHerMotivationEngine {
             else when (desire.status) {
                 HerDesireStatus.ACTIVE -> {
                     val deltaDays = ((now - desire.lastDecayAt).coerceAtLeast(0L)) / 86_400_000.0
-                    val decayed = desire.intensity * HER_DESIRE_DECAY_PER_DAY.pow(deltaDays)
+                    val decayed = (desire.intensity.toDouble() * HER_DESIRE_DECAY_PER_DAY.pow(deltaDays)).toFloat()
                     val expired = decayed < HER_DESIRE_ACTIVE_MIN
                     desire.copy(
                         intensity = decayed.coerceIn(0f, 1f),

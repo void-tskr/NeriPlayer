@@ -367,10 +367,10 @@ private fun buildHealth(
     val hasSleep = sleep.lastAdvancedAt > 0L
     val pressure = sleep.pressure.toFloat().coerceIn(0f, 1f)
     val sleepiness = if (hasSleep) HerStatusMetricUi(
-        label = "困意压力", value = statusPercent(pressure), fraction = pressure,
+        label = "困意", value = statusPercent(pressure), fraction = pressure,
         note = "1.8 连续时间 SleepPressure 模型；清醒积累/睡眠恢复"
     ) else HerStatusMetricUi(
-        label = "困意压力", value = "—", fraction = null,
+        label = "困意", value = "—", fraction = null,
         note = "尚无 1.8 睡眠压力推进记录", available = false
     )
     val scopeId = scope.scopeId

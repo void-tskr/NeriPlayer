@@ -385,7 +385,7 @@ class PrologueHerCognitionIntegrationTest {
         val state = (loaded as HerStateReadResult.Success).state
         assertEquals(HER_SCHEMA_VERSION, state.schemaVersion)
         assertEquals(HER_SCHEMA_VERSION, state.schemaVersion)
-        assertEquals(HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION, state.schemaVersion)
+        assertEquals(HER_INNER_MOTIVATION_MIGRATION_SCHEMA_VERSION, state.schemaVersion)
         assertTrue(state.migrationAudits.any { it.kind == HER_MIGRATION_KIND_COGNITION && it.toSchema == 9 })
         assertTrue(state.migrationAudits.any { it.kind == HER_MIGRATION_KIND_INNER_WORLD && it.fromSchema == HER_COGNITION_PROVENANCE_SCHEMA_VERSION })
         assertTrue(state.migrationAudits.any {

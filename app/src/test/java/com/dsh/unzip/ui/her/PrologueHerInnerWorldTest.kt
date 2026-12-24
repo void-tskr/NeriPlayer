@@ -356,7 +356,7 @@ class PrologueHerInnerWorldTest {
             )
         )
         val migrated = PrologueHerInnerWorldMigration.migrate(old, "mig-inner-1", "backup.enc", 1000L, 2000L)
-        assertEquals(HER_SCHEMA_VERSION, migrated.schemaVersion)
+        assertEquals(HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION, migrated.schemaVersion)
         assertEquals(HER_COGNITION_SCHEMA_VERSION, migrated.cognition.schemaVersion)
         assertEquals(1, migrated.memories.size)
         assertTrue(migrated.memories.single().content.isNotBlank())
