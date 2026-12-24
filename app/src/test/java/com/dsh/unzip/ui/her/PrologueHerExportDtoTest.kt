@@ -171,4 +171,37 @@ class PrologueHerExportDtoTest {
         assertFalse(json.contains("migrationAudits"))
         assertFalse(json.contains("quarantineId"))
     }
+
+    @Test
+    fun `export hides non-visible proactive messages and import resets visibility`() {
+        val base = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val scope = base.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val messages = listOf(
+            HerChatMessage(id = "m-normal", role = "user", content = "normal", scopeId = scope.id),
+            HerChatMessage(
+                id = "m-sent", role = "assistant", content = "sent", scopeId = scope.id,
+                deliveryStatus = HerChatMessageDeliveryStatus.SENT
+            ),
+            HerChatMessage(
+                id = "m-pending", role = "assistant", content = "pending", scopeId = scope.id,
+                deliveryStatus = HerChatMessageDeliveryStatus.PENDING_SEND,
+                sourceActionIntentId = "act-hidden", outboxId = "out-hidden"
+            ),
+            HerChatMessage(
+                id = "m-unknown", role = "assistant", content = "unknown", scopeId = scope.id,
+                deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN
+            ),
+            HerChatMessage(
+                id = "m-failed", role = "assistant", content = "failed", scopeId = scope.id,
+                deliveryStatus = HerChatMessageDeliveryStatus.FAILED
+            )
+        )
+        val exported = PrologueHerExportMapper.toExport(base.copy(messages = messages))
+        assertEquals(listOf("m-normal", "m-sent"), exported.data.messages.map { it.id })
+        val imported = PrologueHerExportMapper.fromExport(exported, base)
+        assertEquals(2, imported.messages.size)
+        assertTrue(imported.messages.all { it.deliveryStatus == HerChatMessageDeliveryStatus.NORMAL })
+        assertTrue(imported.messages.all { it.sourceActionIntentId == null && it.outboxId == null })
+    }
+
 }
