@@ -211,17 +211,19 @@ internal object PrologueHerMotivationNormalize {
         val normalizedScopes = scopes.mapValues { (scopeId, scope) ->
             val localKey = scopeId to HER_OUTREACH_CHANNEL_LOCAL_NOTIFICATION
             val qqKey = scopeId to HER_OUTREACH_CHANNEL_QQ_PRIVATE
+            val nextLocal = scope.scheduler.localNotificationBudget.copy(
+                reservedCountToday = (reservedByChannel[localKey]?.count { it.budgetReservation?.channelDayKey == day } ?: 0)
+                    .coerceAtMost((scope.scheduler.localNotificationBudget.dailyLimit - scope.scheduler.localNotificationBudget.outreachCountToday).coerceAtLeast(0))
+            )
+            val nextQq = scope.scheduler.qqPrivateBudget.copy(
+                reservedCountToday = (reservedByChannel[qqKey]?.count { it.budgetReservation?.channelDayKey == day } ?: 0)
+                    .coerceAtMost((scope.scheduler.qqPrivateBudget.dailyLimit - scope.scheduler.qqPrivateBudget.outreachCountToday).coerceAtLeast(0))
+            )
             scope.copy(scheduler = scope.scheduler.copy(
-                localNotificationBudget = scope.scheduler.localNotificationBudget.copy(
-                    reservedCountToday = (reservedByChannel[localKey]?.count { it.budgetReservation?.channelDayKey == day } ?: 0)
-                        .coerceAtMost((scope.scheduler.localNotificationBudget.dailyLimit - scope.scheduler.localNotificationBudget.outreachCountToday).coerceAtLeast(0)),
-                    revision = scope.scheduler.localNotificationBudget.revision + 1
-                ),
-                qqPrivateBudget = scope.scheduler.qqPrivateBudget.copy(
-                    reservedCountToday = (reservedByChannel[qqKey]?.count { it.budgetReservation?.channelDayKey == day } ?: 0)
-                        .coerceAtMost((scope.scheduler.qqPrivateBudget.dailyLimit - scope.scheduler.qqPrivateBudget.outreachCountToday).coerceAtLeast(0)),
-                    revision = scope.scheduler.qqPrivateBudget.revision + 1
-                )
+                localNotificationBudget = if (nextLocal == scope.scheduler.localNotificationBudget) scope.scheduler.localNotificationBudget
+                    else nextLocal.copy(revision = scope.scheduler.localNotificationBudget.revision + 1),
+                qqPrivateBudget = if (nextQq == scope.scheduler.qqPrivateBudget) scope.scheduler.qqPrivateBudget
+                    else nextQq.copy(revision = scope.scheduler.qqPrivateBudget.revision + 1)
             ))
         }
         val rawGlobal = behavior.roleGlobalOutreachBudget
