@@ -13,6 +13,11 @@ adb install -r "${apk}"
 adb shell am force-stop com.void.prologue.debug || true
 adb shell monkey -p com.void.prologue.debug -c android.intent.category.LAUNCHER 1
 sleep 12
+# Cold emulator boot may raise a launcher ANR dialog; dismiss it and foreground the app.
+adb shell input tap 540 1355 || true
+sleep 3
+adb shell am start -W -n com.void.prologue.debug/moe.ouom.neriplayer.activity.MainActivity || true
+sleep 8
 adb shell dumpsys package com.void.prologue.debug | grep -E 'versionName|versionCode' > emulator-output/package.txt || true
 pid="$(adb shell pidof com.void.prologue.debug 2>/dev/null | tr -d '\r' || true)"
 echo "PID=${pid}"
