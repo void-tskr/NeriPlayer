@@ -188,12 +188,16 @@ class PrologueHerQqEndToEndTest {
             runCatching { service.onDestroy() }
         }
 
-        assertTrue("expected at least decision+generation AI requests", aiRequests.get() >= 2)
-        assertTrue(aiPaths.all { it == "/v1/chat/completions" })
-        assertTrue("expected real QQ private POST", qqSendRequests.get() >= 1)
-        assertTrue(qqSendPaths.all { it == "/v2/users/open-e2e-1/messages" })
-
         val final = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val debugState = "aiRequests=${aiRequests.get()} aiPaths=$aiPaths qqSend=${qqSendRequests.get()} " +
+            "inbox=${final.qqInbox} outbox=${final.qqOutbox} " +
+            "messages=${final.messages.map { it.role + "/" + it.source + "/" + it.content }} " +
+            "qqEnabled=${final.settings.qq.enabled} aiConfigured=${PrologueHerAi.isConfigured(final)}"
+        assertTrue("expected at least decision+generation AI requests; $debugState", aiRequests.get() >= 2)
+        assertTrue("unexpected AI paths; $debugState", aiPaths.all { it == "/v1/chat/completions" })
+        assertTrue("expected real QQ private POST; $debugState", qqSendRequests.get() >= 1)
+        assertTrue("unexpected QQ send paths; $debugState", qqSendPaths.all { it == "/v2/users/open-e2e-1/messages" })
+
         val userMessage = final.messages.single { it.role == "user" && it.source == "qq" }
         val assistant = final.messages.single { it.role == "assistant" && it.source == "qq" }
         assertEquals("今天想和你说句话", userMessage.content)

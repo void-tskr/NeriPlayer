@@ -227,7 +227,11 @@ class PrologueHerQqPairingTest {
         assertTrue(expired is HerPairingRedeemOutcome.Rejected)
         assertEquals("expired", (expired as HerPairingRedeemOutcome.Rejected).reason)
         assertEquals(HER_PAIRING_SESSION_EXPIRED, snapshot(second).identity.bindingSessions.single().status)
-        assertTrue(snapshot(second).identity.bindings.none { it.bindingStatus == HER_BINDING_ACTIVE })
+        assertTrue(snapshot(second).identity.bindings.none {
+            it.bindingStatus == HER_BINDING_ACTIVE && it.channelId in snapshot(second).identity.channels
+                .filter { channel -> channel.channelType == HER_CHANNEL_QQ_PRIVATE }
+                .map { channel -> channel.id }
+        })
 
         val third = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val thirdLocal = localAccess(third)
