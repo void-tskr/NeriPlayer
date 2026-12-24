@@ -1626,6 +1626,19 @@ class PrologueHerService : Service() {
                 }
             }
         }
+        // READY actions whose earlier submit was deferred by a temporary policy/budget gate are retried.
+        snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        val ready = snapshot.behavior.intents.values
+            .filter {
+                it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
+                    it.status == HER_ACTION_STATUS_READY &&
+                    it.generatedContent.isNotBlank()
+            }
+            .sortedBy { it.createdAt }
+            .firstOrNull()
+        if (ready != null) {
+            coordinator.submitMotivationIntent(access, ready.id, now)
+        }
         // Local notification path uses the same ActionIntent/budget gate, never QQ fallback.
         snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
         val local = snapshot.behavior.intents.values

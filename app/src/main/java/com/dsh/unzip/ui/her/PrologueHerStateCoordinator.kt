@@ -2780,6 +2780,9 @@ internal class PrologueHerStateCoordinator(
                 state.settings.activeEnabled &&
                 state.behavior.scopes[action.scopeId]?.policyOutreachOptOut != true &&
                 !PrologueHerMotivationEngine.isQuietNow(now, state.settings.activeQuietStart, state.settings.activeQuietEnd)
+            val selfCooldown = state.behavior.roleGlobalOutreachBudget.lastGlobalOutreachIntentId == action.id ||
+                (if (action.targetChannel == HER_CHANNEL_QQ_PRIVATE) state.behavior.scopes[action.scopeId]?.scheduler?.qqPrivateBudget?.lastOutreachIntentId == action.id
+                else state.behavior.scopes[action.scopeId]?.scheduler?.localNotificationBudget?.lastOutreachIntentId == action.id)
             val roleCooldown = state.behavior.roleGlobalOutreachBudget.globalCooldownUntil ?: 0L
             val channelCooldown = (if (action.targetChannel == HER_CHANNEL_QQ_PRIVATE) state.behavior.scopes[action.scopeId]?.scheduler?.qqPrivateBudget?.cooldownUntil
                 else state.behavior.scopes[action.scopeId]?.scheduler?.localNotificationBudget?.cooldownUntil) ?: 0L

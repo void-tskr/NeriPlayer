@@ -110,7 +110,8 @@ internal fun HerState.contextMessages(access: HerAccessContext): List<HerChatMes
     return messages.filter { message ->
         message.scopeId == scopeId && access.canReadScope(message.scopeId) &&
             message.channelId.isNotBlank() && message.channelId == channelId &&
-            (conversationId.isBlank() || message.conversationId == conversationId)
+            (conversationId.isBlank() || message.conversationId == conversationId) &&
+            PrologueHerMotivationEngine.isVisibleChatMessage(message.deliveryStatus)
     }
 }
 
@@ -122,7 +123,8 @@ internal fun HerState.contextMessages(access: HerAccessContext): List<HerChatMes
 internal fun HerState.scopedMessages(access: HerAccessContext): List<HerChatMessage> {
     val scopeId = authorizedScopeId(access) ?: return emptyList()
     return messages.filter {
-        it.scopeId == scopeId && access.canReadScope(it.scopeId)
+        it.scopeId == scopeId && access.canReadScope(it.scopeId) &&
+            PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus)
     }
 }
 

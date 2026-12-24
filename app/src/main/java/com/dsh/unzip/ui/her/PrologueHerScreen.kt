@@ -223,7 +223,9 @@ internal fun PrologueHerScreen(
                     tab = tab,
                     name = controller.state.persona.name.ifBlank { "她" },
                     onBack = onExit,
-                    showClear = tab == HerTab.Chat && controller.state.messages.isNotEmpty(),
+                    showClear = tab == HerTab.Chat && controller.state.messages.any {
+                        PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus)
+                    },
                     onClear = { confirmClear = true },
                     onAvatarClick = {
                         tabIndex = HerTab.Settings.ordinal
@@ -495,7 +497,9 @@ private fun HerChatTab(
     onOpenAiSettings: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val messages = controller.state.messages
+    val messages = controller.state.messages.filter {
+        PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus)
+    }
     val configured = PrologueHerAi.isConfigured(controller.state)
     val listState = rememberLazyListState()
     val maxBubbleWidth = (LocalConfiguration.current.screenWidthDp * 0.76f).dp
