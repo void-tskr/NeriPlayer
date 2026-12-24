@@ -294,4 +294,107 @@ class PrologueHerBehaviorCoordinatorTest {
         assertTrue(state.messages.none { it.deliveryStatus == HerChatMessageDeliveryStatus.SENT })
     }
 
+
+    @Test
+    fun `unknown timeout check isolates action via coordinator`() = runTest {
+        val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val scope = initial.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val action = HerActionIntent(
+            id = "act-unknown-timeout",
+            scopeId = scope.id,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_UNKNOWN,
+            deliveryState = HER_DELIVERY_UNKNOWN,
+            summary = "超时未确认",
+            createdAt = base,
+            updatedAt = base,
+            revision = 1L,
+            unknownGovernance = HerUnknownGovernance(
+                since = base,
+                retentionDeadlineAt = base + 1_000L,
+                capacityState = HER_UNKNOWN_CAPACITY_ACTIVE,
+                reviewState = HER_UNKNOWN_REVIEW_NONE
+            )
+        )
+        val seeded = initial.copy(
+            behavior = initial.behavior.copy(intents = mapOf(action.id to action))
+        )
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(initial))
+        var access = localAccess(coordinator)
+        assertTrue(coordinator.replace(access, "seed-timeout", seeded) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        val checked = coordinator.checkUnknownDispatches(access, base + 2_000L)
+        assertTrue("check failed: $checked", checked is HerStateCommitResult.Committed)
+        val state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val gov = state.behavior.intents.getValue(action.id).unknownGovernance!!
+        assertEquals(HER_UNKNOWN_CAPACITY_ISOLATED, gov.capacityState)
+        assertEquals(HER_UNKNOWN_REVIEW_NONE, gov.reviewState)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(action.id).status)
+        assertTrue(state.messages.none { it.deliveryStatus == HerChatMessageDeliveryStatus.SENT })
+    }
+
+    @Test
+    fun `unknown trusted accepted review completes action and message`() = runTest {
+        val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val scope = initial.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val binding = initial.identity.bindings.first {
+            it.scopeId == scope.id && it.bindingStatus == HER_BINDING_ACTIVE
+        }
+        val action = HerActionIntent(
+            id = "act-unknown-trusted",
+            scopeId = scope.id,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_UNKNOWN,
+            deliveryState = HER_DELIVERY_UNKNOWN,
+            targetKind = "local",
+            targetBindingId = binding.id,
+            targetChannel = HER_CHANNEL_LOCAL,
+            summary = "可信确认",
+            createdAt = base,
+            updatedAt = base,
+            revision = 1L,
+            delivery = HerActionDeliveryRef(localMessageId = "msg-unknown-trusted"),
+            unknownGovernance = HerUnknownGovernance(
+                since = base,
+                retentionDeadlineAt = base + HER_UNKNOWN_RETENTION_MS,
+                capacityState = HER_UNKNOWN_CAPACITY_ACTIVE,
+                reviewState = HER_UNKNOWN_REVIEW_NONE
+            )
+        )
+        val message = HerChatMessage(
+            id = "msg-unknown-trusted",
+            role = "assistant",
+            content = "可信确认",
+            scopeId = scope.id,
+            deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN,
+            createdAt = base
+        )
+        val seeded = initial.copy(
+            behavior = initial.behavior.copy(intents = mapOf(action.id to action)),
+            messages = listOf(message)
+        )
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(initial))
+        var access = localAccess(coordinator)
+        assertTrue(coordinator.replace(access, "seed-trusted", seeded) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        val evidence = HerUnknownEvidence(
+            trustedSource = "local_notification_host",
+            externalMessageId = "local-host-1",
+            evidenceRef = "receipt-1",
+            observedAt = base
+        )
+        val result = coordinator.completeUnknownReview(
+            access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, evidence, base + 1_000L
+        )
+        assertTrue("review failed: $result", result is HerStateCommitResult.Committed)
+        val state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val reviewed = state.behavior.intents.getValue(action.id)
+        assertEquals(HER_ACTION_STATUS_COMPLETED, reviewed.status)
+        assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, reviewed.deliveryState)
+        assertEquals(HER_OUTCOME_PENDING, reviewed.outcomeState)
+        assertEquals(HER_UNKNOWN_REVIEW_TRUSTED, reviewed.unknownGovernance?.reviewState)
+        val messageAfter = state.messages.single { it.id == message.id }
+        assertEquals(HerChatMessageDeliveryStatus.SENT, messageAfter.deliveryStatus)
+    }
+
 }
