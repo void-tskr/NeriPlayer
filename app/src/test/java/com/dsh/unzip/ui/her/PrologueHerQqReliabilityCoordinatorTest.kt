@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -287,4 +288,24 @@ class PrologueHerQqReliabilityCoordinatorTest {
             return Result.success(Unit)
         }
     }
+
+    @Test
+    fun `outbox honors 1_8 transport eligibility deferral`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val access = localAccess(coordinator)
+        assertTrue(coordinator.acceptQqInbound(access, receipt("event-1-8", "msg-1-8", seq = 14L), 14L).accepted)
+        val deferred = outbox("reply:event-1-8", "open-1", "reply").copy(
+            sourceActionIntentId = "act-deferred",
+            transportEligibleAt = System.currentTimeMillis() + 3_600_000L
+        )
+        assertTrue(coordinator.appendQqPrivateReplyAndOutbox(
+            access, "event-1-8",
+            HerChatMessage(id = "assistant-1-8", content = "reply", role = "assistant", source = "qq"),
+            deferred
+        ) is HerStateCommitResult.Committed)
+        val state = snapshot(coordinator)
+        assertEquals("act-deferred", state.qqOutbox.single().sourceActionIntentId)
+        assertNull(coordinator.claimQqOutbox(access, deferred.id).record)
+    }
+
 }
