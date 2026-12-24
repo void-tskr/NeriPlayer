@@ -397,4 +397,89 @@ class PrologueHerQqReliabilityCoordinatorTest {
         assertEquals(HerChatMessageDeliveryStatus.UNKNOWN, state.messages.first { it.id == msgB.id }.deliveryStatus)
     }
 
+
+    @Test
+    fun `qq outbox sent completion updates action intention and visible message`() = runTest {
+        val initial = bootstrap()
+        val scope = initial.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val now = System.currentTimeMillis()
+        val intention = HerIntention(
+            id = "intent-qq-complete",
+            scopeId = scope.id,
+            summary = "QQ 主动消息",
+            normalizedTopicKey = "QQ 主动消息",
+            status = HER_INTENTION_STATUS_ACTION_PENDING,
+            linkedActionIntentId = "act-qq-complete",
+            createdAt = now,
+            updatedAt = now,
+            revision = 1L
+        )
+        val action = HerActionIntent(
+            id = "act-qq-complete",
+            scopeId = scope.id,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_PROCESSING,
+            deliveryState = HER_DELIVERY_UNKNOWN,
+            sourceIntentionId = intention.id,
+            targetKind = "qq_private",
+            targetChannel = HER_CHANNEL_QQ_PRIVATE,
+            summary = "QQ 主动消息",
+            generatedContent = "QQ 主动消息",
+            createdAt = now,
+            updatedAt = now,
+            revision = 1L,
+            delivery = HerActionDeliveryRef(
+                outboxId = "out-qq-complete",
+                localMessageId = "msg-qq-complete",
+                dispatchStartedAt = now
+            )
+        )
+        val message = HerChatMessage(
+            id = "msg-qq-complete",
+            role = "assistant",
+            content = "QQ 主动消息",
+            source = "qq",
+            scopeId = scope.id,
+            deliveryStatus = HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED,
+            sourceActionIntentId = action.id,
+            outboxId = "out-qq-complete",
+            createdAt = now
+        )
+        val outbox = HerQqOutboxRecord(
+            id = "out-qq-complete",
+            idempotencyKey = "qq-complete",
+            targetKind = HER_QQ_KIND_PRIVATE,
+            targetId = "open-1",
+            content = "QQ 主动消息",
+            status = HER_QQ_OUTBOX_STATUS_SENDING,
+            createdAt = now,
+            updatedAt = now,
+            lastAttemptAt = now,
+            localMessageId = message.id,
+            sourceActionIntentId = action.id
+        )
+        val seeded = initial.copy(
+            behavior = initial.behavior.copy(intents = mapOf(action.id to action)),
+            motivation = initial.motivation.copy(intentions = listOf(intention)),
+            qqOutbox = listOf(outbox),
+            messages = listOf(message)
+        )
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(initial))
+        var access = localAccess(coordinator)
+        assertTrue(coordinator.replace(access, "seed-qq-complete", seeded) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        val done = coordinator.completeQqOutbox(
+            access, outbox.id, HER_QQ_OUTBOX_STATUS_SENT, externalMessageId = "qq-platform-id"
+        )
+        assertTrue("complete failed: $done", done is HerStateCommitResult.Committed)
+        val state = snapshot(coordinator)
+        assertEquals(HER_QQ_OUTBOX_STATUS_SENT, state.qqOutbox.single().status)
+        assertEquals(HER_ACTION_STATUS_COMPLETED, state.behavior.intents.getValue(action.id).status)
+        assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, state.behavior.intents.getValue(action.id).deliveryState)
+        assertEquals(HER_INTENTION_STATUS_COMPLETED, state.motivation.intentions.single().status)
+        val sent = state.messages.single { it.id == message.id }
+        assertEquals(HerChatMessageDeliveryStatus.SENT, sent.deliveryStatus)
+        assertTrue(PrologueHerMotivationEngine.isVisibleChatMessage(sent.deliveryStatus))
+    }
+
 }
