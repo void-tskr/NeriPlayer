@@ -617,7 +617,7 @@ internal object PrologueHerMotivationEngine {
             ))
             add(HerDriveCandidate(
                 actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
-                score = (desirePull * 0.75f + (1f - energy) * 0.1f + boredom.level.toFloat() * 0.15f)
+                score = (desirePull * 1.1f + (1f - energy) * 0.1f + boredom.level.toFloat() * 0.1f)
                     .coerceIn(0f, 1f),
                 reasonCode = "desire_outreach",
                 sourceIds = topDesire?.let { listOf(it.id) } ?: emptyList(),
