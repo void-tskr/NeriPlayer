@@ -194,7 +194,11 @@ internal object PrologueHerMotivationNormalize {
                         audit = g.audit.takeLast(HER_MAX_UNKNOWN_AUDIT),
                         checkCount = g.checkCount.coerceAtLeast(0)
                     ))
-                } else if (action.unknownGovernance != null) {
+                } else if (action.unknownGovernance != null &&
+                    action.unknownGovernance?.capacityState == HER_UNKNOWN_CAPACITY_NONE &&
+                    action.unknownGovernance?.reviewState == HER_UNKNOWN_REVIEW_NONE
+                ) {
+                    // Preserve resolved UNKNOWN governance/audit on terminal actions; only drop empty legacy data.
                     action = action.copy(unknownGovernance = null)
                 }
                 action
