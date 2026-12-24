@@ -561,6 +561,55 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
+    /**
+     * Local owner starts a QQ private pairing session. The returned command is
+     * shown once in UI and never persisted or logged in plaintext.
+     */
+    fun createQqPairingSession(onResult: (HerPairingCreateOutcome) -> Unit) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                val rejected = HerPairingCreateOutcome.Rejected("local_owner_unavailable")
+                error = "生成 QQ 配对码失败：本地业主权限不可用"
+                onResult(rejected)
+                return@launch
+            }
+            val outcome = coordinator.createQqPairingSession(access)
+            if (outcome is HerPairingCreateOutcome.Created) {
+                val snapshot = coordinator.snapshot()
+                if (snapshot is HerStateReadResult.Success) state = snapshot.state
+                error = null
+            } else if (outcome is HerPairingCreateOutcome.Rejected) {
+                error = "生成 QQ 配对码失败：${outcome.reason}"
+            }
+            onResult(outcome)
+        }
+    }
+
+    /** Local owner confirms the actual QQ channel identity after sending the PAIR command. */
+    fun confirmQqPendingBinding(bindingId: String) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("local_owner_unavailable"))
+                return@launch
+            }
+            handleCommitResult(coordinator.confirmQqPendingBinding(access, bindingId))
+        }
+    }
+
+    /** Local owner rejects a pending QQ binding; it is revoked without touching private data. */
+    fun rejectQqPendingBinding(bindingId: String) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("local_owner_unavailable"))
+                return@launch
+            }
+            handleCommitResult(coordinator.revokeBinding(access, bindingId, "local_owner_rejected"))
+        }
+    }
+
     fun saveSettings(settings: HerSettings) {
         scope.launch {
             val access = localAccess()

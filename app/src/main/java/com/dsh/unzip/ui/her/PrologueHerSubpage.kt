@@ -34,6 +34,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -60,7 +61,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -1121,6 +1124,9 @@ private fun HerSampleCard(
 private fun HerQqPage(controller: PrologueHerController) {
     val context = LocalContext.current
     val qq = controller.state.settings.qq
+    val clipboard = LocalClipboardManager.current
+    var pairingCommand by remember { mutableStateOf<String?>(null) }
+    var pairingFeedback by remember { mutableStateOf<String?>(null) }
     var enabled by rememberSaveable { mutableStateOf(qq.enabled) }
     var appId by rememberSaveable { mutableStateOf(qq.appId) }
     var secret by rememberSaveable { mutableStateOf("") }
@@ -1226,8 +1232,8 @@ private fun HerQqPage(controller: PrologueHerController) {
                 onValueChange = { owner = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("主人 OpenID（可选）") },
-                supportingText = { Text("只响应这个用户的 QQ 消息；首次可从好友/消息事件获取") }
+                label = { Text("主人 OpenID（旧版，可选）") },
+                supportingText = { Text("旧版填写不会直接授权；必须通过下方生成配对命令并由该 QQ 账号发送、本地确认") }
             )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
@@ -1268,6 +1274,99 @@ private fun HerQqPage(controller: PrologueHerController) {
                 singleLine = true,
                 label = { Text("每群临时上下文条数（4-60）") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+            )
+        }
+        HerGlassCard {
+            val colors = MaterialTheme.colorScheme
+            Text("QQ 主人配对", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "旧版“主人 OpenID”不会直接放行私聊。请先生成一次性配对命令，用你的 QQ 账号在私聊中发送 PAIR 命令，再回到这里核对脱敏账号标识并本地确认；确认前 QQ 私聊不能访问私人空间/记忆。",
+                fontSize = 11.5.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    pairingFeedback = null
+                    controller.createQqPairingSession { outcome ->
+                        when (outcome) {
+                            is HerPairingCreateOutcome.Created -> {
+                                pairingCommand = outcome.command
+                                pairingFeedback = "配对命令已生成：10 分钟内有效，只能使用一次；不会保存在设置里。"
+                            }
+                            is HerPairingCreateOutcome.Rejected -> {
+                                pairingCommand = null
+                                pairingFeedback = "生成失败：${outcome.reason}"
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(44.dp)
+            ) { Text("生成 QQ 配对命令") }
+            pairingCommand?.let { command ->
+                Spacer(Modifier.height(8.dp))
+                Text("在 QQ 私聊中发送：", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
+                SelectionContainer {
+                    Text(command, fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, color = colors.onSurface)
+                }
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(command))
+                    Toast.makeText(context, "已复制配对命令", Toast.LENGTH_SHORT).show()
+                }) { Text("复制配对命令") }
+            }
+            pairingFeedback?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, fontSize = 11.5.sp, lineHeight = 17.sp, color = colors.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("待确认的 QQ 身份", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
+                TextButton(onClick = { controller.refreshFromDisk() }) { Text("刷新") }
+            }
+            val pendingBindings = controller.state.identity.bindings.filter {
+                it.characterInstanceId == controller.state.characterInstanceId &&
+                    it.bindingStatus == HER_BINDING_PENDING_ACTIVATION &&
+                    controller.state.identity.channels.any { channel ->
+                        channel.id == it.channelId && channel.channelType == HER_CHANNEL_QQ_PRIVATE
+                    }
+            }
+            if (pendingBindings.isEmpty()) {
+                Text("没有待确认的 QQ 绑定。", fontSize = 11.5.sp, color = colors.onSurfaceVariant)
+            } else {
+                pendingBindings.forEach { binding ->
+                    val channel = controller.state.identity.channels.firstOrNull { it.id == binding.channelId }
+                    val masked = maskHerOpenId(channel?.externalAccountId.orEmpty())
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 6.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surfaceContainerLow.copy(alpha = 0.55f))
+                            .padding(10.dp)
+                    ) {
+                        Text("QQ 私聊身份（平台账号标识，已脱敏）", fontSize = 11.5.sp, color = colors.onSurfaceVariant)
+                        Text(masked, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.onSurface)
+                        Text(
+                            "目标：当前私人空间；配对码已验证（${binding.codeVerifiedAt ?: 0L}），等待本地业主确认。确认后才会授权私聊。",
+                            fontSize = 11.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { controller.confirmQqPendingBinding(binding.id) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("确认绑定") }
+                            TextButton(
+                                onClick = { controller.rejectQqPendingBinding(binding.id) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("拒绝") }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "只确认你本人刚用配对码验证的那个 QQ 账号。确认后，该 QQ 私聊才会进入同一私人空间并出现在聊天里；其他 QQ 账号仍被拒绝。",
+                fontSize = 11.sp, lineHeight = 17.sp, color = colors.onSurfaceVariant
             )
         }
         Text(

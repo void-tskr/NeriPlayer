@@ -37,6 +37,23 @@ internal const val HER_SAMPLE_CLASS_GROUP = "group"
 internal const val HER_SAMPLE_CLASS_UNKNOWN = "unknown"
 
 internal const val HER_LOCAL_EXTERNAL_ID = "local_device"
+internal const val HER_PAIRING_SESSION_OPEN = "open"
+internal const val HER_PAIRING_SESSION_CONSUMED = "consumed"
+internal const val HER_PAIRING_SESSION_EXPIRED = "expired"
+internal const val HER_PAIRING_SESSION_LOCKED = "locked"
+internal const val HER_PAIRING_SESSION_CANCELLED = "cancelled"
+internal const val HER_PAIRING_MAX_OPEN_SESSIONS = 3
+internal const val HER_PAIRING_MAX_CREATIONS_PER_HOUR = 5
+internal const val HER_PAIRING_TTL_MS = 10 * 60 * 1000L
+internal const val HER_PAIRING_CHANNEL_WINDOW_MS = 15 * 60 * 1000L
+internal const val HER_PAIRING_CHANNEL_MAX_FAILS = 10
+internal const val HER_PAIRING_CHANNEL_LOCK_MS = 30 * 60 * 1000L
+internal const val HER_PAIRING_GLOBAL_WINDOW_MS = 5 * 60 * 1000L
+internal const val HER_PAIRING_GLOBAL_MAX_FAILS = 100
+internal const val HER_PAIRING_GLOBAL_LOCK_MS = 5 * 60 * 1000L
+internal const val HER_QQ_PAIRING_VERIFICATION_METHOD = "pairing_code+local_owner_confirmation"
+internal const val HER_QQ_PAIRING_PENDING_METHOD = "pairing_code"
+
 
 internal data class HerUser(
     val id: String = newHerId("user"),

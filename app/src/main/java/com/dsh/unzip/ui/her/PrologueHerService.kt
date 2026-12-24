@@ -482,6 +482,36 @@ class PrologueHerService : Service() {
         }
         val receipt = state.qqInbox.firstOrNull { it.eventId == message.eventId }
         if (receipt == null || receipt.status == HER_QQ_INBOX_STATUS_COMPLETED) return
+        if (isHerQqPairCommand(message.content)) {
+            val local = localAccess()
+            if (local == null) {
+                markQqInboxFailure(message.eventId, "QQ pairing local owner unavailable", permanent = true)
+                return
+            }
+            val pairing = coordinator.redeemQqPairing(
+                access = local,
+                rawContent = message.content,
+                externalAccountId = message.openId,
+                now = System.currentTimeMillis()
+            )
+            when (pairing) {
+                is HerPairingRedeemOutcome.PendingActivation -> {
+                    // Pairing command is a binding transaction, not chat content or memory.
+                    coordinator.markQqInboxStatus(
+                        access = local,
+                        eventId = message.eventId,
+                        status = HER_QQ_INBOX_STATUS_COMPLETED,
+                        error = null
+                    )
+                }
+                is HerPairingRedeemOutcome.Rejected -> markQqInboxFailure(
+                    message.eventId,
+                    "QQ pairing rejected: ${pairing.reason}",
+                    permanent = true
+                )
+            }
+            return
+        }
         val access = (scopeResolver.resolve(
             state.characterInstanceId,
             HER_CHANNEL_QQ_PRIVATE,

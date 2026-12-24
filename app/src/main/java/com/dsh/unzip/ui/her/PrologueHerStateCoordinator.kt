@@ -162,6 +162,101 @@ internal class PrologueHerStateCoordinator(
         )
     }
 
+    private suspend fun <T> updatePairingInternal(
+        access: HerAccessContext,
+        reason: String,
+        failure: (String) -> T,
+        transform: (HerState) -> Pair<HerState, T>
+    ): T = mutex.withLock {
+        val read = loadLocked()
+        val current = state ?: return@withLock failure("state_unavailable")
+        managementAccessFailure(current, access, setOf(HER_ADMIN_MANAGE))?.let { result ->
+            return@withLock failure(
+                when (result) {
+                    is HerStateCommitResult.PermissionDenied -> result.reason
+                    is HerStateCommitResult.AccessStale -> result.reason
+                    else -> readFailureReason(result, read)
+                }
+            )
+        }
+        val pair = try {
+            transform(current)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return@withLock failure("transform_failed")
+        }
+        val transformed = pair.first
+        val outcome = pair.second
+        if (transformed == current) return@withLock outcome
+        val next = PrologueHerCognition.normalize(transformed)
+            .copy(stateRevision = current.stateRevision + 1)
+        val saved = withContext(NonCancellable) { storage.save(next) }
+        if (saved.isFailure) return@withLock failure("persist_failed")
+        state = next
+        loadResult = HerStateReadResult.Success(next)
+        outcome
+    }
+
+    private fun readFailureReason(result: HerStateCommitResult, read: HerStateReadResult): String = when (result) {
+        is HerStateCommitResult.PersistFailed -> "persist_failed"
+        is HerStateCommitResult.Unavailable -> "state_unavailable:" + (read::class.simpleName ?: "read")
+        else -> "failure"
+    }
+
+    /** Local owner creates a one-time QQ private pairing command; secret is returned once, never persisted. */
+    suspend fun createQqPairingSession(
+        access: HerAccessContext,
+        now: Long = System.currentTimeMillis()
+    ): HerPairingCreateOutcome = updatePairingInternal(
+        access = access,
+        reason = "qq.pairing.create",
+        failure = { HerPairingCreateOutcome.Rejected(it) }
+    ) { current ->
+        PrologueHerQqPairing.createSession(current, access, now)
+    }
+
+    /** QQ service consumes a `PAIR <sessionToken> <secretCode>` command from an unverified private sender. */
+    suspend fun redeemQqPairing(
+        access: HerAccessContext,
+        rawContent: String,
+        externalAccountId: String,
+        now: Long = System.currentTimeMillis()
+    ): HerPairingRedeemOutcome = updatePairingInternal(
+        access = access,
+        reason = "qq.pairing.redeem",
+        failure = { HerPairingRedeemOutcome.Rejected(it) }
+    ) { current ->
+        PrologueHerQqPairing.redeem(current, rawContent, externalAccountId, now)
+    }
+
+    /** Local owner confirms a pending QQ private binding after inspecting its masked channel identity. */
+    suspend fun confirmQqPendingBinding(
+        access: HerAccessContext,
+        bindingId: String,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = mutex.withLock {
+        val read = loadLocked()
+        val current = state ?: return@withLock HerStateCommitResult.Unavailable(read)
+        managementAccessFailure(current, access, setOf(HER_ADMIN_MANAGE))?.let { return@withLock it }
+        val (transformed, error) = PrologueHerQqPairing.confirm(current, access, bindingId, now)
+        if (error != null) return@withLock HerStateCommitResult.PermissionDenied(error)
+        if (transformed == current) {
+            return@withLock HerStateCommitResult.PermissionDenied("binding_not_pending_activation")
+        }
+        val next = PrologueHerCognition.normalize(transformed)
+            .copy(stateRevision = current.stateRevision + 1)
+        val saved = withContext(NonCancellable) { storage.save(next) }
+        if (saved.isFailure) {
+            return@withLock HerStateCommitResult.PersistFailed(
+                saved.exceptionOrNull() ?: IllegalStateException("state save failed")
+            )
+        }
+        state = next
+        loadResult = HerStateReadResult.Success(next)
+        HerStateCommitResult.Committed(next, next.stateRevision)
+    }
+
     suspend fun updateCharacterSamples(
         access: HerAccessContext,
         characterInstanceId: String,
