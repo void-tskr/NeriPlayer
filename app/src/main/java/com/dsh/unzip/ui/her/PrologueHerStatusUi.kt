@@ -386,6 +386,15 @@ private fun buildHealth(
     }
     val roleBudget = state.behavior.roleGlobalOutreachBudget
     val budgetUsed = roleBudget.globalOutreachCountToday + roleBudget.globalReservedCountToday
+    val activeGoal = scope.innerWorld.goals.filter { it.status == HerGoalStatus.ACTIVE }
+        .maxByOrNull { it.priority }
+    val pendingActions = state.behavior.intents.values.filter {
+        it.scopeId == scopeId && it.status !in setOf(
+            HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
+            HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
+        )
+    }
+    val lastAction = state.behavior.history.lastOrNull { it.scopeId == scopeId }
     val metrics = listOf(
         HerStatusMetricUi("精力", statusPercent(energy), energy, "认知投影能量（模拟）"),
         sleepiness,
@@ -406,6 +415,19 @@ private fun buildHealth(
         HerStatusMetricUi(
             "当前驱动力", frame?.primary?.ifBlank { "—" } ?: "—", null,
             "确定性 DriveFrame；不调用 LLM"
+        ),
+        HerStatusMetricUi(
+            "当前目标", activeGoal?.title?.take(14)?.ifBlank { "—" } ?: "无",
+            activeGoal?.priority?.coerceIn(0f, 1f), "InnerWorld ACTIVE Goal（Scope 私有）",
+            available = activeGoal != null
+        ),
+        HerStatusMetricUi(
+            "待执行行为", pendingActions.size.toString(), null,
+            pendingActions.firstOrNull()?.let { "${it.actionType} · ${it.status}" } ?: "当前无待执行 ActionIntent"
+        ),
+        HerStatusMetricUi(
+            "最近行为结果", lastAction?.finalStatus?.ifBlank { "—" } ?: "—", null,
+            lastAction?.let { "原因：${it.reasonCode.ifBlank { "无" }}" } ?: "暂无行为历史"
         ),
         HerStatusMetricUi(
             "UNKNOWN", unknownCount.toString(), null,

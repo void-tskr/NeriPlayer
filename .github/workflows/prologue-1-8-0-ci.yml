@@ -1,0 +1,92 @@
+name: Prologue 1.8.0 CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "targeted | build"
+        required: true
+        default: "targeted"
+        type: choice
+        options: [targeted, build]
+  push:
+    branches:
+      - feature/prologue-1.8.0-inner-motivation
+    paths:
+      - ".github/workflows/prologue-1-8-0-ci.yml"
+      - "app/src/main/java/com/dsh/unzip/ui/her/**"
+      - "app/src/test/java/com/dsh/unzip/ui/her/**"
+      - "app/build.gradle.kts"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: prologue-1-8-0-${{ github.ref }}-${{ github.event.inputs.mode || 'targeted' }}
+  cancel-in-progress: false
+
+jobs:
+  targeted:
+    if: ${{ github.event_name == 'push' || inputs.mode == 'targeted' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      ROBOLECTRIC_DEPENDENCY_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2/
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-android-sdks-v1-${{ hashFiles('gradle/libs.versions.toml', 'build-logic/convention/src/main/kotlin/Version.kt', '**/src/test/resources/robolectric.properties') }}
+          restore-keys: robolectric-android-sdks-v1-
+      - uses: ./.github/actions/android-ndk
+      - name: Prepare Gradle wrapper/mirror
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+      - name: Run focused 1.8 tests
+        run: ./gradlew :app:testDebugUnitTest --tests 'com.dsh.unzip.ui.her.PrologueHerMotivationEngineTest' --tests 'com.dsh.unzip.ui.her.PrologueHerBehaviorCoordinatorTest' --no-daemon --stacktrace
+      - name: Upload focused test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prologue-1.8.0-focused-tests
+          path: app/build/test-results/testDebugUnitTest/
+
+  build:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'build' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ROBOLECTRIC_DEPENDENCY_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2/
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: ./.github/actions/android-ndk
+      - name: Prepare Gradle wrapper/mirror
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+      - name: Build debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: prologue-1.8.0-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
