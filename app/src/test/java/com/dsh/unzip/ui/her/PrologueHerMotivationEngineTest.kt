@@ -465,4 +465,112 @@ class PrologueHerMotivationEngineTest {
         )
     }
 
+
+    @Test
+    fun `erasure clears 1_8 desire intention action message and outbox references`() {
+        val scope = "scope-erase"
+        val desire = HerDesire(
+            id = "desire-erase",
+            scopeId = scope,
+            proposition = "被擦除的来源",
+            normalizedKey = "被擦除的来源",
+            intensity = 0.6f,
+            status = HerDesireStatus.ACTIVE,
+            evidence = listOf(HerDesireEvidence(
+                id = "evidence-erase",
+                sourceType = "MESSAGE",
+                sourceId = "msg-erased",
+                scopeId = scope,
+                observedAt = base,
+                weight = 1f,
+                fingerprint = "被擦除的来源"
+            )),
+            createdAt = base,
+            lastDecayAt = base,
+            revision = 1L
+        )
+        val intention = HerIntention(
+            id = "intention-erase",
+            scopeId = scope,
+            summary = "被擦除的意图",
+            normalizedTopicKey = "被擦除的意图",
+            sourceDesireId = desire.id,
+            evidenceIds = listOf("msg-erased"),
+            status = HER_INTENTION_STATUS_ACTION_PENDING,
+            linkedActionIntentId = "action-erase",
+            createdAt = base,
+            updatedAt = base,
+            revision = 1L
+        )
+        val action = HerActionIntent(
+            id = "action-erase",
+            scopeId = scope,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_SCHEDULED,
+            sourceIntentionId = intention.id,
+            sourceDesireId = desire.id,
+            evidenceIds = listOf("msg-erased"),
+            summary = "被擦除的行动",
+            generatedContent = "敏感内容",
+            createdAt = base,
+            updatedAt = base,
+            revision = 1L,
+            delivery = HerActionDeliveryRef(localMessageId = "msg-action-erase")
+        )
+        val message = HerChatMessage(
+            id = "msg-action-erase",
+            role = "assistant",
+            content = "敏感主动消息",
+            scopeId = scope,
+            deliveryStatus = HerChatMessageDeliveryStatus.PENDING_SEND,
+            createdAt = base
+        )
+        val outbox = HerQqOutboxRecord(
+            id = "outbox-erase",
+            idempotencyKey = "outbox-erase",
+            targetKind = HER_QQ_KIND_PRIVATE,
+            targetId = "open-1",
+            content = "敏感主动消息",
+            status = HER_QQ_OUTBOX_STATUS_PENDING,
+            sourceActionIntentId = action.id
+        )
+        val state = HerState().copy(
+            motivation = HerState().motivation.copy(
+                desires = listOf(desire),
+                intentions = listOf(intention)
+            ),
+            behavior = HerState().behavior.copy(
+                intents = mapOf(action.id to action)
+            ),
+            messages = listOf(message),
+            qqOutbox = listOf(outbox)
+        )
+        val cleaned = PrologueHerMotivationEngine.eraseReferences(
+            state = state,
+            scopeId = scope,
+            sourceIds = setOf("msg-erased"),
+            removedMemoryIds = emptySet(),
+            removedEventIds = emptySet(),
+            now = base + 1_000L
+        )
+        val cleanedDesire = cleaned.motivation.desires.single()
+        assertEquals(HerDesireStatus.EXPIRED, cleanedDesire.status)
+        assertTrue(cleanedDesire.evidence.isEmpty())
+        assertEquals(0f, cleanedDesire.intensity, 0.0001f)
+        val cleanedIntention = cleaned.motivation.intentions.single()
+        assertEquals(HER_INTENTION_STATUS_ABANDONED, cleanedIntention.status)
+        assertTrue(cleanedIntention.summary.isEmpty())
+        assertNull(cleanedIntention.linkedActionIntentId)
+        val cleanedAction = cleaned.behavior.intents.getValue(action.id)
+        assertEquals(HER_ACTION_STATUS_CANCELLED, cleanedAction.status)
+        assertTrue(cleanedAction.generatedContent.isEmpty())
+        assertTrue(cleanedAction.evidenceIds.isEmpty())
+        val cleanedMessage = cleaned.messages.single()
+        assertEquals("", cleanedMessage.content)
+        assertEquals(HerChatMessageDeliveryStatus.ERASED, cleanedMessage.deliveryStatus)
+        val cleanedOutbox = cleaned.qqOutbox.single()
+        assertEquals(HER_QQ_OUTBOX_STATUS_FAILED, cleanedOutbox.status)
+        assertEquals("", cleanedOutbox.content)
+    }
+
 }
