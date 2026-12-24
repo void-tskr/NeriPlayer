@@ -73,7 +73,11 @@ internal data class HerQqOutboxRecord(
     val sourceEventId: String? = null,
     val messageSeq: Int = 1,
     val nextAttemptAt: Long? = null,
-    val error: String? = null
+    val error: String? = null,
+    /** 1.8 linkage to the authoritative ActionIntent; null for legacy/reactive replies. */
+    val sourceActionIntentId: String? = null,
+    val dispatchStartedAt: Long? = null,
+    val transportEligibleAt: Long? = null
 )
 
 internal data class HerQqGatewaySession(

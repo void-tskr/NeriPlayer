@@ -1,0 +1,216 @@
+package com.dsh.unzip.ui.her
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+
+class PrologueHerBehaviorCoordinatorTest {
+    private val base = 1_800_000_000_000L
+
+    @Test
+    fun `tick generates submits and dispatches local notification with real budget and message states`() = runTest {
+        val storage = FakeStorage(PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState()))
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        coordinator.updateSettings(access, "test") {
+            it.copy(
+                activeEnabled = true,
+                activeIntervalMinutes = 60,
+                activeQuietStart = 0,
+                activeQuietEnd = 0
+            )
+        }
+        coordinator.setBehaviorEnabled(access, true, base)
+        coordinator.updateWithAccess(access, reason = "seed-message") { state, current ->
+            state.withMessage(HerChatMessage(
+                role = "user",
+                content = "今天想聊聊音乐",
+                createdAt = base - 2 * 3_600_000L,
+                scopeId = current.scopeId.orEmpty(),
+                channelId = current.channelId,
+                conversationId = current.conversationId ?: current.channelId
+            ))
+        }
+        val tick = coordinator.tickMotivation(access, base)
+        assertTrue(tick is HerStateCommitResult.Committed)
+        var state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val scheduled = state.behavior.intents.values.single {
+            it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE && it.status == HER_ACTION_STATUS_SCHEDULED
+        }
+        assertTrue(state.motivation.desires.any { it.scopeId == scheduled.scopeId })
+        assertNotNull(state.motivation.lastDriveFrame)
+
+        assertTrue(coordinator.beginMotivationGeneration(access, scheduled.id, base) is HerStateCommitResult.Committed)
+        assertTrue(coordinator.completeMotivationGeneration(access, scheduled.id, "今天听到一段旋律，忽然想起你。", base) is HerStateCommitResult.Committed)
+        assertTrue(coordinator.submitMotivationIntent(access, scheduled.id, base) is HerStateCommitResult.Committed)
+        state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        var action = state.behavior.intents[scheduled.id]!!
+        assertEquals(HER_ACTION_STATUS_SUBMITTED, action.status)
+        assertEquals(HER_DELIVERY_QUEUED, action.deliveryState)
+        assertEquals(1, state.behavior.roleGlobalOutreachBudget.globalReservedCountToday)
+        val hidden = state.messages.single { it.id == action.delivery.localMessageId }
+        assertEquals(HerChatMessageDeliveryStatus.PENDING_SEND, hidden.deliveryStatus)
+        assertFalse(PrologueHerMotivationEngine.isVisibleChatMessage(hidden.deliveryStatus))
+
+        val gate = coordinator.beginLocalMotivationDispatch(access, scheduled.id, base)
+        assertTrue(gate is HerBehaviorDispatchGate.Started)
+        state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        action = state.behavior.intents[scheduled.id]!!
+        assertEquals(HER_ACTION_STATUS_PROCESSING, action.status)
+        assertEquals(1, state.behavior.roleGlobalOutreachBudget.globalOutreachCountToday)
+        assertEquals(0, state.behavior.roleGlobalOutreachBudget.globalReservedCountToday)
+        val sending = state.messages.single { it.id == action.delivery.localMessageId }
+        assertEquals(HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED, sending.deliveryStatus)
+        assertFalse(PrologueHerMotivationEngine.isVisibleChatMessage(sending.deliveryStatus))
+
+        assertTrue(coordinator.completeLocalMotivationNotification(access, scheduled.id, true, "host_accepted", base + 1_000L) is HerStateCommitResult.Committed)
+        state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        action = state.behavior.intents[scheduled.id]!!
+        assertEquals(HER_ACTION_STATUS_COMPLETED, action.status)
+        assertEquals(HER_DELIVERY_LOCAL_POSTED, action.deliveryState)
+        val sent = state.messages.single { it.id == action.delivery.localMessageId }
+        assertEquals(HerChatMessageDeliveryStatus.SENT, sent.deliveryStatus)
+        assertTrue(PrologueHerMotivationEngine.isVisibleChatMessage(sent.deliveryStatus))
+        val intention = state.motivation.intentions.single { it.id == action.sourceIntentionId }
+        assertEquals(HER_INTENTION_STATUS_COMPLETED, intention.status)
+    }
+
+    @Test
+    fun `concurrent two-scope submit cannot exceed one role-global slot`() = runTest {
+        val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val scopeA = initial.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val ownerId = initial.identity.ownerUserId!!
+        val scopeB = HerScope(
+            id = "scope-b",
+            type = HER_SCOPE_TYPE_PRIVATE,
+            characterInstanceId = initial.characterInstanceId,
+            ownerUserId = ownerId,
+            createdAt = base,
+            updatedAt = base
+        )
+        val channelB = HerChannel(
+            id = "chan-b",
+            characterInstanceId = initial.characterInstanceId,
+            channelType = HER_CHANNEL_LOCAL,
+            externalAccountId = "local-b",
+            createdAt = base,
+            updatedAt = base
+        )
+        val bindingB = HerChannelBinding(
+            id = "bind-b",
+            channelId = channelB.id,
+            characterInstanceId = initial.characterInstanceId,
+            scopeId = scopeB.id,
+            userId = ownerId,
+            bindingStatus = HER_BINDING_ACTIVE,
+            verificationMethod = "test",
+            verifiedAt = base,
+            verifiedBy = ownerId,
+            permissionVersion = 1L
+        )
+        val bindingA = initial.identity.bindings.first { it.scopeId == scopeA.id && it.bindingStatus == HER_BINDING_ACTIVE }
+        val storage = FakeStorage(initial)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        var access = localAccess(coordinator)
+        val seeded = initial.copy(
+            identity = initial.identity.copy(
+                scopes = initial.identity.scopes + scopeB,
+                channels = initial.identity.channels + channelB,
+                bindings = initial.identity.bindings + bindingB
+            ),
+            settings = initial.settings.copy(
+                behaviorEnabled = true,
+                activeEnabled = true,
+                activeIntervalMinutes = 15,
+                activeQuietStart = 0,
+                activeQuietEnd = 0,
+                globalDailyLimit = 1,
+                localNotificationDailyLimit = 5,
+                qqPrivateDailyLimit = 2
+            ),
+            behavior = initial.behavior.copy(migrationState = HerBehaviorMigrationState.CONFIRMED)
+        )
+        assertTrue(coordinator.replace(access, "seed-scopes", seeded) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        val state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val a = HerActionIntent(
+            id = "act-a",
+            scopeId = scopeA.id,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_READY,
+            targetKind = "local",
+            targetBindingId = bindingA.id,
+            targetChannel = HER_CHANNEL_LOCAL,
+            summary = "A",
+            generatedContent = "来自 A 的消息",
+            createdAt = base,
+            updatedAt = base,
+            expiresAt = base + 86_400_000L,
+            idempotencyKey = "a",
+            revision = 1L
+        )
+        val b = HerActionIntent(
+            id = "act-b",
+            scopeId = scopeB.id,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_READY,
+            targetKind = "local",
+            targetBindingId = bindingB.id,
+            targetChannel = HER_CHANNEL_LOCAL,
+            summary = "B",
+            generatedContent = "来自 B 的消息",
+            createdAt = base,
+            updatedAt = base,
+            expiresAt = base + 86_400_000L,
+            idempotencyKey = "b",
+            revision = 1L
+        )
+        assertTrue(coordinator.replace(
+            access, "seed-actions",
+            state.copy(behavior = state.behavior.copy(intents = mapOf(a.id to a, b.id to b)))
+        ) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        val results = listOf(a.id, b.id).map { id ->
+            async { coordinator.submitMotivationIntent(access, id, base) }
+        }.awaitAll()
+        assertTrue(results.all { it is HerStateCommitResult.Committed })
+        val latest = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertEquals(1, latest.behavior.roleGlobalOutreachBudget.globalReservedCountToday)
+        assertEquals(1L, latest.behavior.roleGlobalOutreachBudget.globalOutreachCountToday.toLong() + latest.behavior.roleGlobalOutreachBudget.globalReservedCountToday.toLong())
+        val submitted = latest.behavior.intents.values.filter { it.status == HER_ACTION_STATUS_SUBMITTED }
+        val blocked = latest.behavior.intents.values.filter { it.status == HER_ACTION_STATUS_READY }
+        assertEquals(1, submitted.size)
+        assertEquals(1, blocked.size)
+        assertEquals(1, latest.messages.count { it.deliveryStatus == HerChatMessageDeliveryStatus.PENDING_SEND })
+    }
+
+    private suspend fun localAccess(coordinator: PrologueHerStateCoordinator): HerAccessContext {
+        val state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        return (PrologueHerScopeResolver(coordinator).resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+    }
+
+    private class FakeStorage(
+        initial: HerState = HerState(),
+        private val failSave: Boolean = false
+    ) : HerStateStorage {
+        var savedState: HerState? = null
+        override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(initial)
+        override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
+        override suspend fun save(state: HerState): Result<Unit> {
+            if (failSave) return Result.failure(IOException("injected save failure"))
+            savedState = state
+            return Result.success(Unit)
+        }
+    }
+}

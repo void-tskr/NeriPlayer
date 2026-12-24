@@ -138,7 +138,15 @@ internal object PrologueHerMemoryErasure {
                 } + tombstone
                 ).takeLast(200)
         )
-        return PrologueHerCognition.eraseReferences(cleaned, tombstone)
+        val motivationCleaned = PrologueHerMotivationEngine.eraseReferences(
+            state = cleaned,
+            scopeId = scopeId,
+            sourceIds = sourceMessageIdsSet,
+            removedMemoryIds = removedMemoryIds,
+            removedEventIds = removedEventIds,
+            now = now
+        )
+        return PrologueHerCognition.eraseReferences(motivationCleaned, tombstone)
     }
 
     suspend fun cleanup(

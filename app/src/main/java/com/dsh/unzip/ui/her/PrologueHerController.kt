@@ -611,6 +611,19 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
+    fun setBehaviorEnabled(enabled: Boolean) {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主管理权限不可用"))
+                return@launch
+            }
+            val result = coordinator.setBehaviorEnabled(access, enabled, System.currentTimeMillis())
+            handleCommitResult(result)
+            if (result is HerStateCommitResult.Committed) syncService(reloadQq = true)
+        }
+    }
+
     fun saveSettings(settings: HerSettings) {
         scope.launch {
             val access = localAccess()

@@ -984,7 +984,7 @@ private fun HerSettingsTab(
                 HerSettingRow(
                     icon = Icons.Outlined.Notifications,
                     title = "主动提醒",
-                    subtitle = "久未联系时主动找你 · 序内通知 / QQ",
+                    subtitle = "本地通知通道权限 · 1.8 主动联系由行为系统统一治理",
                     onClick = {
                         val enable = !state.settings.activeEnabled
                         controller.saveSettings(
@@ -1010,8 +1010,20 @@ private fun HerSettingsTab(
                 )
                 HerSettingRow(
                     icon = Icons.Outlined.Notifications,
+                    title = "自主行为",
+                    subtitle = if (state.settings.behaviorEnabled) "已开启 · 角色级动机/预算/UNKNOWN 治理" else "已关闭 · 内部动机仍可形成，不外联/不调用行为模型",
+                    onClick = { controller.setBehaviorEnabled(!state.settings.behaviorEnabled) },
+                    trailing = {
+                        Switch(
+                            checked = state.settings.behaviorEnabled,
+                            onCheckedChange = { controller.setBehaviorEnabled(it) }
+                        )
+                    }
+                )
+                HerSettingRow(
+                    icon = Icons.Outlined.Notifications,
                     title = "提醒频率",
-                    subtitle = "每 ${if (state.settings.activeIntervalMinutes % 60 == 0) "${state.settings.activeIntervalMinutes / 60} 小时" else "${state.settings.activeIntervalMinutes} 分钟"} · 每日 ${state.settings.activeDailyLimit} 次 · 免打扰 ${state.settings.activeQuietStart}:00–${state.settings.activeQuietEnd}:00",
+                    subtitle = "角色级每日 ${state.settings.globalDailyLimit} 次（所有 Scope/通道共用）· 本地 ${state.settings.localNotificationDailyLimit} / QQ ${state.settings.qqPrivateDailyLimit} · 间隔 ${state.settings.activeIntervalMinutes} 分钟 · 免打扰 ${state.settings.activeQuietStart}:00–${state.settings.activeQuietEnd}:00",
                     onClick = { onOpenSubpage("active") }
                 )
                 HerSettingRow(

@@ -2,8 +2,10 @@ package com.dsh.unzip.ui.her
 
 import java.util.UUID
 
-internal const val HER_SCHEMA_VERSION = 11
+internal const val HER_SCHEMA_VERSION = 12
+internal const val HER_INNER_MOTIVATION_MIGRATION_SCHEMA_VERSION = 12
 internal const val HER_INNER_WORLD_MIGRATION_SCHEMA_VERSION = 11
+internal const val HER_MOTIVATION_MIGRATION_SCHEMA_VERSION = 12
 internal const val HER_COGNITION_PROVENANCE_SCHEMA_VERSION = 10
 internal const val HER_STAGE3A_SCHEMA_VERSION = 4
 internal const val HER_STAGE3B_SCHEMA_VERSION = 5
@@ -82,7 +84,13 @@ internal data class HerChatMessage(
     val conversationId: String = "",
     val provenanceStatus: String = HER_PROVENANCE_UNKNOWN,
     /** QQ platform message id, used only for idempotent receive processing. */
-    val externalMessageId: String? = null
+    val externalMessageId: String? = null,
+    /** 1.8 proactive delivery state; ordinary/legacy messages remain NORMAL. */
+    val deliveryStatus: HerChatMessageDeliveryStatus = HerChatMessageDeliveryStatus.NORMAL,
+    val sourceActionIntentId: String? = null,
+    val outboxId: String? = null,
+    val deliveryUpdatedAt: Long? = null,
+    val deliveryDetailCode: String = ""
 )
 
 internal data class HerMemory(
@@ -367,6 +375,17 @@ internal data class HerSettings(
     val activeIntervalMinutes: Int = 360,
     val activeQuietStart: Int = 23,
     val activeQuietEnd: Int = 8,
+    /** 1.8 autonomous behavior safety master switch; true only after explicit confirmation. */
+    val behaviorEnabled: Boolean = false,
+    /** Independent model generation quota; never part of outreach daily budget. */
+    val behaviorDailyGenerationLimit: Int = HER_BEHAVIOR_DEFAULT_GENERATION_LIMIT,
+    /** Role-level daily proactive-contact limit shared by all private Scopes/channels. */
+    val globalDailyLimit: Int = HER_BEHAVIOR_DEFAULT_GLOBAL_LIMIT,
+    /** Per-Scope channel limits; the role-level global limit remains authoritative. */
+    val localNotificationDailyLimit: Int = HER_BEHAVIOR_DEFAULT_LOCAL_LIMIT,
+    val qqPrivateDailyLimit: Int = HER_BEHAVIOR_DEFAULT_QQ_LIMIT,
+    val localNotificationCooldownMinutes: Int? = null,
+    val qqPrivateCooldownMinutes: Int? = null,
     /** 常驻服务开关：QQ / 主动提醒需要 */
     val backgroundEnabled: Boolean = false,
     /** 调试日志与样本注入测试模式；默认关闭，不改变正式聊天行为。 */
@@ -412,6 +431,12 @@ internal data class HerState(
     val dynamicState: HerDynamicState = HerDynamicState(),
     /** 1.7.0 multi-dimensional emotion / neurochem / psyche / self cognition state. */
     val cognition: HerCognitionState = HerCognitionState(),
+    /** 1.8 character-level body sleep pressure and bounded sleep episodes. */
+    val characterBody: HerCharacterBodyState = HerCharacterBodyState(),
+    /** 1.8 Scope-local motivation (desire/boredom/novelty/intention) and drive frames. */
+    val motivation: HerMotivationState = HerMotivationState(),
+    /** 1.8 behavior governance: role-level outreach budget, per-Scope channels, intents. */
+    val behavior: HerBehaviorState = HerBehaviorState(),
     val events: List<HerEvent> = emptyList(),
     val reflections: List<HerReflection> = emptyList(),
     val dialogueSamples: List<HerDialogueSample> = emptyList(),

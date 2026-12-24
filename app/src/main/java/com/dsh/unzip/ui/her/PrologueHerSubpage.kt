@@ -1488,7 +1488,9 @@ private fun HerActivePage(controller: PrologueHerController) {
     var intervalMinutes by rememberSaveable {
         mutableIntStateOf(settings.activeIntervalMinutes.coerceAtLeast(15))
     }
-    var dailyLimit by rememberSaveable { mutableIntStateOf(settings.activeDailyLimit) }
+    var globalLimit by rememberSaveable { mutableIntStateOf(settings.globalDailyLimit) }
+    var localLimit by rememberSaveable { mutableIntStateOf(settings.localNotificationDailyLimit) }
+    var qqLimit by rememberSaveable { mutableIntStateOf(settings.qqPrivateDailyLimit) }
     var quietStart by rememberSaveable { mutableIntStateOf(settings.activeQuietStart) }
     var quietEnd by rememberSaveable { mutableIntStateOf(settings.activeQuietEnd) }
     Column(
@@ -1503,7 +1505,7 @@ private fun HerActivePage(controller: PrologueHerController) {
             Text("主动提醒节奏", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-                "只有「主动提醒」和「保持在线」都开着时才会生效。",
+                "「自主行为」是安全总开关；本地通知/QQ 通道仍需各自权限、窗口与预算。",
                 fontSize = 11.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1519,13 +1521,32 @@ private fun HerActivePage(controller: PrologueHerController) {
             )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
-                value = dailyLimit.toString(),
-                onValueChange = { dailyLimit = it.filter(Char::isDigit).toIntOrNull() ?: 1 },
+                value = globalLimit.toString(),
+                onValueChange = { globalLimit = it.filter(Char::isDigit).toIntOrNull() ?: 1 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("每日上限（次，1–50）") },
+                label = { Text("角色级每日上限（次，1–50，所有 Scope/通道共用）") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
             )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = localLimit.toString(),
+                    onValueChange = { localLimit = it.filter(Char::isDigit).toIntOrNull() ?: 1 },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("本地通道上限") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+                OutlinedTextField(
+                    value = qqLimit.toString(),
+                    onValueChange = { qqLimit = it.filter(Char::isDigit).toIntOrNull() ?: 1 },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("QQ 通道上限") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -1551,7 +1572,9 @@ private fun HerActivePage(controller: PrologueHerController) {
                     controller.saveSettings(
                         controller.state.settings.copy(
                             activeIntervalMinutes = intervalMinutes.coerceIn(15, 24 * 60),
-                            activeDailyLimit = dailyLimit.coerceIn(1, 50),
+                            globalDailyLimit = globalLimit.coerceIn(1, 50),
+                            localNotificationDailyLimit = localLimit.coerceIn(1, 50),
+                            qqPrivateDailyLimit = qqLimit.coerceIn(1, 50),
                             activeQuietStart = quietStart.coerceIn(0, 23),
                             activeQuietEnd = quietEnd.coerceIn(0, 23)
                         )

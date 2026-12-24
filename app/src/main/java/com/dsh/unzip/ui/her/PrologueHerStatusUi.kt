@@ -350,6 +350,7 @@ private fun statusRecentFeeling(
 }
 
 private fun buildHealth(
+    state: HerState,
     scope: HerCognitionScopeState?,
     projection: HerCognitionProjection?,
     now: Long
@@ -362,15 +363,58 @@ private fun buildHealth(
     val emotion = scope.emotion
     val baseline = 0.5f * emotion.drift
     val shift = (emotion.mood - baseline).coerceIn(-1f, 1f)
-    val sleepiness = HerStatusMetricUi(
-        label = "困意", value = "—", fraction = null,
-        note = "当前 1.7 模型没有困意/睡眠压力字段", available = false
+    val sleep = state.characterBody.sleep
+    val hasSleep = sleep.lastAdvancedAt > 0L
+    val pressure = sleep.pressure.toFloat().coerceIn(0f, 1f)
+    val sleepiness = if (hasSleep) HerStatusMetricUi(
+        label = "困意压力", value = statusPercent(pressure), fraction = pressure,
+        note = "1.8 连续时间 SleepPressure 模型；清醒积累/睡眠恢复"
+    ) else HerStatusMetricUi(
+        label = "困意压力", value = "—", fraction = null,
+        note = "尚无 1.8 睡眠压力推进记录", available = false
     )
+    val scopeId = scope.scopeId
+    val activeDesires = state.motivation.desires.filter {
+        it.scopeId == scopeId && it.status == HerDesireStatus.ACTIVE
+    }
+    val topDesire = activeDesires.maxByOrNull { it.intensity }
+    val boredom = state.motivation.boredom[scopeId]
+    val novelty = state.motivation.novelty[scopeId]
+    val frame = state.motivation.lastDriveFrame?.takeIf { it.scopeId == scopeId }
+    val unknownCount = state.behavior.intents.values.count {
+        it.scopeId == scopeId && it.status == HER_ACTION_STATUS_UNKNOWN
+    }
+    val roleBudget = state.behavior.roleGlobalOutreachBudget
+    val budgetUsed = roleBudget.globalOutreachCountToday + roleBudget.globalReservedCountToday
     val metrics = listOf(
         HerStatusMetricUi("精力", statusPercent(energy), energy, "认知投影能量（模拟）"),
         sleepiness,
         HerStatusMetricUi("疲劳", statusPercent(fatigue), fatigue, "1 - 内在能量（推导）"),
-        HerStatusMetricUi("心境变化", statusSigned(shift), null, "当前心境 - 长期基线 0.5×drift")
+        HerStatusMetricUi("心境变化", statusSigned(shift), null, "当前心境 - 长期基线 0.5×drift"),
+        HerStatusMetricUi(
+            "主要欲望", topDesire?.proposition?.take(14)?.ifBlank { "—" } ?: "无",
+            topDesire?.intensity?.coerceIn(0f, 1f), "当前 Scope 的 ACTIVE Desire 拉力（真实证据形成）"
+        ),
+        HerStatusMetricUi(
+            "无聊", boredom?.let { statusPercent(it.level.toFloat()) } ?: "—",
+            boredom?.level?.toFloat()?.coerceIn(0f, 1f), "真实时间/投入积累；睡眠期间不累积"
+        ),
+        HerStatusMetricUi(
+            "新奇", novelty?.let { statusPercent(it.level.toFloat()) } ?: "—",
+            novelty?.level?.toFloat()?.coerceIn(0f, 1f), "去重刺激与衰减后的 Novelty"
+        ),
+        HerStatusMetricUi(
+            "当前驱动力", frame?.primary?.ifBlank { "—" } ?: "—", null,
+            "确定性 DriveFrame；不调用 LLM"
+        ),
+        HerStatusMetricUi(
+            "UNKNOWN", unknownCount.toString(), null,
+            "结果未确认的 Action；不自动重发/不伪造成功或失败"
+        ),
+        HerStatusMetricUi(
+            "角色全局预算", "$budgetUsed/${roleBudget.globalDailyLimit}", null,
+            "跨所有私人 Scope/通道共用；每 Scope 另有通道预算"
+        )
     )
     val ordered = emotion.dims.keys + emotion.fastDims.keys
     val emotions = ordered.distinct()
@@ -403,6 +447,14 @@ private fun buildHealth(
             "设备本地时钟，用于阶段标签，不是模型生理指标"
         ),
         HerStatusMetricUi(
+            "睡眠状态", if (hasSleep) (if (sleep.mode == HerSleepMode.ASLEEP) "睡眠中" else "清醒") else "未记录",
+            null, "角色级 SleepPressure 状态（不是锁屏/后台）"
+        ),
+        HerStatusMetricUi(
+            "最近醒来", sleep.lastWakeAt?.let { statusTime(it) } ?: "未记录",
+            null, "最近一次显式/策略唤醒时间"
+        ),
+        HerStatusMetricUi(
             "最近休息", if (lastSleep != null && lastSleep > 0L) statusTime(lastSleep) else "未记录",
             null, "认知状态中记录的最近一次 Sleep 维护时间"
         ),
@@ -414,15 +466,13 @@ private fun buildHealth(
         HerStatusMetricUi(
             "脑力疲劳", statusPercent(fatigue), fatigue, "与内部能量同一推导来源"
         ),
-        HerStatusMetricUi(
-            "困意", "—", null, "当前模型未提供该字段", available = false
-        )
+        sleepiness
     )
     val detailLines = listOf(
         "内在能量：${statusPercent(energy)}（ruminationLoad=${statusDecimal(emotion.ruminationLoad)}，未消化情绪=${statusDecimal(emotion.pent.values.sum())}）",
         "心境：${statusDecimal(emotion.mood)}，长期漂移 drift=${statusDecimal(emotion.drift)}，基线=${statusDecimal(baseline)}",
         "情绪维度：${emotions.size} 个（当前 / 快速变化 / 持续余波在展开页逐项显示）",
-        "未记录字段：困意/睡眠压力、真实生理读数；页面不会伪造这些数据"
+        "1.8 真实状态：SleepPressure=${if (hasSleep) statusPercent(pressure) else "未记录"}，主要驱动力=${frame?.primary ?: "未记录"}，UNKNOWN=$unknownCount，角色级预算=$budgetUsed/${roleBudget.globalDailyLimit}；不伪造真实生理/用户已读数据"
     )
     return HerStatusHealthUi(
         available = true,
@@ -800,9 +850,12 @@ internal fun buildHerStatusCenterUi(
     val activeIds = activeMemories.mapTo(HashSet()) { it.id }
     val graphNodes = ownGraph?.nodes?.count { it.memoryId in activeIds } ?: 0
     val recentFeeling = statusRecentFeeling(state, safeAccess, scopeId, now)
+    val sleepModeLabel = if (state.characterBody.sleep.lastAdvancedAt > 0L) {
+        if (state.characterBody.sleep.mode == HerSleepMode.ASLEEP) "睡眠中" else "清醒"
+    } else "未记录"
     val left = HerStatusLeftUi(
         accessDenied = false,
-        activityLabel = "醒着",
+        activityLabel = sleepModeLabel,
         headline = if (projection != null) statusMoodHeadline(projection.moodLabel) else "此刻安静",
         description = statusEmotionDescription(scope, projection),
         recentFeeling = recentFeeling,
@@ -811,7 +864,7 @@ internal fun buildHerStatusCenterUi(
         thoughtCount = null,
         statsNote = "当前 Scope 的有效记忆与 MemoryGraph 节点"
     )
-    val health = buildHealth(scope, projection, now)
+    val health = buildHealth(state, scope, projection, now)
     val brain = buildBrain(state, safeAccess, scopeId, scope, projection, now)
     val selfUi = buildSelf(state, safeAccess, scopeId, scope, now)
     val kinds = activeMemories.groupingBy { it.kind }.eachCount().toList()

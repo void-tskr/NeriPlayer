@@ -285,7 +285,9 @@ internal object PrologueHerExportMapper {
             data = HerExportData(
                 persona = state.persona,
                 scopes = knownScopes,
-                messages = state.messages.map {
+                messages = state.messages.filter {
+                    PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus)
+                }.map {
                     HerExportMessage(
                         id = it.id,
                         role = it.role,
@@ -523,7 +525,7 @@ internal object PrologueHerExportMapper {
     fun fromExport(file: HerExportFile, targetState: HerState? = null): HerState {
         check(file.exportVersion <= HER_EXPORT_VERSION) { "unsupported export version" }
         val legacy = file.exportVersion < HER_EXPORT_SCOPE_MAPPING_VERSION || file.data.scopes.isNullOrEmpty()
-        val seed = (targetState ?: PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())).copy(
+        val importedSeed = (targetState ?: PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())).copy(
             schemaVersion = HER_SCHEMA_VERSION,
             legacyMigrationVersion = HER_LEGACY_MIGRATION_VERSION,
             persona = file.data.persona,
@@ -537,6 +539,22 @@ internal object PrologueHerExportMapper {
                 activeQuietEnd = file.data.settings.activeQuietEnd,
                 backgroundEnabled = file.data.settings.backgroundEnabled
             )
+        )
+        val seed = importedSeed.copy(
+            characterBody = HerCharacterBodyState(
+                sleep = HerSleepPressureState(lastAdvancedAt = System.currentTimeMillis())
+            ),
+            motivation = HerMotivationState(),
+            behavior = HerBehaviorState(migrationState = HerBehaviorMigrationState.FRESH),
+            messages = importedSeed.messages.map {
+                it.copy(
+                    deliveryStatus = HerChatMessageDeliveryStatus.NORMAL,
+                    sourceActionIntentId = null,
+                    outboxId = null,
+                    deliveryUpdatedAt = null,
+                    deliveryDetailCode = ""
+                )
+            }
         )
         val localChannel = seed.identity.channels.firstOrNull { it.channelType == HER_CHANNEL_LOCAL }
             ?: error("target identity has no local channel")

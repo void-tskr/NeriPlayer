@@ -948,6 +948,19 @@ class PrologueHerService : Service() {
             return null
         }
         val record = claim.record ?: return null
+        val gate = coordinator.beginMotivationDispatch(
+            access = access,
+            outboxId = id,
+            now = System.currentTimeMillis()
+        )
+        when (gate) {
+            HerBehaviorDispatchGate.Started, HerBehaviorDispatchGate.NotManaged -> Unit
+            is HerBehaviorDispatchGate.Deferred -> {
+                scheduleReliabilityScan((gate.nextAt - System.currentTimeMillis()).coerceAtLeast(1_000L))
+                return null
+            }
+            is HerBehaviorDispatchGate.Denied -> return null
+        }
         val client = qqClients.current
         val result = if (client == null) {
             QqSendResult(QqSendOutcome.RETRYABLE, detail = "QQ client unavailable")
@@ -1504,7 +1517,7 @@ class PrologueHerService : Service() {
             return
         }
         maybeAutoDiary(state, secrets)
-        maybeProactive(state, secrets)
+        runMotivationRuntime(state, secrets)
         scanQqReliability()
     }
 
@@ -1569,120 +1582,94 @@ class PrologueHerService : Service() {
         }
     }
 
-    private suspend fun maybeProactive(state: HerState, secrets: HerSecrets) {
-        if (!state.settings.activeEnabled) return
-        if (!PrologueHerAi.isConfigured(state)) return
-        val now = java.time.ZonedDateTime.now()
-        if (isQuietHour(now.hour, state.settings.activeQuietStart, state.settings.activeQuietEnd)) return
-        val today = now.toLocalDate().toString()
-        val count = if (prefs.getString(KEY_PROACTIVE_DATE, null) == today) {
-            prefs.getInt(KEY_PROACTIVE_COUNT, 0)
-        } else 0
-        val limit = state.settings.activeDailyLimit.coerceIn(1, 50)
-        if (count >= limit) return
-        val intervalMs = state.settings.activeIntervalMinutes
-            .coerceIn(15, 24 * 60) * 60_000L
-        val lastMessageAt = state.messages.lastOrNull()?.createdAt ?: 0L
-        if (System.currentTimeMillis() - lastMessageAt < intervalMs) return
-        val lastProactiveAt = prefs.getLong(KEY_LAST_PROACTIVE, 0L)
-        if (System.currentTimeMillis() - lastProactiveAt < intervalMs) return
-        val name = state.persona.name.ifBlank { "她" }
-        val qq = state.settings.qq
-        val canQq = qq.enabled && qq.ownerOpenId.isNotBlank() && qq.activeEnabled && qqClients.current != null
-        // Determine and validate the target before reading any memory content.
-        val qqAccess = if (canQq) {
-            (scopeResolver.resolve(
-                state.characterInstanceId,
-                HER_CHANNEL_QQ_PRIVATE,
-                qq.ownerOpenId
-            ) as? HerScopeResolution.Granted)?.access?.takeIf {
-                validateAccessInState(state, it) is HerAccessValidation.Valid
+    private suspend fun runMotivationRuntime(state: HerState, secrets: HerSecrets) {
+        val access = localAccess() ?: return
+        val now = System.currentTimeMillis()
+        coordinator.tickMotivation(access, now)
+        var snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        if (!snapshot.settings.behaviorEnabled ||
+            snapshot.behavior.migrationState != HerBehaviorMigrationState.CONFIRMED
+        ) return
+        // One model-backed outreach candidate per periodic tick; no template fallback.
+        val scheduled = snapshot.behavior.intents.values
+            .filter {
+                it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
+                    it.status == HER_ACTION_STATUS_SCHEDULED &&
+                    it.targetChannel == HER_CHANNEL_QQ_PRIVATE
             }
-        } else null
-        val localAccess = (scopeResolver.resolve(
-            state.characterInstanceId,
-            HER_CHANNEL_LOCAL,
-            HER_LOCAL_EXTERNAL_ID
-        ) as? HerScopeResolution.Granted)?.access?.takeIf {
-            validateAccessInState(state, it) is HerAccessValidation.Valid
+            .sortedBy { it.createdAt }
+            .firstOrNull()
+        if (scheduled != null && PrologueHerAi.isConfigured(snapshot) &&
+            (scheduled.expiresAt == 0L || now < scheduled.expiresAt)
+        ) {
+            val begin = coordinator.beginMotivationGeneration(access, scheduled.id, now)
+            if (begin is HerStateCommitResult.Committed) {
+                val persona = snapshot.persona
+                val system = "你是${persona.name.ifBlank { "她" }}。请以第一人称自然表达此刻想主动说的话，只输出一条简短消息，不要标题、不要 Markdown、不要编造未提供的经历。"
+                val prompt = buildMotivationPrompt(snapshot, scheduled)
+                val text = try {
+                    PrologueHerAi.complete(snapshot, secrets.apiKey, system, prompt, temperature = 0.8, maxTokens = 220)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (text.isNotBlank()) {
+                    val completed = coordinator.completeMotivationGeneration(access, scheduled.id, text, now)
+                    if (completed is HerStateCommitResult.Committed) {
+                        coordinator.submitMotivationIntent(access, scheduled.id, now)
+                    } else {
+                        coordinator.failMotivationGeneration(access, scheduled.id, "generation_complete_failed", now)
+                    }
+                } else {
+                    coordinator.failMotivationGeneration(access, scheduled.id, "model_generation_failed", now)
+                }
+            }
         }
-        val targetAccess = qqAccess ?: localAccess
-        val draft = PrologueHerProactive.compose(state, targetAccess)
-        val text = draft.text
-        if (text.isBlank()) return
-        val sentAt = System.currentTimeMillis()
-        if (qqAccess != null) {
-            val idempotencyKey = "qq-proactive:${qq.ownerOpenId}:$today:$count"
-            if (state.qqOutbox.any { it.idempotencyKey == idempotencyKey }) return
-            val proactiveMessage = HerChatMessage(
-                role = "assistant",
-                content = text,
-                source = "qq",
-                proactive = true,
-                scopeId = qqAccess.scopeId.orEmpty(),
-                channelId = qqAccess.channelId,
-                conversationId = qqAccess.conversationId ?: qqAccess.channelId
-            )
-            val outbox = HerQqOutboxRecord(
-                idempotencyKey = idempotencyKey,
-                targetKind = HER_QQ_KIND_PRIVATE,
-                targetId = qq.ownerOpenId,
-                content = text,
-                localMessageId = proactiveMessage.id
-            )
-            val committed = coordinator.appendQqProactiveMessageAndOutbox(
-                access = qqAccess,
-                message = proactiveMessage,
-                outbox = outbox
-            ) { current, currentAccess ->
-                if (draft.memoryId != null) {
-                    current.copy(
-                        memories = current.memories.map {
-                            if (it.id == draft.memoryId && it.scopeId == currentAccess.scopeId) {
-                                it.copy(lastUsedAt = sentAt, updatedAt = sentAt)
-                            } else it
-                        }
-                    )
-                } else current
+        // Local notification path uses the same ActionIntent/budget gate, never QQ fallback.
+        snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        val local = snapshot.behavior.intents.values
+            .filter {
+                it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
+                    it.status == HER_ACTION_STATUS_SUBMITTED &&
+                    it.targetChannel == HER_CHANNEL_LOCAL
             }
-            if (committed !is HerStateCommitResult.Committed) return
-            enqueueOutbox(outbox.id)
-        } else {
-            val access = localAccess ?: return
-            postMessageNotification(name, text)
-            val proactiveMessage = HerChatMessage(
-                role = "assistant",
-                content = text,
-                source = "local",
-                proactive = true,
-                scopeId = access.scopeId.orEmpty(),
-                channelId = access.channelId,
-                conversationId = access.conversationId ?: access.channelId
-            )
-            val result = coordinator.updateWithAccess(
-                access = access,
-                reason = "proactive"
-            ) { current, currentAccess ->
-                val next = current.withMessage(proactiveMessage)
-                if (draft.memoryId != null) {
-                    next.copy(
-                        memories = next.memories.map {
-                            if (it.id == draft.memoryId &&
-                                it.scopeId == currentAccess.scopeId
-                            ) {
-                                it.copy(lastUsedAt = sentAt, updatedAt = sentAt)
-                            } else it
-                        }
+            .sortedBy { it.createdAt }
+            .firstOrNull()
+        if (local != null) {
+            when (val gate = coordinator.beginLocalMotivationDispatch(access, local.id, now)) {
+                HerBehaviorDispatchGate.Started -> {
+                    val accepted = postMessageNotification(
+                        snapshot.persona.name.ifBlank { "她" },
+                        local.generatedContent
                     )
-                } else next
+                    coordinator.completeLocalMotivationNotification(
+                        access = access,
+                        intentId = local.id,
+                        accepted = accepted,
+                        detail = if (accepted) "host_accepted" else "host_rejected",
+                        now = System.currentTimeMillis()
+                    )
+                }
+                else -> Unit
             }
-            if (result !is HerStateCommitResult.Committed) return
         }
-        prefs.edit()
-            .putString(KEY_PROACTIVE_DATE, today)
-            .putInt(KEY_PROACTIVE_COUNT, count + 1)
-            .putLong(KEY_LAST_PROACTIVE, System.currentTimeMillis())
-            .apply()
+    }
+
+    private fun buildMotivationPrompt(state: HerState, action: HerActionIntent): String {
+        val scopeId = action.scopeId
+        val visible = state.messages
+            .filter { it.scopeId == scopeId && it.role in setOf("user", "assistant") }
+            .filter { PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus) }
+            .takeLast(8)
+        val transcript = visible.joinToString("\n") { message ->
+            (if (message.role == "user") "对方" else "我") + "：" + message.content.take(300)
+        }.ifBlank { "（暂无最近可见对话）" }
+        val desire = state.motivation.desires
+            .filter { it.scopeId == scopeId && it.status == HerDesireStatus.ACTIVE }
+            .maxByOrNull { it.intensity }
+        val motive = desire?.proposition?.take(240) ?: action.summary.take(240)
+        return "当前内在牵引：$motive\n最近对话：\n$transcript\n\n请结合当前牵引与最近对话，写一条此刻自然想主动发给对方的话。只输出正文，不要解释。"
     }
 
     private fun isQuietHour(hour: Int, start: Int, end: Int): Boolean {
@@ -1744,9 +1731,9 @@ class PrologueHerService : Service() {
             .setContentIntent(launchAppIntent())
             .build()
 
-    private fun postMessageNotification(title: String, text: String) {
+    private fun postMessageNotification(title: String, text: String): Boolean {
         val manager = getSystemService(NotificationManager::class.java)
-        runCatching {
+        return runCatching {
             manager.notify(
                 (System.currentTimeMillis() % 100000).toInt() + 1200,
                 NotificationCompat.Builder(this, CHANNEL_MESSAGES)
@@ -1759,7 +1746,7 @@ class PrologueHerService : Service() {
                     .setContentIntent(launchAppIntent())
                     .build()
             )
-        }
+        }.isSuccess
     }
 
     private fun launchAppIntent(): PendingIntent? {
