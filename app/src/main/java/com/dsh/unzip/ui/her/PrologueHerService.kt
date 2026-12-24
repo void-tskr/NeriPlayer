@@ -1587,6 +1587,16 @@ class PrologueHerService : Service() {
         val now = System.currentTimeMillis()
         coordinator.tickMotivation(access, now)
         var snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        // One memory-maintenance request per character sleep episode; unique work prevents duplicates.
+        val sleep = snapshot.characterBody.sleep
+        val episodeId = sleep.lastEpisodeId
+        if (sleep.mode == HerSleepMode.ASLEEP && !episodeId.isNullOrBlank()) {
+            val lastRequested = prefs.getString(KEY_SLEEP_MAINT_EPISODE, null)
+            if (lastRequested != episodeId) {
+                prefs.edit().putString(KEY_SLEEP_MAINT_EPISODE, episodeId).apply()
+                PrologueHerMemoryWorkScheduler.requestRunNow(this)
+            }
+        }
         if (!snapshot.settings.behaviorEnabled ||
             snapshot.behavior.migrationState != HerBehaviorMigrationState.CONFIRMED
         ) return
@@ -1786,6 +1796,7 @@ class PrologueHerService : Service() {
         private const val KEY_LAST_PROACTIVE = "last_proactive"
         private const val KEY_DIARY_ATTEMPT_DATE = "diary_attempt_date"
         private const val KEY_DIARY_ATTEMPT_COUNT = "diary_attempt_count"
+        private const val KEY_SLEEP_MAINT_EPISODE = "sleep_maint_episode"
 
         fun start(context: Context) {
             runCatching {

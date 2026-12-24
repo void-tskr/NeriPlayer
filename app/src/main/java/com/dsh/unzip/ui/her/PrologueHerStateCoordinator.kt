@@ -3134,14 +3134,15 @@ internal class PrologueHerStateCoordinator(
         val result = storage.load()
         val effectiveResult = when (result) {
             is HerStateReadResult.Success -> {
-                state = result.state
-                result
+                val normalized = PrologueHerMotivationNormalize.normalize(result.state)
+                state = normalized
+                if (normalized == result.state) result else result.copy(state = normalized)
             }
             HerStateReadResult.NotFound -> {
                 // First launch has no authoritative state yet. Bootstrap the local owner,
                 // private scope, local channel and binding once, then persist that identity
                 // before exposing it so a restart cannot mint a different local identity.
-                val initial = PrologueHerStateFactory.newLocalState()
+                val initial = PrologueHerMotivationNormalize.normalize(PrologueHerStateFactory.newLocalState())
                 state = initial
                 val persisted = withContext(NonCancellable) { storage.save(initial) }
                 if (persisted.isSuccess) {

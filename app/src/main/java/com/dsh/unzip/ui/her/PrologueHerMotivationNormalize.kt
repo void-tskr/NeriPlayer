@@ -224,13 +224,14 @@ internal object PrologueHerMotivationNormalize {
                 )
             ))
         }
-        val global = behavior.roleGlobalOutreachBudget.copy(
-            globalOutreachDayKey = behavior.roleGlobalOutreachBudget.globalOutreachDayKey.ifBlank { day },
+        val rawGlobal = behavior.roleGlobalOutreachBudget
+        val nextGlobal = rawGlobal.copy(
+            globalOutreachDayKey = rawGlobal.globalOutreachDayKey.ifBlank { day },
             globalDailyLimit = globalLimit,
             globalOutreachCountToday = globalConfirmed,
-            globalReservedCountToday = globalReserved.coerceAtMost((globalLimit - globalConfirmed).coerceAtLeast(0)),
-            revision = behavior.roleGlobalOutreachBudget.revision + 1
+            globalReservedCountToday = globalReserved.coerceAtMost((globalLimit - globalConfirmed).coerceAtLeast(0))
         )
+        val global = if (nextGlobal == rawGlobal) rawGlobal else nextGlobal.copy(revision = rawGlobal.revision + 1)
         val history = behavior.history.takeLast(HER_MAX_ACTION_HISTORY)
         return behavior.copy(
             schemaVersion = HER_BEHAVIOR_SCHEMA_VERSION,
@@ -250,18 +251,20 @@ internal object PrologueHerMotivationNormalize {
         channel: String,
         limit: Int,
         day: String
-    ): HerChannelBudgetState = raw.copy(
-        channel = channel,
-        outreachDayKey = raw.outreachDayKey.ifBlank { day },
-        dailyLimit = limit,
-        outreachCountToday = raw.outreachCountToday.coerceAtLeast(0),
-        reservedCountToday = raw.reservedCountToday.coerceAtLeast(0),
-        attemptCountToday = raw.attemptCountToday.coerceAtLeast(0),
-        retryCountToday = raw.retryCountToday.coerceAtLeast(0),
-        attemptDayKey = raw.attemptDayKey.ifBlank { day },
-        retryDayKey = raw.retryDayKey.ifBlank { day },
-        revision = raw.revision + 1
-    )
+    ): HerChannelBudgetState {
+        val next = raw.copy(
+            channel = channel,
+            outreachDayKey = raw.outreachDayKey.ifBlank { day },
+            dailyLimit = limit,
+            outreachCountToday = raw.outreachCountToday.coerceAtLeast(0),
+            reservedCountToday = raw.reservedCountToday.coerceAtLeast(0),
+            attemptCountToday = raw.attemptCountToday.coerceAtLeast(0),
+            retryCountToday = raw.retryCountToday.coerceAtLeast(0),
+            attemptDayKey = raw.attemptDayKey.ifBlank { day },
+            retryDayKey = raw.retryDayKey.ifBlank { day }
+        )
+        return if (next == raw) raw else next.copy(revision = raw.revision + 1)
+    }
 }
 
 internal fun localDayKey(now: Long): String =

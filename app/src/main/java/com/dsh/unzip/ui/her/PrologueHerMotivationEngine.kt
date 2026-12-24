@@ -436,7 +436,7 @@ internal object PrologueHerMotivationEngine {
                 HerDesireStatus.ACTIVE -> {
                     val deltaDays = ((now - desire.lastDecayAt).coerceAtLeast(0L)) / 86_400_000.0
                     val decayed = (desire.intensity.toDouble() * HER_DESIRE_DECAY_PER_DAY.pow(deltaDays)).toFloat()
-                    val expired = decayed < HER_DESIRE_ACTIVE_MIN
+                    val expired = decayed < HER_DESIRE_ACTIVE_MIN.toFloat()
                     desire.copy(
                         intensity = decayed.coerceIn(0f, 1f),
                         status = if (expired) HerDesireStatus.EXPIRED else HerDesireStatus.ACTIVE,
@@ -457,7 +457,7 @@ internal object PrologueHerMotivationEngine {
                     val until = desire.coolingUntil ?: now
                     val reactivate = now >= until
                     desire.copy(
-                        status = if (reactivate && desire.intensity >= HER_DESIRE_ACTIVE_MIN) HerDesireStatus.ACTIVE else HerDesireStatus.COOLING,
+                        status = if (reactivate && desire.intensity >= HER_DESIRE_ACTIVE_MIN.toFloat()) HerDesireStatus.ACTIVE else HerDesireStatus.COOLING,
                         lastDecayAt = now,
                         revision = desire.revision + 1
                     )
@@ -627,7 +627,7 @@ internal object PrologueHerMotivationEngine {
         }
         val allowedPrimary = candidates.filter { it.allowed }.maxByOrNull { it.score }
         val primary = allowedPrimary?.actionType
-            ?: if (sleepPressure >= HER_SLEEP_ONSET_THRESHOLD) HER_ACTION_TYPE_SLEEP
+            ?: if (sleepPressure >= HER_SLEEP_ONSET_THRESHOLD.toFloat()) HER_ACTION_TYPE_SLEEP
             else if (constraints.isNotEmpty()) "BLOCKED"
             else HER_ACTION_TYPE_REST
         return HerDriveFrame(
@@ -1401,7 +1401,7 @@ internal object PrologueHerMotivationEngine {
                     desire.copy(
                         evidence = remaining,
                         intensity = min(desire.intensity, evidenceIntensity.coerceIn(0f, 1f)),
-                        status = if (desire.intensity > HER_DESIRE_ACTIVE_MIN) HerDesireStatus.ACTIVE else HerDesireStatus.EXPIRED,
+                        status = if (desire.intensity > HER_DESIRE_ACTIVE_MIN.toFloat()) HerDesireStatus.ACTIVE else HerDesireStatus.EXPIRED,
                         lastDecayAt = now,
                         revision = desire.revision + 1
                     )
