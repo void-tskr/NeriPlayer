@@ -397,4 +397,77 @@ class PrologueHerBehaviorCoordinatorTest {
         assertEquals(HerChatMessageDeliveryStatus.SENT, messageAfter.deliveryStatus)
     }
 
+
+    @Test
+    fun `local dispatch defers and releases reservation when active policy is off`() = runTest {
+        val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val scope = initial.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val binding = initial.identity.bindings.first {
+            it.scopeId == scope.id && it.bindingStatus == HER_BINDING_ACTIVE
+        }
+        val day = localDayKey(base)
+        val action = HerActionIntent(
+            id = "act-deferred-local",
+            scopeId = scope.id,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_SUBMITTED,
+            deliveryState = HER_DELIVERY_QUEUED,
+            targetKind = "local",
+            targetBindingId = binding.id,
+            targetChannel = HER_CHANNEL_LOCAL,
+            summary = "本地通知",
+            createdAt = base,
+            updatedAt = base,
+            expiresAt = base + 86_400_000L,
+            idempotencyKey = "deferred-local",
+            budgetReservation = HerOutreachBudgetReservation(
+                channel = HER_OUTREACH_CHANNEL_LOCAL_NOTIFICATION,
+                globalDayKey = day,
+                channelDayKey = day,
+                reservedAt = base,
+                state = HER_BUDGET_RESERVED
+            ),
+            delivery = HerActionDeliveryRef(localMessageId = "msg-deferred-local"),
+            revision = 1L
+        )
+        val message = HerChatMessage(
+            id = "msg-deferred-local",
+            role = "assistant",
+            content = "本地通知",
+            scopeId = scope.id,
+            deliveryStatus = HerChatMessageDeliveryStatus.PENDING_SEND,
+            createdAt = base
+        )
+        val seeded = initial.copy(
+            settings = initial.settings.copy(
+                behaviorEnabled = true,
+                activeEnabled = false,
+                activeQuietStart = 0,
+                activeQuietEnd = 0,
+                globalDailyLimit = 5,
+                localNotificationDailyLimit = 5
+            ),
+            behavior = initial.behavior.copy(
+                migrationState = HerBehaviorMigrationState.CONFIRMED,
+                intents = mapOf(action.id to action)
+            ),
+            messages = listOf(message)
+        )
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(initial))
+        var access = localAccess(coordinator)
+        assertTrue(coordinator.replace(access, "seed-deferred", seeded) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        val before = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertEquals(1, before.behavior.roleGlobalOutreachBudget.globalReservedCountToday)
+        val gate = coordinator.beginLocalMotivationDispatch(access, action.id, base)
+        assertTrue("expected Deferred, got $gate", gate is HerBehaviorDispatchGate.Deferred)
+        val state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val afterAction = state.behavior.intents.getValue(action.id)
+        assertEquals(HER_ACTION_STATUS_SUBMITTED, afterAction.status)
+        assertEquals(HER_BUDGET_RELEASED, afterAction.budgetReservation?.state)
+        assertEquals(0, state.behavior.roleGlobalOutreachBudget.globalReservedCountToday)
+        assertEquals(0, state.behavior.scopes.getValue(scope.id).scheduler.localNotificationBudget.reservedCountToday)
+        assertEquals(HerChatMessageDeliveryStatus.PENDING_SEND, state.messages.single { it.id == message.id }.deliveryStatus)
+    }
+
 }
