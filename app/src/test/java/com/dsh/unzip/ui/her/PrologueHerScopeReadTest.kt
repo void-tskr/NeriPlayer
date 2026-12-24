@@ -653,4 +653,34 @@ class PrologueHerScopeReadTest {
         }
         override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
     }
+
+    @Test
+    fun `context and scoped messages hide non-visible proactive statuses`() = runTest {
+        val state = bootstrap()
+        val scope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val channel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
+        val access = localAccess(coordinator, state)
+        fun message(id: String, status: HerChatMessageDeliveryStatus = HerChatMessageDeliveryStatus.NORMAL) = HerChatMessage(
+            id = id,
+            role = "assistant",
+            content = id,
+            scopeId = scope.id,
+            channelId = channel.id,
+            conversationId = channel.id,
+            deliveryStatus = status
+        )
+        val full = state.copy(messages = listOf(
+            message("m-normal"),
+            message("m-sent", HerChatMessageDeliveryStatus.SENT),
+            message("m-pending", HerChatMessageDeliveryStatus.PENDING_SEND),
+            message("m-unknown", HerChatMessageDeliveryStatus.UNKNOWN),
+            message("m-failed", HerChatMessageDeliveryStatus.FAILED),
+            message("m-cancelled", HerChatMessageDeliveryStatus.CANCELLED),
+            message("m-erased", HerChatMessageDeliveryStatus.ERASED)
+        ))
+        assertEquals(listOf("m-normal", "m-sent"), full.contextMessages(access).map { it.id })
+        assertEquals(listOf("m-normal", "m-sent"), full.scopedMessages(access).map { it.id })
+    }
+
 }
