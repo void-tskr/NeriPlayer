@@ -218,4 +218,80 @@ class PrologueHerBehaviorCoordinatorTest {
             return Result.success(Unit)
         }
     }
+
+    @Test
+    fun `unknown manual governance isolates and ends intention without sending`() = runTest {
+        val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val scope = initial.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val binding = initial.identity.bindings.first {
+            it.scopeId == scope.id && it.bindingStatus == HER_BINDING_ACTIVE
+        }
+        val intention = HerIntention(
+            id = "intent-unknown",
+            scopeId = scope.id,
+            summary = "等待确认的主动消息",
+            normalizedTopicKey = "等待确认的主动消息",
+            status = HER_INTENTION_STATUS_ACTION_PENDING,
+            linkedActionIntentId = "act-unknown",
+            createdAt = base,
+            updatedAt = base,
+            revision = 1L
+        )
+        val action = HerActionIntent(
+            id = "act-unknown",
+            scopeId = scope.id,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_UNKNOWN,
+            deliveryState = HER_DELIVERY_UNKNOWN,
+            outcomeState = HER_OUTCOME_NONE,
+            sourceIntentionId = intention.id,
+            targetKind = "local",
+            targetBindingId = binding.id,
+            targetChannel = HER_CHANNEL_LOCAL,
+            summary = "等待确认的主动消息",
+            generatedContent = "不确定是否已发出的内容",
+            createdAt = base,
+            updatedAt = base,
+            expiresAt = base + 86_400_000L,
+            idempotencyKey = "unknown-test",
+            unknownGovernance = HerUnknownGovernance(
+                since = base,
+                retentionDeadlineAt = base + HER_UNKNOWN_RETENTION_MS,
+                capacityState = HER_UNKNOWN_CAPACITY_ACTIVE,
+                reviewState = HER_UNKNOWN_REVIEW_NONE
+            ),
+            revision = 1L
+        )
+        val seeded = initial.copy(
+            settings = initial.settings.copy(behaviorEnabled = true, activeEnabled = true),
+            behavior = initial.behavior.copy(
+                migrationState = HerBehaviorMigrationState.CONFIRMED,
+                intents = mapOf(action.id to action)
+            ),
+            motivation = initial.motivation.copy(intentions = listOf(intention))
+        )
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(initial))
+        var access = localAccess(coordinator)
+        assertTrue(coordinator.replace(access, "seed-unknown", seeded) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        val isolate = coordinator.isolateUnknown(access, action.id, "manual_review", base + 1_000L)
+        assertTrue("isolate failed: $isolate", isolate is HerStateCommitResult.Committed)
+        var state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertEquals(HER_UNKNOWN_CAPACITY_ISOLATED, state.behavior.intents.getValue(action.id).unknownGovernance?.capacityState)
+        assertTrue(state.messages.none { it.deliveryStatus == HerChatMessageDeliveryStatus.SENT })
+        val end = coordinator.endUnknownIntention(access, intention.id, "manual_review", base + 2_000L)
+        assertTrue("end intention failed: $end", end is HerStateCommitResult.Committed)
+        state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertEquals(HER_INTENTION_STATUS_ABANDONED, state.motivation.intentions.single { it.id == intention.id }.status)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(action.id).status)
+        val unresolved = coordinator.completeUnknownReview(
+            access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED, null, base + 3_000L
+        )
+        assertTrue("unresolved review failed: $unresolved", unresolved is HerStateCommitResult.Committed)
+        state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertEquals(HER_UNKNOWN_REVIEW_UNRESOLVED, state.behavior.intents.getValue(action.id).unknownGovernance?.reviewState)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(action.id).status)
+        assertTrue(state.messages.none { it.deliveryStatus == HerChatMessageDeliveryStatus.SENT })
+    }
+
 }
