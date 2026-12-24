@@ -477,6 +477,7 @@ internal data class HerMotivationAdvanceResult(
     val desireReinforced: Int = 0,
     val intentionCreated: Int = 0,
     val actionCreated: Int = 0,
+    val internalActionCreated: Int = 0,
     val actionId: String? = null,
     val driveFrame: HerDriveFrame? = null
 )

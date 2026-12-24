@@ -7,6 +7,7 @@ import kotlin.math.pow
 
 /** Pure, deterministic 1.8 motivation/sleep/behavior engine. No IO, no LLM, no Coordinator access. */
 internal object PrologueHerMotivationEngine {
+    private const val INTERNAL_ACTION_COOLDOWN_MS = 20L * 60L * 1000L
     private val trustedEvidenceSources = setOf(
         "qq_platform", "qq_platform_receipt", "local_notification_host", "controlled_adapter"
     )
@@ -30,6 +31,7 @@ internal object PrologueHerMotivationEngine {
         var desireReinforced = 0
         var intentionCreated = 0
         var actionCreated = 0
+        var internalActionCreated = 0
         var actionId: String? = null
         var lastFrame: HerDriveFrame? = null
         val privateScopes = next.identity.scopes.filter {
@@ -54,7 +56,90 @@ internal object PrologueHerMotivationEngine {
                 .firstOrNull()
             if (chosen == null) continue
             if (chosen.actionType != HER_ACTION_TYPE_OUTREACH_PRIVATE) {
-                // Internal candidates are recorded as intentions/candidates, not external sends.
+                // Internal candidates (REST/EXPLORE/INTEREST/COMMITMENT/FOLLOW_UP) execute locally
+                // without model calls or outreach budget; SLEEP is driven by SleepPolicy.
+                if (chosen.actionType == HER_ACTION_TYPE_SLEEP) continue
+                val behaviorReady = next.settings.behaviorEnabled &&
+                    next.behavior.migrationState == HerBehaviorMigrationState.CONFIRMED &&
+                    next.characterBody.sleep.mode == HerSleepMode.AWAKE
+                if (!behaviorReady) continue
+                val scheduler = next.behavior.scopes[scopeId]?.scheduler
+                if (chosen.actionType == HER_ACTION_TYPE_REST) {
+                    val until = scheduler?.restUntil
+                    if (until != null && now < until) continue
+                } else {
+                    val lastInternal = next.behavior.history.lastOrNull {
+                        it.scopeId == scopeId && it.actionType == chosen.actionType &&
+                            it.finalStatus == HER_ACTION_STATUS_COMPLETED
+                    }
+                    if (lastInternal != null && now - lastInternal.finishedAt < INTERNAL_ACTION_COOLDOWN_MS) continue
+                }
+                val internalAction = HerActionIntent(
+                    scopeId = scopeId,
+                    actionType = chosen.actionType,
+                    status = HER_ACTION_STATUS_COMPLETED,
+                    deliveryState = HER_DELIVERY_NOT_SUBMITTED,
+                    outcomeState = HER_OUTCOME_NONE,
+                    sourceGoalId = if (chosen.actionType == HER_ACTION_TYPE_COMMITMENT) chosen.sourceIds.firstOrNull() else null,
+                    sourceThreadId = if (chosen.actionType == HER_ACTION_TYPE_FOLLOW_UP) chosen.sourceIds.firstOrNull() else null,
+                    summary = when (chosen.actionType) {
+                        HER_ACTION_TYPE_REST -> "休息一下"
+                        HER_ACTION_TYPE_EXPLORE -> "探索新事物"
+                        HER_ACTION_TYPE_INTEREST_ACTIVITY -> "进行兴趣活动"
+                        HER_ACTION_TYPE_COMMITMENT -> "推进当前承诺"
+                        HER_ACTION_TYPE_FOLLOW_UP -> "跟进未完成话题"
+                        else -> chosen.actionType
+                    },
+                    topicKey = normalizeTopicKey(chosen.actionType),
+                    createdAt = now,
+                    updatedAt = now,
+                    dueAt = now,
+                    expiresAt = now + 60L * 60L * 1000L,
+                    idempotencyKey = "internal:${chosen.actionType}:${now / INTERNAL_ACTION_COOLDOWN_MS}",
+                    revision = 1L
+                )
+                val history = HerActionHistoryEntry(
+                    actionIntentId = internalAction.id,
+                    scopeId = scopeId,
+                    actionType = chosen.actionType,
+                    finalStatus = HER_ACTION_STATUS_COMPLETED,
+                    deliveryState = HER_DELIVERY_NOT_SUBMITTED,
+                    outcomeState = HER_OUTCOME_NONE,
+                    channel = "internal",
+                    createdAt = now,
+                    finishedAt = now,
+                    reasonCode = "internal_${chosen.actionType.lowercase()}"
+                )
+                val updatedScope = (next.behavior.scopes[scopeId] ?: HerBehaviorScopeState(scopeId = scopeId)).let { scope ->
+                    scope.copy(
+                        scheduler = if (chosen.actionType == HER_ACTION_TYPE_REST) {
+                            scope.scheduler.copy(
+                                restUntil = now + 30L * 60L * 1000L,
+                                revision = scope.scheduler.revision + 1
+                            )
+                        } else scope.scheduler,
+                        revision = if (chosen.actionType == HER_ACTION_TYPE_REST) scope.revision + 1 else scope.revision
+                    )
+                }
+                next = next.copy(
+                    behavior = next.behavior.copy(
+                        scopes = next.behavior.scopes + (scopeId to updatedScope),
+                        intents = next.behavior.intents + (internalAction.id to internalAction),
+                        history = (next.behavior.history + history).takeLast(HER_MAX_ACTION_HISTORY)
+                    )
+                )
+                next = when (chosen.actionType) {
+                    HER_ACTION_TYPE_REST -> relieveBoredom(next, scopeId, 0.3, 0.05, now)
+                    HER_ACTION_TYPE_EXPLORE, HER_ACTION_TYPE_INTEREST_ACTIVITY -> {
+                        val relieved = relieveBoredom(next, scopeId, 0.7, 0.2, now)
+                        recordNoveltyStimulus(
+                            relieved, scopeId, "internal:${chosen.actionType}:${now / INTERNAL_ACTION_COOLDOWN_MS}",
+                            internalAction.id, "internal_action", now, 0.3
+                        )
+                    }
+                    else -> relieveBoredom(next, scopeId, 0.6, 0.1, now)
+                }
+                internalActionCreated++
                 continue
             }
             val existingAction = next.behavior.scopes[scopeId]?.scheduler?.activeIntentId
@@ -161,6 +246,7 @@ internal object PrologueHerMotivationEngine {
             desireReinforced = desireReinforced,
             intentionCreated = intentionCreated,
             actionCreated = actionCreated,
+            internalActionCreated = internalActionCreated,
             actionId = actionId,
             driveFrame = lastFrame
         )

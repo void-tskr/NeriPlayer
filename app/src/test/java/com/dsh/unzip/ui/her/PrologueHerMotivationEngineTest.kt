@@ -313,4 +313,45 @@ class PrologueHerMotivationEngineTest {
         assertEquals(7, scope.scheduler.localNotificationBudget.dailyLimit)
         assertEquals(2, scope.scheduler.qqPrivateBudget.dailyLimit)
     }
+
+    @Test
+    fun `internal behavior candidate executes locally without model or outreach budget`() {
+        var state = PrologueHerMotivationNormalize.normalize(
+            PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        )
+        val scope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }.id
+        state = state.copy(
+            settings = state.settings.copy(
+                behaviorEnabled = true,
+                activeEnabled = true,
+                activeQuietStart = 0,
+                activeQuietEnd = 0,
+                activeIntervalMinutes = 60
+            ),
+            behavior = state.behavior.copy(migrationState = HerBehaviorMigrationState.CONFIRMED),
+            characterBody = state.characterBody.copy(
+                sleep = state.characterBody.sleep.copy(
+                    pressure = 0.0,
+                    mode = HerSleepMode.AWAKE,
+                    lastAdvancedAt = base
+                )
+            ),
+            motivation = state.motivation.copy(
+                boredom = mapOf(scope to HerBoredomState(
+                    scopeId = scope, level = 0.9, engagement = 0.1, lastAdvancedAt = base
+                ))
+            )
+        )
+        val result = PrologueHerMotivationEngine.advance(state, base + 1_000L)
+        assertTrue(result.internalActionCreated >= 1)
+        assertTrue(result.state.behavior.history.any {
+            it.scopeId == scope && it.channel == "internal" && it.finalStatus == HER_ACTION_STATUS_COMPLETED
+        })
+        assertTrue(result.state.behavior.intents.values.any {
+            it.scopeId == scope && it.status == HER_ACTION_STATUS_COMPLETED &&
+                it.deliveryState == HER_DELIVERY_NOT_SUBMITTED
+        })
+        assertEquals(0, result.state.behavior.roleGlobalOutreachBudget.globalReservedCountToday)
+    }
+
 }
