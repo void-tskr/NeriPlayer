@@ -207,7 +207,8 @@ class PrologueHerQqEndToEndTest {
         assertNotNull(receipt.outboxId)
         val outbox = final.qqOutbox.single()
         assertEquals(outbox.id, receipt.outboxId)
-        assertEquals("收到啦，我在。", outbox.content)
+        // Sent outbox terminal records clear the reply body by design.
+        assertTrue(outbox.content.isEmpty())
         assertEquals(HER_QQ_OUTBOX_STATUS_SENT, outbox.status)
         assertEquals("qq-out-e2e-1", outbox.externalMessageId)
         assertEquals("open-e2e-1", outbox.targetId)
