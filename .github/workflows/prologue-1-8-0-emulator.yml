@@ -1,6 +1,9 @@
 name: Prologue 1.8.0 Emulator Smoke
 
 on:
+  push:
+    branches:
+      - verify/prologue-1.8.0-emulator
   workflow_dispatch:
     inputs:
       apk_run_id:
