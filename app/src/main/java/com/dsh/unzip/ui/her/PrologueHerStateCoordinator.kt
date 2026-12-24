@@ -1,6 +1,7 @@
 package com.dsh.unzip.ui.her
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock

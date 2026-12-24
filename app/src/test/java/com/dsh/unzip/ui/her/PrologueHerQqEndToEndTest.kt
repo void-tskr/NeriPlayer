@@ -1,0 +1,306 @@
+package com.dsh.unzip.ui.her
+
+import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.runTest
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.annotation.Config
+
+/**
+ * End-to-end private QQ path:
+ * Gateway C2C_MESSAGE_CREATE -> durable inbox admission -> real Service.handleIncoming ->
+ * real AI HTTP calls -> reply/outbox transaction -> real QQ HTTP delivery.
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35], application = Application::class)
+class PrologueHerQqEndToEndTest {
+    private lateinit var server: MockWebServer
+    private val aiRequests = AtomicInteger(0)
+    private val qqSendRequests = AtomicInteger(0)
+    private val aiPaths = ArrayList<String>()
+    private val qqSendPaths = ArrayList<String>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.url.encodedPath
+                return when (path) {
+                    "/v1/chat/completions" -> {
+                        val n = aiRequests.incrementAndGet()
+                        aiPaths += path
+                        val content = if (n == 1) {
+                            """{"scenario":"日常聊天","behavior":"陪伴","posture":"平静","replyLength":"short"}"""
+                        } else {
+                            "收到啦，我在。"
+                        }
+                        sse(content)
+                    }
+                    "/v2/users/open-e2e-1/messages" -> {
+                        qqSendRequests.incrementAndGet()
+                        qqSendPaths += path
+                        json("""{"id":"qq-out-e2e-1"}""")
+                    }
+                    else -> MockResponse(code = 404)
+                }
+            }
+        }
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        server.close()
+    }
+
+    @Test
+    fun `paired QQ private message reaches gateway inbox AI reply outbox and QQ send`() = runTest {
+        val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(
+            HerState(
+                settings = HerSettings(
+                    cloud = HerCloudConfig(
+                        enabled = true,
+                        baseUrl = server.url("/v1").toString().trimEnd('/'),
+                        model = "mock-chat",
+                        decisionModel = "mock-decision",
+                        embeddingEnabled = false
+                    ),
+                    qq = HerQQConfig(enabled = true, appId = "app"),
+                    backgroundEnabled = true
+                )
+            )
+        )
+        val storage = InMemoryStorage(initial)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        coordinator.load()
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val local = (resolver.resolve(
+            state0.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+        val created = coordinator.createQqPairingSession(local, now = 1_000L) as HerPairingCreateOutcome.Created
+        val pending = coordinator.redeemQqPairing(
+            local, created.command, externalAccountId = "open-e2e-1", now = 1_002L
+        ) as HerPairingRedeemOutcome.PendingActivation
+        assertTrue(coordinator.confirmQqPendingBinding(local, pending.bindingId, now = 1_003L) is HerStateCommitResult.Committed)
+        val paired = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val qqAccess = (resolver.resolve(
+            paired.characterInstanceId, HER_CHANNEL_QQ_PRIVATE, "open-e2e-1"
+        ) as HerScopeResolution.Granted).access
+        assertEquals(HER_QQ_PAIRING_VERIFICATION_METHOD, qqAccess.bindingStatus.let { paired.identity.bindings.single { b -> b.id == qqAccess.bindingId }.verificationMethod })
+
+        // 1) Real Gateway parser/client dispatch of an ordinary QQ private message.
+        val gatewayMessages = ArrayList<QqIncomingMessage>()
+        val gatewayScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val gatewayClient = PrologueQQClient(
+            appId = "app",
+            appSecret = "secret",
+            scope = gatewayScope,
+            onMessage = { message -> gatewayMessages += message; true },
+            onGatewaySession = { true },
+            onGatewaySeq = { true },
+            baseUrl = server.url("/").toString().trimEnd('/')
+        )
+        val sentFrames = ArrayList<String>()
+        val socket = fakeWebSocket(sentFrames)
+        gatewayClient.handlePayload(socket, """{"op":10,"d":{"heartbeat_interval":45000}}""", "token")
+        gatewayClient.handlePayload(
+            socket,
+            """{"op":0,"s":5,"t":"READY","d":{"session_id":"sess-e2e","resume_gateway_url":"wss://resume"}}""",
+            "token"
+        )
+        gatewayClient.handlePayload(
+            socket,
+            """{"op":0,"s":6,"id":"event-e2e-1","t":"C2C_MESSAGE_CREATE","d":{"id":"msg-e2e-1","content":"今天想和你说句话","author":{"user_openid":"open-e2e-1"}}}""",
+            "token"
+        )
+        assertEquals(1, gatewayMessages.size)
+        val message = gatewayMessages.single()
+        assertEquals("event-e2e-1", message.eventId)
+        assertEquals("open-e2e-1", message.openId)
+        assertEquals("今天想和你说句话", message.content)
+        assertEquals(6L, gatewayClient.currentLastSeqForTest())
+        gatewayClient.stop()
+        gatewayScope.cancel()
+
+        // 2) Real service ingress adapter writes durable receipt and hands it off.
+        val queuedReceipts = ArrayList<HerQqInboxReceipt>()
+        val localNow = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val localAccess = (resolver.resolve(
+            localNow.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+        assertTrue(admitQqPrivateIncoming(coordinator, localAccess, message) { queuedReceipts += it })
+        assertEquals(1, queuedReceipts.size)
+        val admitted = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertEquals(HER_QQ_INBOX_STATUS_RECEIVED, admitted.qqInbox.single().status)
+
+        // 3) Real Service.handleIncoming -> real AI requests -> reply/outbox -> real QQ send.
+        val service = newUnattachedService()
+        injectLazy(service, "coordinator\$delegate", lazyOf(coordinator))
+        injectLazy(service, "scopeResolver\$delegate", lazyOf(PrologueHerScopeResolver(coordinator)))
+        injectLazy(service, "memoryManager\$delegate", lazy<PrologueHerMemoryManager> {
+            throw IllegalStateException("memory extraction disabled for e2e isolation")
+        })
+        val qqClient = PrologueQQClient(
+            appId = "app",
+            appSecret = "secret",
+            scope = scope,
+            onMessage = { true },
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            tokenProvider = { "test-token" }
+        )
+        val manager = field(service, "qqClients").get(service) as PrologueHerQqClientManager<PrologueQQClient>
+        val currentField = PrologueHerQqClientManager::class.java.getDeclaredField("current").apply { isAccessible = true }
+        currentField.set(manager, qqClient)
+        try {
+            callSuspend(service, "handleIncoming", message)
+        } finally {
+            runCatching { service.onDestroy() }
+        }
+
+        assertTrue("expected at least decision+generation AI requests", aiRequests.get() >= 2)
+        assertTrue(aiPaths.all { it == "/v1/chat/completions" })
+        assertTrue("expected real QQ private POST", qqSendRequests.get() >= 1)
+        assertTrue(qqSendPaths.all { it == "/v2/users/open-e2e-1/messages" })
+
+        val final = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val userMessage = final.messages.single { it.role == "user" && it.source == "qq" }
+        val assistant = final.messages.single { it.role == "assistant" && it.source == "qq" }
+        assertEquals("今天想和你说句话", userMessage.content)
+        assertEquals("收到啦，我在。", assistant.content)
+        val receipt = final.qqInbox.single()
+        assertEquals(HER_QQ_INBOX_STATUS_COMPLETED, receipt.status)
+        assertNotNull(receipt.outboxId)
+        val outbox = final.qqOutbox.single()
+        assertEquals(outbox.id, receipt.outboxId)
+        assertEquals("收到啦，我在。", outbox.content)
+        assertEquals(HER_QQ_OUTBOX_STATUS_SENT, outbox.status)
+        assertEquals("qq-out-e2e-1", outbox.externalMessageId)
+        assertEquals("open-e2e-1", outbox.targetId)
+        assertEquals("msg-e2e-1", outbox.replyToMsgId)
+        assertFalse(final.messages.any { it.content.contains("我还") && it.content.contains("回过神来") })
+    }
+
+    private fun newUnattachedService(): PrologueHerService {
+        val service = Robolectric.newInstanceOf(PrologueHerService::class.java) as PrologueHerService
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val attach = ContextWrapper::class.java.getDeclaredMethod(
+            "attachBaseContext", Context::class.java
+        ).apply { isAccessible = true }
+        attach.invoke(service, context)
+        return service
+    }
+
+    private fun field(target: Any, name: String): java.lang.reflect.Field =
+        target.javaClass.getDeclaredField(name).apply { isAccessible = true }
+
+    private fun injectLazy(target: Any, fieldName: String, value: Lazy<*>) {
+        field(target, fieldName).set(target, value)
+    }
+
+    private suspend fun callSuspend(target: Any, name: String, vararg args: Any?): Any? {
+        val method = target.javaClass.getDeclaredMethod(
+            name,
+            *args.map { it!!::class.java }.toTypedArray(),
+            Continuation::class.java
+        ).apply { isAccessible = true }
+        return suspendCoroutineUninterceptedOrReturn { continuation ->
+            try {
+                method.invoke(target, *args, continuation)
+            } catch (e: InvocationTargetException) {
+                throw e.targetException
+            }
+        }
+    }
+
+    private fun fakeWebSocket(sent: MutableList<String>): WebSocket =
+        Proxy.newProxyInstance(
+            WebSocket::class.java.classLoader,
+            arrayOf(WebSocket::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "send" -> {
+                    sent += args!![0] as String
+                    true
+                }
+                "close" -> true
+                "cancel" -> Unit
+                "queueSize" -> 0L
+                "request" -> null
+                else -> when (method.returnType) {
+                    Boolean::class.javaPrimitiveType -> false
+                    Int::class.javaPrimitiveType -> 0
+                    Long::class.javaPrimitiveType -> 0L
+                    else -> null
+                }
+            }
+        } as WebSocket
+
+    private fun sse(content: String): MockResponse {
+        val chunk = JSONObject().put(
+            "choices",
+            JSONArray().put(
+                JSONObject().put(
+                    "delta",
+                    JSONObject().put("content", content)
+                )
+            )
+        ).toString()
+        return MockResponse.Builder()
+            .code(200)
+            .addHeader("Content-Type", "text/event-stream")
+            .body("data: $chunk\n\ndata: [DONE]\n\n")
+            .build()
+    }
+
+    private fun json(body: String): MockResponse = MockResponse.Builder()
+        .code(200)
+        .addHeader("Content-Type", "application/json")
+        .body(body)
+        .build()
+
+    private class InMemoryStorage(initial: HerState) : HerStateStorage {
+        private var state = initial
+        var persistedState: HerState = initial
+        override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(state)
+        override suspend fun save(state: HerState): Result<Unit> {
+            persistedState = state
+            this.state = state
+            return Result.success(Unit)
+        }
+        override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
+    }
+}
