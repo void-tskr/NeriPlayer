@@ -51,8 +51,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -1127,6 +1130,44 @@ private fun HerQqPage(controller: PrologueHerController) {
     val clipboard = LocalClipboardManager.current
     var pairingCommand by remember { mutableStateOf<String?>(null) }
     var pairingFeedback by remember { mutableStateOf<String?>(null) }
+    var pairingBusy by remember { mutableStateOf(false) }
+    var confirmReissue by remember { mutableStateOf(false) }
+    var pairingNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val openSession = validOpenPairingSession(controller.state, pairingNow)
+    LaunchedEffect(openSession?.id, openSession?.expiresAt) {
+        if (openSession != null) {
+            while (true) {
+                pairingNow = System.currentTimeMillis()
+                if (pairingNow >= openSession.expiresAt) break
+                delay(1_000L)
+            }
+        }
+    }
+    fun requestPairingCommand() {
+        if (pairingBusy) return
+        pairingBusy = true
+        pairingFeedback = null
+        controller.createQqPairingSession { outcome ->
+            pairingBusy = false
+            when (outcome) {
+                is HerPairingCreateOutcome.Created -> {
+                    pairingNow = System.currentTimeMillis()
+                    pairingCommand = outcome.command
+                    pairingFeedback = if (outcome.reissued) {
+                        "已重新签发配对命令：旧命令立即失效；原会话过期时间和错误尝试次数保持不变。"
+                    } else {
+                        "配对命令已生成：10 分钟内有效，只能使用一次；不会保存在设置里。"
+                    }
+                }
+                is HerPairingCreateOutcome.Rejected -> {
+                    pairingNow = System.currentTimeMillis()
+                    // Keep any still-valid command/session visible when a new request is rejected.
+                    pairingFeedback = "生成失败：" +
+                        herPairingFailureMessage(outcome.reason, outcome.retryAfterMs)
+                }
+            }
+        }
+    }
     var enabled by rememberSaveable { mutableStateOf(qq.enabled) }
     var appId by rememberSaveable { mutableStateOf(qq.appId) }
     var secret by rememberSaveable { mutableStateOf("") }
@@ -1284,25 +1325,35 @@ private fun HerQqPage(controller: PrologueHerController) {
                 "旧版“主人 OpenID”不会直接放行私聊。请先生成一次性配对命令，用你的 QQ 账号在私聊中发送 PAIR 命令，再回到这里核对脱敏账号标识并本地确认；确认前 QQ 私聊不能访问私人空间/记忆。",
                 fontSize = 11.5.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant
             )
+            openSession?.let { session ->
+                Spacer(Modifier.height(6.dp))
+                val remaining = (session.expiresAt - pairingNow).coerceAtLeast(0L)
+                Text(
+                    "当前有有效配对会话：剩余有效期约 ${herPairingWaitText(remaining)}" +
+                        "（错误尝试 ${session.attempts}/${session.maxAttempts}）。",
+                    fontSize = 11.5.sp, lineHeight = 17.sp, color = colors.onSurface
+                )
+                Text(
+                    "页面重建后旧命令明文不会恢复；可重新签发新命令（旧命令立即失效，过期时间和失败次数不变）。",
+                    fontSize = 11.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {
-                    pairingFeedback = null
-                    controller.createQqPairingSession { outcome ->
-                        when (outcome) {
-                            is HerPairingCreateOutcome.Created -> {
-                                pairingCommand = outcome.command
-                                pairingFeedback = "配对命令已生成：10 分钟内有效，只能使用一次；不会保存在设置里。"
-                            }
-                            is HerPairingCreateOutcome.Rejected -> {
-                                pairingCommand = null
-                                pairingFeedback = "生成失败：${outcome.reason}"
-                            }
-                        }
-                    }
+                    if (openSession != null) confirmReissue = true else requestPairingCommand()
                 },
+                enabled = !pairingBusy,
                 modifier = Modifier.fillMaxWidth().height(44.dp)
-            ) { Text("生成 QQ 配对命令") }
+            ) {
+                Text(
+                    when {
+                        pairingBusy -> "处理中…"
+                        openSession != null -> "重新签发配对命令"
+                        else -> "生成 QQ 配对命令"
+                    }
+                )
+            }
             pairingCommand?.let { command ->
                 Spacer(Modifier.height(8.dp))
                 Text("在 QQ 私聊中发送：", fontSize = 12.sp, color = colors.onSurfaceVariant)
@@ -1314,6 +1365,13 @@ private fun HerQqPage(controller: PrologueHerController) {
                     clipboard.setText(AnnotatedString(command))
                     Toast.makeText(context, "已复制配对命令", Toast.LENGTH_SHORT).show()
                 }) { Text("复制配对命令") }
+            }
+            if (openSession != null && pairingCommand == null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "当前会话仍有效，但旧命令明文未保存在页面/状态中；重新签发后即可复制新命令。",
+                    fontSize = 11.sp, lineHeight = 16.sp, color = colors.onSurfaceVariant
+                )
             }
             pairingFeedback?.let {
                 Spacer(Modifier.height(4.dp))
@@ -1398,6 +1456,28 @@ private fun HerQqPage(controller: PrologueHerController) {
             },
             modifier = Modifier.fillMaxWidth().height(48.dp)
         ) { Text("保存") }
+    }
+    if (confirmReissue) {
+        CleanAlertDialog(
+            onDismissRequest = { confirmReissue = false },
+            title = { Text("重新签发配对命令") },
+            text = {
+                Text(
+                    "旧配对命令会立即失效；已经发送但尚未确认的旧命令将无法完成配对。" +
+                        "当前会话的过期时间和错误尝试次数不会重置。是否继续？"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReissue = false
+                    requestPairingCommand()
+                }) { Text("继续重新签发") }
+            },
+            dismissButton = { TextButton(onClick = { confirmReissue = false }) { Text("取消") } },
+            icon = null,
+            properties = DialogProperties(),
+            modifier = Modifier
+        )
     }
 }
 

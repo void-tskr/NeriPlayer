@@ -570,7 +570,7 @@ internal class PrologueHerController(context: Context) {
             val access = localAccess()
             if (access == null) {
                 val rejected = HerPairingCreateOutcome.Rejected("local_owner_unavailable")
-                error = "生成 QQ 配对码失败：本地业主权限不可用"
+                error = "生成 QQ 配对码失败：" + herPairingFailureMessage("local_owner_unavailable")
                 onResult(rejected)
                 return@launch
             }
@@ -580,7 +580,8 @@ internal class PrologueHerController(context: Context) {
                 if (snapshot is HerStateReadResult.Success) state = snapshot.state
                 error = null
             } else if (outcome is HerPairingCreateOutcome.Rejected) {
-                error = "生成 QQ 配对码失败：${outcome.reason}"
+                error = "生成 QQ 配对码失败：" +
+                    herPairingFailureMessage(outcome.reason, outcome.retryAfterMs)
             }
             onResult(outcome)
         }

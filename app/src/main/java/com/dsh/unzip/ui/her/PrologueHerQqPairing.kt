@@ -11,10 +11,53 @@ internal sealed interface HerPairingCreateOutcome {
     data class Created(
         val session: HerBindingSession,
         val secretCode: String,
-        val command: String
+        val command: String,
+        /** True when an existing valid OPEN session was reused and its secret was rotated. */
+        val reissued: Boolean = false
     ) : HerPairingCreateOutcome
 
-    data class Rejected(val reason: String) : HerPairingCreateOutcome
+    data class Rejected(
+        val reason: String,
+        val retryAfterMs: Long? = null
+    ) : HerPairingCreateOutcome
+}
+
+/** Returns the deterministic valid OPEN session that a create request would reissue. */
+internal fun validOpenPairingSession(state: HerState, now: Long): HerBindingSession? {
+    val identity = state.identity
+    val ownerId = identity.ownerUserId ?: return null
+    val characterId = state.characterInstanceId
+    return identity.bindingSessions
+        .filter {
+            it.characterInstanceId == characterId && it.ownerUserId == ownerId &&
+                it.status == HER_PAIRING_SESSION_OPEN && it.expiresAt > now &&
+                it.attempts < it.maxAttempts && it.lockedAt == null
+        }
+        .maxWithOrNull(compareBy<HerBindingSession> { it.createdAt }.thenBy { it.id })
+}
+
+/** Human-readable duration used for TTL and rate-limit cooldown display. */
+internal fun herPairingWaitText(durationMs: Long): String {
+    val totalSeconds = ((durationMs.coerceAtLeast(0L) + 999L) / 1000L).coerceAtLeast(1L)
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+    return if (minutes > 0L) "$minutes 分 $seconds 秒" else "$seconds 秒"
+}
+
+/** Maps machine pairing failure codes to clear Chinese messages; never exposes raw rate limit codes. */
+internal fun herPairingFailureMessage(reason: String, retryAfterMs: Long? = null): String {
+    val wait = retryAfterMs?.takeIf { it > 0L }?.let { "，请约 ${herPairingWaitText(it)} 后再试" }.orEmpty()
+    return when (reason) {
+        "rate_limited:creation" -> "一小时内创建配对命令次数已达上限$wait"
+        "rate_limited:open_sessions" -> "有效配对会话已达到同时 3 个的上限$wait"
+        "rate_limited:reissue" -> "重新签发命令过于频繁$wait"
+        "rate_limited" -> "尝试过于频繁$wait"
+        "local_owner_unavailable", "local_owner_required" -> "需要有效的本地业主权限才能管理 QQ 配对"
+        "owner_unavailable" -> "本地业主信息尚未初始化"
+        "private_scope_unavailable" -> "当前私人空间不可用，无法生成配对命令"
+        "persist_failed" -> "保存配对会话失败，旧命令仍然有效，请稍后重试"
+        else -> "暂时无法生成配对命令，请稍后重试"
+    }
 }
 
 /** Outcome of consuming a QQ `PAIR <sessionToken> <secretCode>` message. */
@@ -184,7 +227,67 @@ internal object PrologueHerQqPairing {
         return next
     }
 
-    /** Create a pairing session; requires a validated local-owner management AccessContext. */
+    private fun reissueBucket(
+        identity: HerIdentityState,
+        characterId: String,
+        ownerId: String
+    ): HerPairingThrottle? = identity.pairingThrottles.firstOrNull {
+        it.characterInstanceId == characterId && it.bucketType == "qq_reissue" &&
+            it.bucketKey == ownerId
+    }
+
+    private fun reissueRetryAfterMs(
+        identity: HerIdentityState,
+        session: HerBindingSession,
+        characterId: String,
+        ownerId: String,
+        now: Long
+    ): Long? {
+        val intervalWait = session.lastReissuedAt?.let {
+            (it + HER_PAIRING_REISSUE_MIN_INTERVAL_MS - now).takeIf { remaining -> remaining > 0L }
+        }
+        val bucket = reissueBucket(identity, characterId, ownerId)
+        val windowWait = if (bucket != null &&
+            now - bucket.windowStartAt < HER_PAIRING_REISSUE_WINDOW_MS &&
+            bucket.attempts >= HER_PAIRING_REISSUE_MAX
+        ) {
+            bucket.windowStartAt + HER_PAIRING_REISSUE_WINDOW_MS - now
+        } else null
+        return listOfNotNull(intervalWait, windowWait).maxOrNull()?.coerceAtLeast(1L)
+    }
+
+    private fun recordReissue(
+        identity: HerIdentityState,
+        characterId: String,
+        ownerId: String,
+        now: Long
+    ): HerIdentityState {
+        val existing = reissueBucket(identity, characterId, ownerId)
+        val newWindow = existing == null || now - existing.windowStartAt >= HER_PAIRING_REISSUE_WINDOW_MS
+        val updated = HerPairingThrottle(
+            id = if (newWindow || existing == null) newHerId("thr") else existing.id,
+            characterInstanceId = characterId,
+            bucketType = "qq_reissue",
+            bucketKey = ownerId,
+            windowStartAt = if (newWindow) now else existing!!.windowStartAt,
+            attempts = if (newWindow) 1 else existing!!.attempts + 1,
+            lockedUntil = null,
+            updatedAt = now
+        )
+        return identity.copy(
+            pairingThrottles = if (existing == null) {
+                identity.pairingThrottles + updated
+            } else {
+                identity.pairingThrottles.map {
+                    if (it.characterInstanceId == characterId && it.bucketType == "qq_reissue" &&
+                        it.bucketKey == ownerId
+                    ) updated else it
+                }
+            }
+        )
+    }
+
+    /** Create or reissue a pairing session; requires a validated local-owner management AccessContext. */
     fun createSession(
         state: HerState,
         actorAccess: HerAccessContext,
@@ -208,19 +311,52 @@ internal object PrologueHerQqPairing {
                 session.copy(status = HER_PAIRING_SESSION_EXPIRED)
             } else session
         }
+        val reusedSession = validOpenPairingSession(
+            state.copy(identity = identity.copy(bindingSessions = normalizedSessions)),
+            now
+        )
+        if (reusedSession != null) {
+            val reissueWait = reissueRetryAfterMs(identity, reusedSession, characterId, ownerId, now)
+            if (reissueWait != null) {
+                return state to HerPairingCreateOutcome.Rejected("rate_limited:reissue", reissueWait)
+            }
+            val secret = newSecretCode()
+            val rotated = reusedSession.copy(
+                codeHash = hashSecret(secret),
+                lastReissuedAt = now
+            )
+            val rotatedSessions = normalizedSessions.map {
+                if (it.id == reusedSession.id) rotated else it
+            }
+            var rotatedIdentity = identity.copy(bindingSessions = rotatedSessions)
+            rotatedIdentity = recordReissue(rotatedIdentity, characterId, ownerId, now)
+            return state.copy(identity = rotatedIdentity) to HerPairingCreateOutcome.Created(
+                session = rotated,
+                secretCode = secret,
+                command = "PAIR ${rotated.sessionToken} $secret",
+                reissued = true
+            )
+        }
         val openCount = normalizedSessions.count {
             it.characterInstanceId == characterId && it.ownerUserId == ownerId &&
                 it.status == HER_PAIRING_SESSION_OPEN && it.expiresAt > now
         }
         if (openCount >= HER_PAIRING_MAX_OPEN_SESSIONS) {
-            return state to HerPairingCreateOutcome.Rejected("rate_limited:open_sessions")
+            val earliestExpiry = normalizedSessions.filter {
+                it.characterInstanceId == characterId && it.ownerUserId == ownerId &&
+                    it.status == HER_PAIRING_SESSION_OPEN && it.expiresAt > now
+            }.minOfOrNull { it.expiresAt } ?: now
+            val retryAfter = (earliestExpiry - now).coerceAtLeast(1L)
+            return state to HerPairingCreateOutcome.Rejected("rate_limited:open_sessions", retryAfter)
         }
-        val hourlyCount = normalizedSessions.count {
+        val recentSessions = normalizedSessions.filter {
             it.characterInstanceId == characterId && it.ownerUserId == ownerId &&
                 it.createdAt > now - 60L * 60L * 1000L
         }
-        if (hourlyCount >= HER_PAIRING_MAX_CREATIONS_PER_HOUR) {
-            return state to HerPairingCreateOutcome.Rejected("rate_limited:creation")
+        if (recentSessions.size >= HER_PAIRING_MAX_CREATIONS_PER_HOUR) {
+            val earliestCreated = recentSessions.minOf { it.createdAt }
+            val retryAfter = (earliestCreated + 60L * 60L * 1000L - now).coerceAtLeast(1L)
+            return state to HerPairingCreateOutcome.Rejected("rate_limited:creation", retryAfter)
         }
 
         val legacyTarget = identity.bindings.filter { binding ->

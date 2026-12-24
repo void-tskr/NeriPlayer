@@ -45,6 +45,9 @@ internal const val HER_PAIRING_SESSION_CANCELLED = "cancelled"
 internal const val HER_PAIRING_MAX_OPEN_SESSIONS = 3
 internal const val HER_PAIRING_MAX_CREATIONS_PER_HOUR = 5
 internal const val HER_PAIRING_TTL_MS = 10 * 60 * 1000L
+internal const val HER_PAIRING_REISSUE_WINDOW_MS = 10 * 60 * 1000L
+internal const val HER_PAIRING_REISSUE_MAX = 5
+internal const val HER_PAIRING_REISSUE_MIN_INTERVAL_MS = 3_000L
 internal const val HER_PAIRING_CHANNEL_WINDOW_MS = 15 * 60 * 1000L
 internal const val HER_PAIRING_CHANNEL_MAX_FAILS = 10
 internal const val HER_PAIRING_CHANNEL_LOCK_MS = 30 * 60 * 1000L
@@ -127,7 +130,9 @@ internal data class HerBindingSession(
     val usedAt: Long? = null,
     val usedByChannelId: String? = null,
     val lockedAt: Long? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** Last time this OPEN session received a fresh secret (token/TTL/attempts unchanged). */
+    val lastReissuedAt: Long? = null
 )
 
 internal data class HerPairingThrottle(

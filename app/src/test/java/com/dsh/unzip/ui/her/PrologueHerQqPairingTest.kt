@@ -1,9 +1,13 @@
 package com.dsh.unzip.ui.her
 
 import com.google.gson.GsonBuilder
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -36,10 +40,55 @@ class PrologueHerQqPairingTest {
         ) as HerScopeResolution.Granted).access
     }
 
+    private class FailingStorage(initial: HerState) : HerStateStorage {
+        private var state = initial
+        var persistedState: HerState = initial
+        var failNextSave = false
+        override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(state)
+        override suspend fun save(state: HerState): Result<Unit> {
+            if (failNextSave) {
+                failNextSave = false
+                return Result.failure(IllegalStateException("disk full"))
+            }
+            persistedState = state
+            this.state = state
+            return Result.success(Unit)
+        }
+        override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
+    }
+
     private fun bootstrap(ownerOpenId: String = ""): HerState =
         PrologueHerIdentityBootstrap.ensureLocalIdentity(
             HerState(settings = HerSettings(qq = HerQQConfig(ownerOpenId = ownerOpenId)))
         )
+
+    private fun makeSession(
+        base: HerState,
+        id: String,
+        status: String = HER_PAIRING_SESSION_OPEN,
+        createdAt: Long,
+        expiresAt: Long,
+        attempts: Int = 0,
+        maxAttempts: Int = 5,
+        lockedAt: Long? = null
+    ): HerBindingSession {
+        val ownerId = base.identity.ownerUserId!!
+        val privateScope = base.identity.scopes.single { it.type == HER_SCOPE_TYPE_PRIVATE }
+        return HerBindingSession(
+            id = id,
+            sessionToken = "session-token-$id",
+            codeHash = PrologueHerQqPairing.hashSecret("seed-secret-$id-1234567890"),
+            status = status,
+            characterInstanceId = base.characterInstanceId,
+            targetScopeId = privateScope.id,
+            ownerUserId = ownerId,
+            expiresAt = expiresAt,
+            attempts = attempts,
+            maxAttempts = maxAttempts,
+            lockedAt = lockedAt,
+            createdAt = createdAt
+        )
+    }
 
     @Test
     fun `pairing command from QQ creates pending binding and local confirmation activates private access`() = runTest {
@@ -185,7 +234,7 @@ class PrologueHerQqPairingTest {
     }
 
     @Test
-    fun `wrong secret locks session expiry rejects and creation is rate limited`() = runTest {
+    fun `wrong secret locks session and expired session cannot be redeemed`() = runTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val resolver = PrologueHerScopeResolver(coordinator)
         val local = localAccess(coordinator)
@@ -217,7 +266,6 @@ class PrologueHerQqPairingTest {
                 .map { channel -> channel.id }
         })
 
-        // Separate storage for expiry and creation-rate-limit checks.
         val second = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val secondLocal = localAccess(second)
         val expiring = second.createQqPairingSession(secondLocal, now = 20_000L) as HerPairingCreateOutcome.Created
@@ -232,30 +280,218 @@ class PrologueHerQqPairingTest {
                 .filter { channel -> channel.channelType == HER_CHANNEL_QQ_PRIVATE }
                 .map { channel -> channel.id }
         })
+        val reopened = PrologueHerStateCoordinator(FakeStorage(snapshot(second)))
+        val reopenedLocal = localAccess(reopened)
+        val afterExpiry = reopened.createQqPairingSession(reopenedLocal, now = 20_000L + HER_PAIRING_TTL_MS + 2L)
+        // EXPIRED session is not reissued; a new session is created unless the hourly creation limit blocks it.
+        assertTrue(afterExpiry is HerPairingCreateOutcome.Created)
+        assertFalse((afterExpiry as HerPairingCreateOutcome.Created).reissued)
+        assertNotEquals(expiring.session.sessionToken, afterExpiry.session.sessionToken)
+    }
 
-        val third = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
-        val thirdLocal = localAccess(third)
-        val base = 30_000L
-        repeat(3) { index ->
-            assertTrue(third.createQqPairingSession(thirdLocal, now = base + index) is HerPairingCreateOutcome.Created)
+    @Test
+    fun `open session reissue preserves ttl attempts and token and invalidates old command`() = runTest {
+        val storage = FakeStorage(bootstrap())
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val local = localAccess(coordinator)
+        val first = coordinator.createQqPairingSession(local, now = 1_000L) as HerPairingCreateOutcome.Created
+        assertFalse(first.reissued)
+        val token = first.session.sessionToken
+        val expiresAt = first.session.expiresAt
+        val createdAt = first.session.createdAt
+        val wrongCode = "0".repeat(40).takeIf { it != first.secretCode } ?: "1".repeat(40)
+        assertTrue(coordinator.redeemQqPairing(
+            local, "PAIR $token $wrongCode", externalAccountId = "qq-owner", now = 1_100L
+        ) is HerPairingRedeemOutcome.Rejected)
+        assertEquals(1, snapshot(coordinator).identity.bindingSessions.single().attempts)
+
+        // Simulate page/process rebuild: fresh coordinator reads the durable state.
+        val recovery = PrologueHerStateCoordinator(storage)
+        val recoveryLocal = localAccess(recovery)
+        val recoveredState = snapshot(recovery)
+        val recoveredOpen = validOpenPairingSession(recoveredState, now = 1_200L)
+        assertNotNull(recoveredOpen)
+        assertEquals(first.session.id, recoveredOpen!!.id)
+        val reissued = recovery.createQqPairingSession(recoveryLocal, now = 1_200L) as HerPairingCreateOutcome.Created
+        assertTrue(reissued.reissued)
+        assertEquals(token, reissued.session.sessionToken)
+        assertEquals(expiresAt, reissued.session.expiresAt)
+        assertEquals(createdAt, reissued.session.createdAt)
+        assertEquals(1, reissued.session.attempts)
+        assertEquals(1_200L, reissued.session.lastReissuedAt)
+        assertNotEquals(first.secretCode, reissued.secretCode)
+        assertEquals("PAIR $token ${reissued.secretCode}", reissued.command)
+        assertFalse(gson.toJson(snapshot(recovery)).contains(reissued.secretCode))
+        assertFalse(gson.toJson(snapshot(recovery)).contains(first.secretCode))
+        assertEquals(1, snapshot(recovery).identity.bindingSessions.size)
+
+        val oldCode = recovery.redeemQqPairing(recoveryLocal, first.command, "qq-owner", now = 1_201L)
+        assertTrue(oldCode is HerPairingRedeemOutcome.Rejected)
+        assertEquals("invalid_code", (oldCode as HerPairingRedeemOutcome.Rejected).reason)
+        assertEquals(2, snapshot(recovery).identity.bindingSessions.single().attempts)
+        val newCode = recovery.redeemQqPairing(recoveryLocal, reissued.command, "qq-owner", now = 1_202L)
+        assertTrue(newCode is HerPairingRedeemOutcome.PendingActivation)
+    }
+
+    @Test
+    fun `reissue does not consume creation quota even when hourly new-session limit is reached`() = runTest {
+        val base = bootstrap()
+        val now = 100_000L
+        val open = makeSession(base, "open-quota", createdAt = now - 4_000L, expiresAt = now + 100_000L)
+        val historical = (0 until 4).map { index ->
+            makeSession(
+                base, "hist-$index", status = HER_PAIRING_SESSION_CONSUMED,
+                createdAt = now - 10_000L - index * 1_000L, expiresAt = now + 100_000L
+            )
         }
-        val openLimit = third.createQqPairingSession(thirdLocal, now = base + 10L)
-        assertEquals("rate_limited:open_sessions", (openLimit as HerPairingCreateOutcome.Rejected).reason)
-        val later = base + HER_PAIRING_TTL_MS + 100L
-        // Old open sessions expire; three old creations still count in the hour.
-        assertTrue(third.createQqPairingSession(thirdLocal, now = later) is HerPairingCreateOutcome.Created)
-        assertTrue(third.createQqPairingSession(thirdLocal, now = later + 1L) is HerPairingCreateOutcome.Created)
-        val creationLimit = third.createQqPairingSession(thirdLocal, now = later + 2L)
-        assertEquals("rate_limited:creation", (creationLimit as HerPairingCreateOutcome.Rejected).reason)
-        // No session token alone can create a binding.
-        val tokenOnly = third.redeemQqPairing(
-            thirdLocal, "PAIR ${expiring.session.sessionToken}", "qq-expired", now = later + 3L
+        val seeded = base.copy(identity = base.identity.copy(bindingSessions = listOf(open) + historical))
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(seeded))
+        val local = localAccess(coordinator)
+
+        val reissued = coordinator.createQqPairingSession(local, now = now) as HerPairingCreateOutcome.Created
+        assertTrue(reissued.reissued)
+        assertEquals(open.id, reissued.session.id)
+        assertNotEquals(open.codeHash, reissued.session.codeHash)
+        val sessions = snapshot(coordinator).identity.bindingSessions
+        assertEquals(5, sessions.size)
+        assertEquals(now, sessions.single { it.id == open.id }.lastReissuedAt)
+        // No new session was added: the hourly quota remains consumed only by the existing five sessions.
+        assertEquals(5, sessions.count { it.createdAt > now - 60L * 60L * 1000L })
+    }
+
+    @Test
+    fun `expired consumed locked and cancelled sessions cannot be reissued`() = runTest {
+        val base = bootstrap()
+        val now = 200_000L
+        val invalid = listOf(
+            makeSession(base, "expired", HER_PAIRING_SESSION_EXPIRED, now - 4_000L, now - 1L),
+            makeSession(base, "consumed", HER_PAIRING_SESSION_CONSUMED, now - 3_000L, now + 100_000L),
+            makeSession(base, "locked", HER_PAIRING_SESSION_LOCKED, now - 2_000L, now + 100_000L, attempts = 5, lockedAt = now - 1_000L),
+            makeSession(base, "cancelled", HER_PAIRING_SESSION_CANCELLED, now - 1_000L, now + 100_000L)
         )
-        assertTrue(tokenOnly is HerPairingRedeemOutcome.Rejected)
-        assertTrue(third.snapshot() is HerStateReadResult.Success)
-        assertTrue(PrologueHerScopeResolver(third).resolve(
-            snapshot(third).characterInstanceId, HER_CHANNEL_QQ_PRIVATE, "qq-expired"
-        ) is HerScopeResolution.Unbound)
+        val seeded = base.copy(identity = base.identity.copy(bindingSessions = invalid))
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(seeded))
+        val local = localAccess(coordinator)
+        val created = coordinator.createQqPairingSession(local, now = now) as HerPairingCreateOutcome.Created
+        assertFalse(created.reissued)
+        assertTrue(created.session.id !in invalid.map { it.id })
+        assertTrue(created.session.sessionToken !in invalid.map { it.sessionToken })
+        val after = snapshot(coordinator).identity.bindingSessions
+        assertEquals(5, after.size)
+        invalid.forEach { old ->
+            val stored = after.single { it.id == old.id }
+            assertEquals(old.status, stored.status)
+            assertEquals(old.codeHash, stored.codeHash)
+        }
+    }
+
+    @Test
+    fun `open limit and hourly creation limit remain enforced with cooldown`() = runTest {
+        val base = bootstrap()
+        val now = 300_000L
+        val openSessions = (0 until 3).map { index ->
+            makeSession(
+                base, "exhausted-open-$index", createdAt = now - 5_000L,
+                expiresAt = now + 1_000L * (index + 1), attempts = 5, lockedAt = now - 1_000L
+            )
+        }
+        val openCoordinator = PrologueHerStateCoordinator(
+            FakeStorage(base.copy(identity = base.identity.copy(bindingSessions = openSessions)))
+        )
+        val openLocal = localAccess(openCoordinator)
+        val openLimited = openCoordinator.createQqPairingSession(openLocal, now = now)
+        assertTrue(openLimited is HerPairingCreateOutcome.Rejected)
+        assertEquals("rate_limited:open_sessions", (openLimited as HerPairingCreateOutcome.Rejected).reason)
+        assertEquals(1_000L, openLimited.retryAfterMs)
+        assertEquals(3, snapshot(openCoordinator).identity.bindingSessions.size)
+
+        val historical = (0 until 5).map { index ->
+            makeSession(
+                base, "hourly-$index", status = HER_PAIRING_SESSION_CONSUMED,
+                createdAt = if (index == 0) now - 3_500_000L else now - 1_000L * index,
+                expiresAt = now + 100_000L
+            )
+        }
+        val limitCoordinator = PrologueHerStateCoordinator(
+            FakeStorage(base.copy(identity = base.identity.copy(bindingSessions = historical)))
+        )
+        val limitLocal = localAccess(limitCoordinator)
+        val creationLimited = limitCoordinator.createQqPairingSession(limitLocal, now = now)
+        assertTrue(creationLimited is HerPairingCreateOutcome.Rejected)
+        assertEquals("rate_limited:creation", (creationLimited as HerPairingCreateOutcome.Rejected).reason)
+        assertEquals(100_000L, creationLimited.retryAfterMs)
+        assertEquals(5, snapshot(limitCoordinator).identity.bindingSessions.size)
+    }
+
+    @Test
+    fun `concurrent reissue yields one credential and reissue has independent frequency limit`() = runTest {
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val local = localAccess(coordinator)
+        val initial = coordinator.createQqPairingSession(local, now = 500_000L) as HerPairingCreateOutcome.Created
+        val results = coroutineScope {
+            List(2) { async { coordinator.createQqPairingSession(local, now = 500_100L) } }.awaitAll()
+        }
+        val created = results.filterIsInstance<HerPairingCreateOutcome.Created>()
+        val rejected = results.filterIsInstance<HerPairingCreateOutcome.Rejected>()
+        assertEquals(1, created.size)
+        assertEquals(1, rejected.size)
+        assertTrue(created.single().reissued)
+        assertEquals("rate_limited:reissue", rejected.single().reason)
+        assertEquals(3_000L, rejected.single().retryAfterMs)
+        // There is exactly one current credential for the session; old command invalidated.
+        assertEquals(1, snapshot(coordinator).identity.bindingSessions.size)
+        assertTrue(coordinator.redeemQqPairing(local, initial.command, "qq-owner", now = 500_200L)
+            is HerPairingRedeemOutcome.Rejected)
+        assertTrue(coordinator.redeemQqPairing(local, created.single().command, "qq-owner", now = 500_201L)
+            is HerPairingRedeemOutcome.PendingActivation)
+
+        val second = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+        val secondLocal = localAccess(second)
+        assertTrue(second.createQqPairingSession(secondLocal, now = 600_000L) is HerPairingCreateOutcome.Created)
+        repeat(5) { index ->
+            val reissued = second.createQqPairingSession(secondLocal, now = 600_000L + index * 3_000L)
+            assertTrue("reissue $index should pass", reissued is HerPairingCreateOutcome.Created)
+            assertTrue((reissued as HerPairingCreateOutcome.Created).reissued)
+        }
+        val overLimit = second.createQqPairingSession(secondLocal, now = 615_000L)
+        assertTrue(overLimit is HerPairingCreateOutcome.Rejected)
+        assertEquals("rate_limited:reissue", (overLimit as HerPairingCreateOutcome.Rejected).reason)
+        assertEquals(585_000L, overLimit.retryAfterMs)
+    }
+
+    @Test
+    fun `persistence failure on reissue does not return a credential or damage the old one`() = runTest {
+        val storage = FailingStorage(bootstrap())
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val local = localAccess(coordinator)
+        val initial = coordinator.createQqPairingSession(local, now = 700_000L) as HerPairingCreateOutcome.Created
+        storage.failNextSave = true
+        val failed = coordinator.createQqPairingSession(local, now = 701_000L)
+        assertTrue(failed is HerPairingCreateOutcome.Rejected)
+        assertEquals("persist_failed", (failed as HerPairingCreateOutcome.Rejected).reason)
+        val unchanged = snapshot(coordinator)
+        assertEquals(initial.session.codeHash, unchanged.identity.bindingSessions.single().codeHash)
+        assertNull(unchanged.identity.bindingSessions.single().lastReissuedAt)
+        val pending = coordinator.redeemQqPairing(local, initial.command, "qq-owner", now = 702_000L)
+        assertTrue(pending is HerPairingRedeemOutcome.PendingActivation)
+    }
+
+    @Test
+    fun `pairing failures are translated to Chinese without raw codes`() {
+        val creation = herPairingFailureMessage("rate_limited:creation", 120_000L)
+        assertTrue(creation.contains("创建"))
+        assertTrue(creation.contains("2 分"))
+        assertFalse(creation.contains("rate_limited"))
+        val open = herPairingFailureMessage("rate_limited:open_sessions", 60_000L)
+        assertTrue(open.contains("同时"))
+        assertFalse(open.contains("rate_limited"))
+        val reissue = herPairingFailureMessage("rate_limited:reissue", 3_000L)
+        assertTrue(reissue.contains("重新签发"))
+        assertFalse(reissue.contains("rate_limited"))
+        val persist = herPairingFailureMessage("persist_failed")
+        assertTrue(persist.contains("旧命令"))
+        assertFalse(persist.contains("persist_failed"))
+        assertTrue(herPairingFailureMessage("local_owner_required").contains("本地业主"))
     }
 
     @Test
