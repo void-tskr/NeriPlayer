@@ -79,7 +79,8 @@ class PrologueHerRemediationTest {
 
     @Test
     fun `isolated unknown keeps same intention blocked while another desire can proceed`() = runTest {
-        val (coordinator, access) = readyCoordinator()
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
         val state0 = snapshot(coordinator)
         val scopeId = access.scopeId!!
         val scope = state0.behavior.scopes[scopeId]!!
@@ -101,6 +102,7 @@ class PrologueHerRemediationTest {
             )
         )
         assertTrue(coordinator.replace(access, "seed-unknown", seed) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         // A: UNKNOWN not yet isolated + repeated tick must not mint a second Action.
         assertTrue(coordinator.tickMotivation(access, base + 1_000L, base + 1_000L) is HerStateCommitResult.Committed)
         var state = snapshot(coordinator)
@@ -125,6 +127,7 @@ class PrologueHerRemediationTest {
         assertTrue(coordinator.replace(access, "seed-other-desire", state.copy(
             motivation = state.motivation.copy(desires = state.motivation.desires + d2)
         )) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         assertTrue(coordinator.tickMotivation(access, base + 6_000L, base + 6_000L) is HerStateCommitResult.Committed)
         state = snapshot(coordinator)
         val actions = state.behavior.intents.values.filter { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE }
@@ -193,7 +196,8 @@ class PrologueHerRemediationTest {
 
     @Test
     fun `trusted late receipt requires identity matching and does not duplicate message or refund`() = runTest {
-        val (coordinator, access) = readyCoordinator()
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
         val state0 = snapshot(coordinator)
         val scopeId = access.scopeId!!
         val action = unknownAction(scopeId, "act-late", "intent-late").copy(
@@ -208,6 +212,7 @@ class PrologueHerRemediationTest {
             messages = state0.messages + message
         )
         assertTrue(coordinator.replace(access, "seed-late", seed) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         val wrong = HerUnknownEvidence(
             trustedSource = "local_notification_host", evidenceRef = "r1", observedAt = base,
             relatedActionIntentId = action.id, relatedLocalMessageId = "other-message"
@@ -240,12 +245,24 @@ class PrologueHerRemediationTest {
 
     @Test
     fun `archived unknown rejects late receipt with audit and no synthetic status`() = runTest {
-        val (coordinator, access) = readyCoordinator()
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
         val state0 = snapshot(coordinator)
         val scopeId = access.scopeId!!
-        val action = unknownAction(scopeId, "act-archived", "intent-archived")
+        val action = unknownAction(scopeId, "act-archived", "intent-archived").copy(
+            unknownGovernance = HerUnknownGovernance(
+                since = base - 40L * 86_400_000L,
+                retentionDeadlineAt = base - 37L * 86_400_000L,
+                capacityState = HER_UNKNOWN_CAPACITY_ISOLATED,
+                isolatedAt = base - 40L * 86_400_000L,
+                isolationReasonCode = "seed"
+            )
+        )
         val seed = state0.copy(behavior = state0.behavior.copy(intents = mapOf(action.id to action)))
         assertTrue(coordinator.replace(access, "seed-archived", seed) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        assertTrue(coordinator.checkUnknownDispatches(access, base) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         val result = coordinator.completeUnknownReview(
             access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
             HerUnknownEvidence(
@@ -260,7 +277,8 @@ class PrologueHerRemediationTest {
 
     @Test
     fun `recovering sending with dispatchStartedAt keeps outbox and action conservatively unknown`() = runTest {
-        val (coordinator, access) = readyCoordinator()
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
         val state0 = snapshot(coordinator)
         val scopeId = access.scopeId!!
         val action = HerActionIntent(
@@ -289,6 +307,7 @@ class PrologueHerRemediationTest {
             qqOutbox = listOf(outbox)
         )
         assertTrue(coordinator.replace(access, "seed-recovery", seed) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         assertTrue(coordinator.recoverStaleQqSending(access, base) is HerStateCommitResult.Committed)
         val state = snapshot(coordinator)
         assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, state.qqOutbox.single().status)
@@ -298,13 +317,15 @@ class PrologueHerRemediationTest {
 
     @Test
     fun `model and local runtime really generates submits posts and settles feedback`() = runTest {
-        val (coordinator, access) = readyCoordinator()
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
         val state0 = snapshot(coordinator)
         val scopeId = access.scopeId!!
         val d = desire(scopeId, "想和对方分享今天", 0.95f)
         assertTrue(coordinator.replace(access, "seed-runtime-desire", state0.copy(
             motivation = state0.motivation.copy(desires = listOf(d))
         )) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         assertTrue(coordinator.tickMotivation(access, base + 1_000L, base + 1_000L) is HerStateCommitResult.Committed)
         var state = snapshot(coordinator)
         val scheduled = state.behavior.intents.values.single {
@@ -345,6 +366,7 @@ class PrologueHerRemediationTest {
             ),
             motivation = state2.motivation.copy(desires = listOf(d2))
         )) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         assertTrue(coordinator.tickMotivation(access, base + 2_000_000L, base + 2_000_000L) is HerStateCommitResult.Committed)
         val scheduled2 = snapshot(coordinator).behavior.intents.values.first {
             it.status == HER_ACTION_STATUS_SCHEDULED && it.id != scheduled.id
@@ -362,7 +384,8 @@ class PrologueHerRemediationTest {
 
     @Test
     fun `submit rejects blank generated content without message or reservation`() = runTest {
-        val (coordinator, access) = readyCoordinator()
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
         val state0 = snapshot(coordinator)
         val scopeId = access.scopeId!!
         val scope = state0.behavior.scopes[scopeId]!!
@@ -376,6 +399,7 @@ class PrologueHerRemediationTest {
         )
         val seed = state0.copy(behavior = state0.behavior.copy(intents = mapOf(action.id to action)))
         assertTrue(coordinator.replace(access, "seed-blank", seed) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         assertTrue(coordinator.submitMotivationIntent(access, action.id, base + 1_000L) is HerStateCommitResult.Committed)
         val state = snapshot(coordinator)
         assertEquals("empty_generated_content", state.behavior.intents.getValue(action.id).errorCode)
@@ -386,7 +410,8 @@ class PrologueHerRemediationTest {
 
     @Test
     fun `erasure filters quarantined erased tombstoned messages and protects PROCESSING completion`() = runTest {
-        val (coordinator, access) = readyCoordinator()
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
         val state0 = snapshot(coordinator)
         val scopeId = access.scopeId!!
         val erased = listOf(
@@ -406,6 +431,7 @@ class PrologueHerRemediationTest {
             memoryErasureTombstones = state0.memoryErasureTombstones + tombstone
         )
         assertTrue(coordinator.replace(access, "seed-erasure", seed) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         assertTrue(coordinator.tickMotivation(access, base + 10, base + 10) is HerStateCommitResult.Committed)
         var state = snapshot(coordinator)
         assertTrue(state.motivation.desires.none { it.proposition.contains("still text") || it.proposition.contains("[已删除]") || it.proposition.contains("tombstoned") })
@@ -435,11 +461,13 @@ class PrologueHerRemediationTest {
             behavior = state.behavior.copy(intents = state.behavior.intents + (action.id to action)),
             messages = state.messages + message, qqOutbox = state.qqOutbox + outbox
         )) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         state = snapshot(coordinator)
         val erasedState = PrologueHerMotivationEngine.eraseReferences(
             state, scopeId, setOf("source-erase"), emptySet(), emptySet(), base + 100
         )
         assertTrue(coordinator.replace(access, "erase-processing", erasedState) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         state = snapshot(coordinator)
         assertEquals(HER_ACTION_STATUS_PROCESSING, state.behavior.intents.getValue(action.id).status)
         assertTrue(state.behavior.intents.getValue(action.id).erasureAt != null)
@@ -495,7 +523,8 @@ class PrologueHerRemediationTest {
 
     @Test
     fun `refusal persists events cancels predispatch and avoids restoring old actions`() = runTest {
-        val (coordinator, access) = readyCoordinator()
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
         val state0 = snapshot(coordinator)
         val scopeId = access.scopeId!!
         val scope = state0.behavior.scopes[scopeId]!!
@@ -515,6 +544,7 @@ class PrologueHerRemediationTest {
             intents = mapOf(scheduled.id to scheduled, processing.id to processing)
         ))
         assertTrue(coordinator.replace(access, "seed-refusal", seed) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
         assertTrue(coordinator.setOutreachOptOut(access, scopeId, true, "ui", "user_refusal", base + 1_000L)
             is HerStateCommitResult.Committed)
         var state = snapshot(coordinator)
@@ -620,6 +650,107 @@ class PrologueHerRemediationTest {
         )
         // First failed attempt is retried (PENDING), not silently COMPLETED.
         assertEquals(HER_SLEEP_MAINT_STATUS_PENDING, state.characterBody.sleepMaintenance.first { it.episodeId == "ep1" }.status)
+    }
+
+
+    @Test
+    fun `late failed and receipt impossible outcomes are terminal trusted reviews`() {
+        fun seeded(): Pair<HerState, HerActionIntent> {
+            val action = unknownAction("scope-a", "act-outcome-terminal", "intent-1").copy(
+                delivery = HerActionDeliveryRef(localMessageId = "msg-terminal")
+            )
+            return HerState(behavior = HerBehaviorState(intents = mapOf(action.id to action))) to action
+        }
+        val (state, action) = seeded()
+        val evidence = HerUnknownEvidence(
+            trustedSource = "local_notification_host", evidenceRef = "terminal-ref", observedAt = base,
+            relatedActionIntentId = action.id, relatedLocalMessageId = "msg-terminal"
+        )
+        val (failed, changedFailed) = PrologueHerMotivationEngine.completeUnknownReview(
+            state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_FAILED, evidence, base + 1_000L,
+            "trusted_adapter", "failed"
+        )
+        assertTrue(changedFailed)
+        assertEquals(HER_ACTION_STATUS_FAILED, failed.behavior.intents.getValue(action.id).status)
+        assertEquals(HER_OUTCOME_NOT_APPLICABLE, failed.behavior.intents.getValue(action.id).outcomeState)
+        val (reopened, changedReopen) = PrologueHerMotivationEngine.completeUnknownReview(
+            failed, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, evidence, base + 2_000L,
+            "trusted_adapter", "accepted"
+        )
+        assertFalse(changedReopen)
+        assertEquals(HER_ACTION_STATUS_FAILED, reopened.behavior.intents.getValue(action.id).status)
+        val (impossible, changedImpossible) = PrologueHerMotivationEngine.completeUnknownReview(
+            state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_RECEIPT_IMPOSSIBLE, evidence, base + 3_000L,
+            "trusted_adapter", "impossible"
+        )
+        assertTrue(changedImpossible)
+        val impossibleAction = impossible.behavior.intents.getValue(action.id)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, impossibleAction.status)
+        assertEquals(HER_OUTCOME_NOT_APPLICABLE, impossibleAction.outcomeState)
+        assertEquals(HER_UNKNOWN_REVIEW_TRUSTED, impossibleAction.unknownGovernance?.reviewState)
+        val (again, changedAgain) = PrologueHerMotivationEngine.completeUnknownReview(
+            impossible, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, evidence, base + 4_000L,
+            "trusted_adapter", "accepted"
+        )
+        assertFalse(changedAgain)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, again.behavior.intents.getValue(action.id).status)
+        // Untrusted source / wrong identity cannot resolve.
+        val (untrusted, changedUntrusted) = PrologueHerMotivationEngine.completeUnknownReview(
+            state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
+            evidence.copy(trustedSource = "untrusted"), base + 5_000L, "user", "accepted"
+        )
+        assertFalse(changedUntrusted)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, untrusted.behavior.intents.getValue(action.id).status)
+    }
+
+    @Test
+    fun `qq sent receipt after erasure cannot resurrect message content or references`() = runTest {
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
+        val state0 = snapshot(coordinator)
+        val scopeId = access.scopeId!!
+        val action = HerActionIntent(
+            id = "act-qq-erase", scopeId = scopeId, actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_PROCESSING, deliveryState = HER_DELIVERY_PROCESSING,
+            evidenceIds = listOf("source-qq-erase"), sourceIntentionId = "intent-qq-erase",
+            targetChannel = HER_CHANNEL_QQ_PRIVATE, generatedContent = "private qq",
+            createdAt = base, updatedAt = base, revision = 1L,
+            delivery = HerActionDeliveryRef(
+                dispatchStartedAt = base, localMessageId = "msg-qq-erase", outboxId = "out-qq-erase"
+            )
+        )
+        val message = HerChatMessage(
+            id = "msg-qq-erase", role = "assistant", content = "private qq", scopeId = scopeId,
+            deliveryStatus = HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED,
+            sourceActionIntentId = action.id, outboxId = action.delivery.outboxId, createdAt = base
+        )
+        val outbox = HerQqOutboxRecord(
+            id = "out-qq-erase", idempotencyKey = "out-qq-erase", targetKind = HER_QQ_KIND_PRIVATE,
+            targetId = "target", content = "private qq", localMessageId = "msg-qq-erase",
+            sourceActionIntentId = action.id, status = HER_QQ_OUTBOX_STATUS_SENDING,
+            lastAttemptAt = base, updatedAt = base, createdAt = base
+        )
+        assertTrue(coordinator.replace(access, "seed-qq-erase", state0.copy(
+            behavior = state0.behavior.copy(intents = mapOf(action.id to action)),
+            messages = state0.messages + message, qqOutbox = state0.qqOutbox + outbox
+        )) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        val erased = PrologueHerMotivationEngine.eraseReferences(
+            snapshot(coordinator), scopeId, setOf("source-qq-erase"), emptySet(), emptySet(), base + 10
+        )
+        assertTrue(coordinator.replace(access, "erase-qq", erased) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        assertTrue(coordinator.completeQqOutbox(access, outbox.id, HER_QQ_OUTBOX_STATUS_SENT, "ext-1", null, null)
+            is HerStateCommitResult.Committed)
+        val state = snapshot(coordinator)
+        val after = state.messages.single { it.id == "msg-qq-erase" }
+        assertEquals(HerChatMessageDeliveryStatus.ERASED, after.deliveryStatus)
+        assertEquals("", after.content)
+        assertNull(after.sourceActionIntentId)
+        assertNull(after.outboxId)
+        assertEquals("", state.qqOutbox.single().content)
+        assertEquals(HER_ACTION_STATUS_COMPLETED, state.behavior.intents.getValue(action.id).status)
+        assertNotNull(state.behavior.intents.getValue(action.id).erasureAt)
     }
 
     private class FakeStorage(private val initial: HerState) : HerStateStorage {

@@ -166,17 +166,6 @@ internal class PrologueHerMemorySleepWorker(
         }
         coordinator.recoverSleepMaintenance(access, System.currentTimeMillis())
         val current = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: snapshot
-        val request = current.characterBody.sleepMaintenance
-            .filter {
-                (it.scopeId.isBlank() || it.scopeId == access.scopeId) &&
-                    it.status in setOf(
-                        HER_SLEEP_MAINT_STATUS_PENDING,
-                        HER_SLEEP_MAINT_STATUS_REQUESTED,
-                        HER_SLEEP_MAINT_STATUS_RUNNING
-                    )
-            }
-            .sortedBy { it.requestedAt }
-            .firstOrNull()
         val orchestrator = PrologueHerSleepOrchestrator(
             coordinator = coordinator,
             taskStore = PrologueHerRuntime.memoryTaskStore(appContext),
@@ -185,12 +174,29 @@ internal class PrologueHerMemorySleepWorker(
                 PrologueHerMemoryVectorReindex.reindex(appContext, latest)
             }
         )
-        val outcome: HerSleepOutcome?
-        if (request != null) {
+        val attempted = mutableSetOf<String>()
+        var sawRequest = false
+        var retry = false
+        while (true) {
+            val now = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: snapshot
+            val request = now.characterBody.sleepMaintenance
+                .filter {
+                    (it.scopeId.isBlank() || it.scopeId == access.scopeId) &&
+                        it.episodeId !in attempted &&
+                        it.status in setOf(
+                            HER_SLEEP_MAINT_STATUS_PENDING,
+                            HER_SLEEP_MAINT_STATUS_REQUESTED,
+                            HER_SLEEP_MAINT_STATUS_RUNNING
+                        )
+                }
+                .sortedBy { it.requestedAt }
+                .firstOrNull() ?: break
+            sawRequest = true
+            attempted += request.episodeId
             val owner = "sleep-worker:${newHerId("lease")}"
             val claimed = coordinator.claimSleepMaintenance(access, request.episodeId, owner, System.currentTimeMillis())
-            if (claimed !is HerStateCommitResult.Committed) return Result.success()
-            outcome = runCatching { orchestrator.run(access, episodeId = request.episodeId) }.getOrNull()
+            if (claimed !is HerStateCommitResult.Committed) continue
+            val outcome = runCatching { orchestrator.run(access, episodeId = request.episodeId) }.getOrNull()
             val terminal = when {
                 outcome == null || outcome.errors.isNotEmpty() -> HER_SLEEP_MAINT_STATUS_FAILED
                 outcome.completedPhases.isEmpty() && outcome.skippedPhases.isNotEmpty() -> HER_SLEEP_MAINT_STATUS_SKIPPED
@@ -205,11 +211,13 @@ internal class PrologueHerMemorySleepWorker(
                 }.orEmpty(),
                 now = System.currentTimeMillis()
             )
-        } else {
-            // Backward-compatible periodic memory maintenance when no episode request exists.
-            outcome = runCatching { orchestrator.run(access) }.getOrNull()
+            if (herSleepWorkerShouldRetry(outcome)) retry = true
         }
-        return if (herSleepWorkerShouldRetry(outcome)) Result.retry() else Result.success()
+        if (!sawRequest) {
+            // Backward-compatible periodic memory maintenance when no episode request exists.
+            retry = herSleepWorkerShouldRetry(runCatching { orchestrator.run(access) }.getOrNull())
+        }
+        return if (retry) Result.retry() else Result.success()
     }
 }
 

@@ -246,6 +246,7 @@ class PrologueHerMotivationEngineTest {
     fun `trusted evidence resolves unknown but unresolved review does not`() {
         val action = HerActionIntent(
             id = "act-1", scopeId = "scope-a", status = HER_ACTION_STATUS_UNKNOWN,
+            deliveryState = HER_DELIVERY_UNKNOWN,
             delivery = HerActionDeliveryRef(localMessageId = "msg-act-1"),
             unknownGovernance = HerUnknownGovernance(
                 since = base,
@@ -435,7 +436,7 @@ class PrologueHerMotivationEngineTest {
         val stillAsleep = PrologueHerMotivationEngine.applySleepPolicy(lowPressure, base + 2_000L)
         assertEquals(HerSleepMode.ASLEEP, stillAsleep.characterBody.sleep.mode)
         val awake = PrologueHerMotivationEngine.applySleepPolicy(
-            lowPressure, base + 2_000L + HER_SLEEP_MIN_SLEEP_MS
+            lowPressure, base + 1_000L + HER_SLEEP_ONSET_SUSTAIN_MS + 1L + HER_SLEEP_MIN_SLEEP_MS
         )
         assertEquals(HerSleepMode.AWAKE, awake.characterBody.sleep.mode)
     }

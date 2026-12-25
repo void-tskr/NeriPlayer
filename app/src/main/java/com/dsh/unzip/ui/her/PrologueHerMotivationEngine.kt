@@ -1714,6 +1714,8 @@ internal object PrologueHerMotivationEngine {
         val action = state.behavior.intents[actionId] ?: return state to false
         if (action.status != HER_ACTION_STATUS_UNKNOWN) return state to false
         val gov = action.unknownGovernance ?: return state to false
+        // receipt_impossible remains UNKNOWN but is a final trusted decision; do not reopen it.
+        if (gov.reviewState == HER_UNKNOWN_REVIEW_TRUSTED) return state to false
         if (outcome !in setOf(
                 HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED,
                 HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
