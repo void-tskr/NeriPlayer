@@ -56,6 +56,12 @@ sleep 8
 adb exec-out screencap -p > emulator-output/screen-7.png || true
 adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
 adb pull /sdcard/window.xml emulator-output/window-7.xml >/dev/null 2>&1 || true
+# Dismiss the DEBUG-build notice and capture the actual application page.
+adb shell input tap 540 1373 || true
+sleep 8
+adb exec-out screencap -p > emulator-output/screen-8.png || true
+adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
+adb pull /sdcard/window.xml emulator-output/window-8.xml >/dev/null 2>&1 || true
 adb logcat -d -t 2000 > emulator-output/logcat.txt || true
 if grep -q 'FATAL EXCEPTION' emulator-output/logcat.txt; then
   echo "fatal exception detected" >&2
