@@ -53,7 +53,7 @@ internal object PrologueHerStateTransitions {
     val deliveryTransitions: Map<String, Set<String>> = mapOf(
         HER_DELIVERY_NOT_SUBMITTED to setOf(
             HER_DELIVERY_QUEUED, HER_DELIVERY_SENDING, HER_DELIVERY_PROCESSING,
-            HER_DELIVERY_FAILED, HER_DELIVERY_CANCELLED
+            HER_DELIVERY_FAILED, HER_DELIVERY_UNKNOWN, HER_DELIVERY_CANCELLED
         ),
         HER_DELIVERY_QUEUED to setOf(
             HER_DELIVERY_SENDING, HER_DELIVERY_PROCESSING,

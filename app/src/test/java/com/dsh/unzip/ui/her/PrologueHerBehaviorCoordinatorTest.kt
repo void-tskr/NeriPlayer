@@ -381,7 +381,9 @@ class PrologueHerBehaviorCoordinatorTest {
             trustedSource = "local_notification_host",
             externalMessageId = "local-host-1",
             evidenceRef = "receipt-1",
-            observedAt = base
+            observedAt = base,
+            relatedActionIntentId = action.id,
+            relatedLocalMessageId = "msg-unknown-trusted"
         )
         val result = coordinator.completeUnknownReview(
             access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, evidence, base + 1_000L

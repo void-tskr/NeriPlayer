@@ -1620,85 +1620,25 @@ class PrologueHerService : Service() {
                 )
             }
         }
-        if (!snapshot.settings.behaviorEnabled ||
-            snapshot.behavior.migrationState != HerBehaviorMigrationState.CONFIRMED
-        ) return
-        // One model-backed outreach candidate per periodic tick; no template fallback.
-        val scheduled = snapshot.behavior.intents.values
-            .filter {
-                it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
-                    it.status == HER_ACTION_STATUS_SCHEDULED
-            }
-            .sortedBy { it.createdAt }
-            .firstOrNull()
-        if (scheduled != null && PrologueHerAi.isConfigured(snapshot) &&
-            (scheduled.expiresAt == 0L || now < scheduled.expiresAt)
-        ) {
-            val begin = coordinator.beginMotivationGeneration(access, scheduled.id, now)
-            if (begin is HerStateCommitResult.Committed) {
-                val persona = snapshot.persona
+        val aiConfigured = PrologueHerAi.isConfigured(snapshot)
+        PrologueHerMotivationRuntime.runModelAndLocal(
+            coordinator = coordinator,
+            access = access,
+            aiConfigured = aiConfigured,
+            generate = { latest, action ->
+                val persona = latest.persona
                 val system = "你是${persona.name.ifBlank { "她" }}。请以第一人称自然表达此刻想主动说的话，只输出一条简短消息，不要标题、不要 Markdown、不要编造未提供的经历。"
-                val prompt = buildMotivationPrompt(snapshot, scheduled)
-                val text = try {
-                    PrologueHerAi.complete(snapshot, secrets.apiKey, system, prompt, temperature = 0.8, maxTokens = 220)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    ""
-                }
-                if (text.isNotBlank()) {
-                    val completed = coordinator.completeMotivationGeneration(access, scheduled.id, text, now)
-                    if (completed is HerStateCommitResult.Committed) {
-                        coordinator.submitMotivationIntent(access, scheduled.id, now)
-                    } else {
-                        coordinator.failMotivationGeneration(access, scheduled.id, "generation_complete_failed", now)
-                    }
-                } else {
-                    coordinator.failMotivationGeneration(access, scheduled.id, "model_generation_failed", now)
-                }
-            }
-        }
-        // READY actions whose earlier submit was deferred by a temporary policy/budget gate are retried.
-        snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
-        val ready = snapshot.behavior.intents.values
-            .filter {
-                it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
-                    it.status == HER_ACTION_STATUS_READY &&
-                    it.generatedContent.isNotBlank()
-            }
-            .sortedBy { it.createdAt }
-            .firstOrNull()
-        if (ready != null) {
-            coordinator.submitMotivationIntent(access, ready.id, now)
-        }
-        // Local notification path uses the same ActionIntent/budget gate, never QQ fallback.
-        snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
-        val local = snapshot.behavior.intents.values
-            .filter {
-                it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
-                    it.status == HER_ACTION_STATUS_SUBMITTED &&
-                    it.targetChannel == HER_CHANNEL_LOCAL
-            }
-            .sortedBy { it.createdAt }
-            .firstOrNull()
-        if (local != null) {
-            when (val gate = coordinator.beginLocalMotivationDispatch(access, local.id, now)) {
-                HerBehaviorDispatchGate.Started -> {
-                    val accepted = postMessageNotification(
-                        snapshot.persona.name.ifBlank { "她" },
-                        local.generatedContent
-                    )
-                    coordinator.completeLocalMotivationNotification(
-                        access = access,
-                        intentId = local.id,
-                        accepted = accepted,
-                        detail = if (accepted) "host_accepted" else "host_rejected",
-                        now = System.currentTimeMillis()
-                    )
-                }
-                else -> Unit
-            }
-        }
+                PrologueHerAi.complete(
+                    latest,
+                    secrets.apiKey,
+                    system,
+                    PrologueHerMotivationRuntime.buildPrompt(latest, action),
+                    temperature = 0.8,
+                    maxTokens = 220
+                )
+            },
+            publishLocal = { title, text -> postMessageNotification(title, text) }
+        )
     }
 
     private fun buildMotivationPrompt(state: HerState, action: HerActionIntent): String {

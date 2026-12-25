@@ -246,6 +246,7 @@ class PrologueHerMotivationEngineTest {
     fun `trusted evidence resolves unknown but unresolved review does not`() {
         val action = HerActionIntent(
             id = "act-1", scopeId = "scope-a", status = HER_ACTION_STATUS_UNKNOWN,
+            delivery = HerActionDeliveryRef(localMessageId = "msg-act-1"),
             unknownGovernance = HerUnknownGovernance(
                 since = base,
                 retentionDeadlineAt = base + HER_UNKNOWN_RETENTION_MS,
@@ -261,12 +262,18 @@ class PrologueHerMotivationEngineTest {
         assertEquals(HER_OUTCOME_NONE, unresolved.behavior.intents[action.id]!!.outcomeState)
         val (rejected, rejectedChanged) = PrologueHerMotivationEngine.completeUnknownReview(
             state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
-            HerUnknownEvidence(trustedSource = "user", evidenceRef = "fake", observedAt = base), base + 2_000, "local_owner", "fake"
+            HerUnknownEvidence(
+                trustedSource = "user", evidenceRef = "fake", observedAt = base,
+                relatedActionIntentId = action.id, relatedLocalMessageId = "msg-act-1"
+            ), base + 2_000, "local_owner", "fake"
         )
         assertFalse(rejectedChanged)
         val (accepted, acceptedChanged) = PrologueHerMotivationEngine.completeUnknownReview(
             state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
-            HerUnknownEvidence(trustedSource = "qq_platform", evidenceRef = "receipt-1", observedAt = base), base + 3_000, "trusted_adapter", "accepted"
+            HerUnknownEvidence(
+                trustedSource = "qq_platform", evidenceRef = "receipt-1", observedAt = base,
+                relatedActionIntentId = action.id, relatedLocalMessageId = "msg-act-1"
+            ), base + 3_000, "trusted_adapter", "accepted"
         )
         assertTrue(acceptedChanged)
         assertEquals(HER_ACTION_STATUS_COMPLETED, accepted.behavior.intents[action.id]!!.status)
@@ -413,12 +420,23 @@ class PrologueHerMotivationEngineTest {
                 lastWakeAt = null
             )
         ))
-        val asleep = PrologueHerMotivationEngine.applySleepPolicy(state, base + 1_000L)
+        // A single high-pressure tick only starts the sustained-pressure window.
+        val onset = PrologueHerMotivationEngine.applySleepPolicy(state, base + 1_000L)
+        assertEquals(HerSleepMode.AWAKE, onset.characterBody.sleep.mode)
+        assertNotNull(onset.characterBody.sleep.highPressureSince)
+        val asleep = PrologueHerMotivationEngine.applySleepPolicy(
+            onset, base + 1_000L + HER_SLEEP_ONSET_SUSTAIN_MS + 1L
+        )
         assertEquals(HerSleepMode.ASLEEP, asleep.characterBody.sleep.mode)
+        // Low pressure before min sleep must not be treated as normal wake.
         val lowPressure = asleep.copy(characterBody = asleep.characterBody.copy(
             sleep = asleep.characterBody.sleep.copy(pressure = 0.1)
         ))
-        val awake = PrologueHerMotivationEngine.applySleepPolicy(lowPressure, base + 2_000L)
+        val stillAsleep = PrologueHerMotivationEngine.applySleepPolicy(lowPressure, base + 2_000L)
+        assertEquals(HerSleepMode.ASLEEP, stillAsleep.characterBody.sleep.mode)
+        val awake = PrologueHerMotivationEngine.applySleepPolicy(
+            lowPressure, base + 2_000L + HER_SLEEP_MIN_SLEEP_MS
+        )
         assertEquals(HerSleepMode.AWAKE, awake.characterBody.sleep.mode)
     }
 
