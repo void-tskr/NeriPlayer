@@ -54,6 +54,13 @@ internal object PrologueHerMotivationRuntime {
                         ""
                     }
                     val completedAt = clock()
+                    if (text.isBlank()) {
+                        // Empty model output never becomes READY or dispatchable.
+                        coordinator.failMotivationGeneration(
+                            access, begin.actionId, "model_generation_failed", completedAt
+                        )
+                        return
+                    }
                     val completed = coordinator.completeMotivationGeneration(
                         access = access,
                         intentId = begin.actionId,

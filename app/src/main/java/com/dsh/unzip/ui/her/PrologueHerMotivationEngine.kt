@@ -518,6 +518,7 @@ internal object PrologueHerMotivationEngine {
                 mode = HerSleepMode.ASLEEP,
                 sleepStartedAt = now,
                 sleepStartedMonotonicAt = monoNow,
+                lastEpisodeId = id,
                 lastWakeMonotonicAt = sleep.lastWakeMonotonicAt,
                 highPressureSince = null,
                 highPressureSinceMonotonicAt = null,
