@@ -1106,19 +1106,19 @@ class PrologueHerRemediationTest {
             lastAdvancedAt = base, lastMonotonicAt = baseMono, bootSessionId = boot,
             lastWakeAt = base - HER_SLEEP_MIN_AWAKE_MS - 60_000L,
             lastWakeMonotonicAt = baseMono - HER_SLEEP_MIN_AWAKE_MS - 60_000L,
-            highPressureSince = base - HER_SLEEP_ONSET_SUSTAIN_MS - 1_000L,
-            highPressureSinceMonotonicAt = baseMono - HER_SLEEP_ONSET_SUSTAIN_MS - 1_000L
+            highPressureSince = base - (HER_SLEEP_ONSET_SUSTAIN_MS - 60_000L),
+            highPressureSinceMonotonicAt = baseMono - (HER_SLEEP_ONSET_SUSTAIN_MS - 60_000L)
         )))
         // Wall jumps forward 10 hours; monotonic elapsed is still below 30 minutes -> no sleep.
         val beforeOnset = PrologueHerMotivationEngine.applySleepPolicy(
             awake, now = base + 10L * 3_600_000L,
-            monoNow = baseMono + HER_SLEEP_ONSET_SUSTAIN_MS + 30_000L, bootId = boot
+            monoNow = baseMono, bootId = boot
         )
         assertEquals(HerSleepMode.AWAKE, beforeOnset.characterBody.sleep.mode)
         // Actual monotonic sustained window crosses 30m while awake minimum is already met.
         val onset = PrologueHerMotivationEngine.applySleepPolicy(
             awake, now = base + 20L * 3_600_000L,
-            monoNow = baseMono + HER_SLEEP_ONSET_SUSTAIN_MS + 60_000L, bootId = boot
+            monoNow = baseMono + 60_000L, bootId = boot
         )
         assertEquals(HerSleepMode.ASLEEP, onset.characterBody.sleep.mode)
         // Sleep minimum/maximum use monotonic time; wall forward/rollback cannot end sleep early.
