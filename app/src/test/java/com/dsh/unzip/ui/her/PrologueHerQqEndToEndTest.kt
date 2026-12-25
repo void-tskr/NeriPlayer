@@ -265,7 +265,7 @@ class PrologueHerQqEndToEndTest {
             id = actionId, scopeId = scopeId, actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
             status = HER_ACTION_STATUS_SUBMITTED, deliveryState = HER_DELIVERY_QUEUED,
             sourceIntentionId = "intent-race-e2e", targetChannel = HER_CHANNEL_QQ_PRIVATE,
-            targetKind = HER_QQ_KIND_PRIVATE, targetBindingId = qqAccess.bindingId,
+            targetKind = HER_QQ_KIND_PRIVATE, targetBindingId = qqAccess.bindingId.orEmpty(),
             generatedContent = "race content", summary = "race", topicKey = normalizeTopicKey("race"),
             createdAt = System.currentTimeMillis() - 20_000L, updatedAt = System.currentTimeMillis() - 10_000L,
             revision = 2L,
