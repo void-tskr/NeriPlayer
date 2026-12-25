@@ -1592,14 +1592,14 @@ class PrologueHerRemediationTest {
         assertFalse(appSources.contains("issueQqReceipt"))
         assertFalse(appSources.contains("issueLocalHostReceipt"))
         val trustFile = java.io.File(
-            "../../modules/her-receipt-trust/src/main/java/moe/ouom/neriplayer/receipt/trust/TrustedReceiptRuntime.kt"
+            "../modules/her-receipt-trust/src/main/java/moe/ouom/neriplayer/receipt/trust/TrustedReceiptRuntime.kt"
         )
         val trustSource = trustFile.readText()
         assertTrue(trustSource.contains("private fun sign("))
         assertTrue(trustSource.contains("private val key"))
         assertFalse(trustSource.contains("fun sign("))
         val contractFile = java.io.File(
-            "../../modules/her-receipt-contract/src/main/java/moe/ouom/neriplayer/receipt/HerReceiptContract.kt"
+            "../modules/her-receipt-contract/src/main/java/moe/ouom/neriplayer/receipt/HerReceiptContract.kt"
         )
         val contractSource = contractFile.readText()
         assertFalse(contractSource.contains("HmacSHA256"))
