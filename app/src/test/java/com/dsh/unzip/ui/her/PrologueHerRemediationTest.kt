@@ -1581,27 +1581,29 @@ class PrologueHerRemediationTest {
     }
 
     @Test
-    fun `r2-07 signing authority is file-private and business code only has verification facade`() {
-        val root = java.io.File("src/main/java/com/dsh/unzip/ui/her")
-        val adapterFile = java.io.File(root, "PrologueHerTrustedReceiptAuthority.kt")
-        val source = adapterFile.readText()
-        assertTrue(source.contains("private object PrologueHerTrustedReceiptAuthority"))
-        assertTrue(source.contains("private fun sign("))
-        assertTrue(source.contains("internal fun verifyTrustedReceiptEvidence"))
-        val forbiddenSigning = listOf("issueQqReceipt", "issueLocalHostReceipt")
-        val otherMain = root.listFiles().orEmpty()
-            .filter { it.name != adapterFile.name && it.extension == "kt" }
-            .associate { it.name to it.readText() }
-        assertTrue(otherMain.isNotEmpty())
-        for ((name, text) in otherMain) {
-            assertFalse("$name must not reference private authority", text.contains("PrologueHerTrustedReceiptAuthority"))
-            for (sign in forbiddenSigning) {
-                assertFalse("$name must not call signing API $sign", text.contains(sign))
-            }
-        }
-        assertTrue(otherMain["PrologueHerMotivationEngine.kt"].orEmpty().contains("verifyTrustedReceiptEvidence"))
-        assertTrue(source.contains("PrologueHerQqReceiptAdapter"))
-        assertTrue(source.contains("PrologueHerLocalHostReceiptAdapter"))
+    fun `r2-07 signing authority is removed from app and isolated in trust module`() {
+        val appRoot = java.io.File("src/main/java/com/dsh/unzip/ui/her")
+        assertFalse(java.io.File(appRoot, "PrologueHerTrustedReceiptAuthority.kt").exists())
+        assertFalse(java.io.File(appRoot, "PrologueHerQqReceiptAdapter.kt").exists())
+        val appSources = appRoot.listFiles().orEmpty()
+            .filter { it.extension == "kt" }
+            .joinToString("\n") { it.readText() }
+        assertFalse(appSources.contains("moe.ouom.neriplayer.receipt.trust"))
+        assertFalse(appSources.contains("issueQqReceipt"))
+        assertFalse(appSources.contains("issueLocalHostReceipt"))
+        val trustFile = java.io.File(
+            "../../modules/her-receipt-trust/src/main/java/moe/ouom/neriplayer/receipt/trust/TrustedReceiptRuntime.kt"
+        )
+        val trustSource = trustFile.readText()
+        assertTrue(trustSource.contains("private fun sign("))
+        assertTrue(trustSource.contains("private val key"))
+        assertFalse(trustSource.contains("fun sign("))
+        val contractFile = java.io.File(
+            "../../modules/her-receipt-contract/src/main/java/moe/ouom/neriplayer/receipt/HerReceiptContract.kt"
+        )
+        val contractSource = contractFile.readText()
+        assertFalse(contractSource.contains("HmacSHA256"))
+        assertFalse(contractSource.contains("fun sign("))
     }
 
     private class FakeStorage(private val initial: HerState) : HerStateStorage {
