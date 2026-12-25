@@ -479,6 +479,8 @@ dependencies {
             add(libraryCoverageExecution.name, project(mapOf("path" to module, "configuration" to "coverageExecutionElements")))
         }
     }
+    implementation(project(":her-receipt-contract"))
+    runtimeOnly(project(":her-receipt-trust"))
     implementation(project(":ksp-annotations"))
     implementation(libs.androidx.profileinstaller)
     baselineProfile(project(":baselineprofile"))
