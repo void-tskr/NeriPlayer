@@ -279,7 +279,7 @@ class PrologueHerMotivationEngineTest {
             override suspend fun save(state: HerState): Result<Unit> { stored = state; return Result.success(Unit) }
             override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
         })
-        fun access(): HerAccessContext = (PrologueHerScopeResolver(coordinator).resolve(
+        suspend fun access(): HerAccessContext = (PrologueHerScopeResolver(coordinator).resolve(
             initial.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID
         ) as HerScopeResolution.Granted).access
         var ctx = access()

@@ -1500,7 +1500,7 @@ class PrologueHerRemediationTest {
     @Test
     fun `r2-05 service send result races with stale UNKNOWN recovery and late receipt still resolves`() = runTest {
         val now = System.currentTimeMillis()
-        fun seed(nowMs: Long): Triple<PrologueHerStateCoordinator, HerAccessContext, HerQqOutboxRecord> {
+        suspend fun seed(nowMs: Long): Triple<PrologueHerStateCoordinator, HerAccessContext, HerQqOutboxRecord> {
             val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
             var access = localAccess(coordinator)
             assertTrue(coordinator.updateSettings(access, "race") {
