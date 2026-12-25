@@ -43,6 +43,21 @@ for step in 2 3 4; do
     break
   fi
 done
+# Dismiss the optional notification-permission explanation dialog, then enter the main app.
+if grep -q '暂不授予' emulator-output/window-4.xml 2>/dev/null; then
+  adb shell input tap 350 1400 || true
+  sleep 4
+  adb exec-out screencap -p > emulator-output/screen-5.png || true
+  adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
+  adb pull /sdcard/window.xml emulator-output/window-5.xml >/dev/null 2>&1 || true
+  if grep -q '进入序' emulator-output/window-5.xml 2>/dev/null; then
+    adb shell input tap 540 2200 || true
+    sleep 6
+    adb exec-out screencap -p > emulator-output/screen-6.png || true
+    adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
+    adb pull /sdcard/window.xml emulator-output/window-6.xml >/dev/null 2>&1 || true
+  fi
+fi
 adb logcat -d -t 2000 > emulator-output/logcat.txt || true
 if grep -q 'FATAL EXCEPTION' emulator-output/logcat.txt; then
   echo "fatal exception detected" >&2
