@@ -1197,7 +1197,7 @@ class PrologueHerRemediationTest {
         assertTrue(coordinator.replace(access, "seed-qq-late", seed) is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
         fun receipt(
-            outboxId: String, actionId: String, messageId: String,
+            outboxId: String, actionId: String?, messageId: String?,
             outcome: String = HER_QQ_OUTBOX_STATUS_SENT,
             target: String = "target-late", receiptId: String = "receipt-1", external: String? = "external-1"
         ) = HerQqGatewayReceipt(
