@@ -995,13 +995,25 @@ class PrologueHerService : Service() {
             QqSendOutcome.PERMANENT -> HER_QQ_OUTBOX_STATUS_FAILED
             QqSendOutcome.UNKNOWN -> HER_QQ_OUTBOX_STATUS_UNKNOWN
         }
-        val completed = coordinator.completeQqOutbox(
+        val receiptAt = System.currentTimeMillis()
+        val completed = PrologueHerQqReceiptAdapter.handleReceipt(
+            coordinator = coordinator,
             access = access,
-            id = id,
-            status = status,
-            externalMessageId = result.messageId,
-            error = result.detail,
-            retryAfterMs = result.retryAfterMs
+            receipt = HerQqGatewayReceipt(
+                outboxId = record.id,
+                actionIntentId = record.sourceActionIntentId,
+                localMessageId = record.localMessageId,
+                targetId = record.targetId,
+                gatewayReceiptId = result.messageId
+                    ?: "qq-result:${record.id}:${result.outcome.name}:${result.code ?: 0}:$receiptAt",
+                externalMessageId = result.messageId,
+                outcome = status,
+                observedAt = receiptAt,
+                sessionRef = "qq-gateway:${record.targetId}",
+                requestRef = "outbox:${record.id}:attempt:${record.attempts}",
+                error = result.detail
+            ),
+            now = receiptAt
         )
         if (completed !is HerStateCommitResult.Committed) {
             // The send may already have reached QQ. Persist the conservative
@@ -1595,7 +1607,14 @@ class PrologueHerService : Service() {
         val access = localAccess() ?: return
         val now = System.currentTimeMillis()
         val monoNow = android.os.SystemClock.elapsedRealtime()
-        coordinator.tickMotivation(access, now, monoNow)
+        val bootId = runCatching {
+            android.provider.Settings.Global.getInt(
+                contentResolver,
+                android.provider.Settings.Global.BOOT_COUNT,
+                -1
+            ).toString()
+        }.getOrNull()
+        coordinator.tickMotivation(access, now, monoNow, bootId)
         var snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
         // Episode-bound maintenance state machine persisted in State, never a prefs last-ID bypass.
         val sleep = snapshot.characterBody.sleep

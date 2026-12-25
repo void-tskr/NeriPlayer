@@ -271,9 +271,15 @@ class PrologueHerMotivationEngineTest {
         assertFalse(rejectedChanged)
         val (accepted, acceptedChanged) = PrologueHerMotivationEngine.completeUnknownReview(
             state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
-            HerUnknownEvidence(
-                trustedSource = "qq_platform", evidenceRef = "receipt-1", observedAt = base,
-                relatedActionIntentId = action.id, relatedLocalMessageId = "msg-act-1"
+            PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
+                externalMessageId = null,
+                evidenceRef = "receipt-1",
+                observedAt = base,
+                actionIntentId = action.id,
+                localMessageId = "msg-act-1",
+                targetId = "local-target",
+                sessionRef = "test-session",
+                now = base + 3_000
             ), base + 3_000, "trusted_adapter", "accepted"
         )
         assertTrue(acceptedChanged)

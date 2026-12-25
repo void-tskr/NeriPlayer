@@ -143,6 +143,41 @@ internal class PrologueHerStateCoordinator(
         decision ?: HerStateCommitResult.Committed(next, next.stateRevision)
     }
 
+    private suspend fun <T> updateInternalWithResult(
+        access: HerAccessContext,
+        reason: String,
+        requiredAdminCapabilities: Set<String> = emptySet(),
+        transform: (HerState) -> Pair<HerState, T>
+    ): Pair<HerStateCommitResult, T?> = mutex.withLock {
+        val read = loadLocked()
+        val current = state
+        if (current == null) {
+            return@withLock HerStateCommitResult.Unavailable(read) to null
+        }
+        managementAccessFailure(current, access, requiredAdminCapabilities)?.let {
+            return@withLock it to null
+        }
+        val (transformed, result) = try {
+            transform(current)
+        } catch (error: Throwable) {
+            return@withLock HerStateCommitResult.TransformFailed(error) to null
+        }
+        if (transformed == current) {
+            return@withLock HerStateCommitResult.Committed(current, current.stateRevision) to result
+        }
+        val next = PrologueHerMotivationNormalize.normalize(transformed)
+            .copy(stateRevision = current.stateRevision + 1)
+        val saved = withContext(NonCancellable) { storage.save(next) }
+        if (saved.isFailure) {
+            return@withLock HerStateCommitResult.PersistFailed(
+                saved.exceptionOrNull() ?: IllegalStateException("state save failed")
+            ) to null
+        }
+        state = next
+        loadResult = HerStateReadResult.Success(next)
+        HerStateCommitResult.Committed(next, next.stateRevision) to result
+    }
+
     suspend fun updateSettings(
         access: HerAccessContext,
         reason: String,
@@ -2328,14 +2363,15 @@ internal class PrologueHerStateCoordinator(
     internal suspend fun tickMotivation(
         access: HerAccessContext,
         now: Long,
-        monoNow: Long? = null
+        monoNow: Long? = null,
+        bootId: String? = null
     ): HerStateCommitResult = updateInternal(
         access = access,
         reason = "motivation.tick",
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state ->
-        var next = PrologueHerMotivationEngine.applySleepPolicy(state, now, monoNow = monoNow)
-        next = PrologueHerMotivationEngine.advance(next, now, monoNow).state
+        var next = PrologueHerMotivationEngine.applySleepPolicy(state, now, monoNow = monoNow, bootId = bootId)
+        next = PrologueHerMotivationEngine.advance(next, now, monoNow, bootId).state
         next = PrologueHerMotivationEngine.checkUnknown(next, now).first
         next = PrologueHerMotivationEngine.recoverSleepMaintenanceRequests(next, now)
         val episodeId = next.characterBody.sleep.lastEpisodeId
@@ -2429,6 +2465,15 @@ internal class PrologueHerStateCoordinator(
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state -> PrologueHerMotivationEngine.wake(state, now, reason) }
 
+    internal suspend fun recoverLocalDispatches(
+        access: HerAccessContext,
+        now: Long
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "behavior.local.recover",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state -> PrologueHerMotivationEngine.recoverLocalDispatches(state, now) }
+
     internal suspend fun setOutreachOptOut(
         access: HerAccessContext,
         scopeId: String,
@@ -2500,16 +2545,33 @@ internal class PrologueHerStateCoordinator(
 
     internal suspend fun completeSleepMaintenance(
         access: HerAccessContext,
+        requestId: String,
         episodeId: String,
+        leaseOwner: String,
+        leaseToken: String,
+        claimRevision: Long,
+        expectedRevision: Long,
         outcome: String,
         error: String,
         now: Long
-    ): HerStateCommitResult = updateInternal(
+    ): HerStateCommitResult = updateInternalDecision(
         access = access,
         reason = "sleep.maintenance.complete",
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state ->
-        PrologueHerMotivationEngine.completeSleepMaintenance(state, episodeId, outcome, error, now)
+        val (next, completed) = PrologueHerMotivationEngine.completeSleepMaintenance(
+            state = state,
+            requestId = requestId,
+            episodeId = episodeId,
+            leaseOwner = leaseOwner,
+            leaseToken = leaseToken,
+            claimRevision = claimRevision,
+            expectedRevision = expectedRevision,
+            outcome = outcome,
+            error = error,
+            now = now
+        )
+        if (completed) next to null else next to HerStateCommitResult.PermissionDenied("sleep_maintenance_completion_rejected")
     }
 
     internal suspend fun recoverSleepMaintenance(
@@ -2560,45 +2622,67 @@ internal class PrologueHerStateCoordinator(
     internal suspend fun beginMotivationGeneration(
         access: HerAccessContext,
         intentId: String,
+        expectedRevision: Long,
         now: Long
-    ): HerStateCommitResult = updateInternal(
-        access = access,
-        reason = "behavior.generation.begin",
-        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
-    ) { state ->
-        val action = state.behavior.intents[intentId] ?: return@updateInternal state
-        if (action.status !in setOf(
-                HER_ACTION_STATUS_PROPOSED, HER_ACTION_STATUS_VALIDATED, HER_ACTION_STATUS_SCHEDULED
-            )
-        ) return@updateInternal state
-        if (action.expiresAt > 0L && now >= action.expiresAt) {
-            return@updateInternal expireAction(state, action, now, "expired_before_generation")
-        }
-        outreachGenerationBlocker(state, action, now)?.let { blocker ->
-            return@updateInternal markActionError(state, action, blocker)
-        }
-        val scope = state.behavior.scopes[action.scopeId] ?: return@updateInternal markActionError(state, action, "scope_unavailable")
-        val day = localDayKey(now)
-        val currentCount = if (scope.scheduler.generationDayKey == day) scope.scheduler.generationCountToday else 0
-        if (currentCount >= state.settings.behaviorDailyGenerationLimit.coerceIn(1, HER_BEHAVIOR_MAX_DAILY_LIMIT)) {
-            return@updateInternal markActionError(state, action, "generation_quota_exhausted")
-        }
-        val generating = action.copy(
-            status = HER_ACTION_STATUS_GENERATING,
-            updatedAt = now,
-            revision = action.revision + 1
-        )
-        state.copy(behavior = state.behavior.copy(
-            intents = state.behavior.intents + (intentId to generating),
-            scopes = state.behavior.scopes + (action.scopeId to scope.copy(
-                scheduler = scope.scheduler.copy(
-                    generationDayKey = day,
-                    generationCountToday = currentCount + 1,
-                    lastGenerationAt = now,
-                    revision = scope.scheduler.revision + 1
+    ): HerMotivationGenerationStart {
+        val (_, result) = updateInternalWithResult(
+            access = access,
+            reason = "behavior.generation.begin",
+            requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+        ) { state ->
+            val action = state.behavior.intents[intentId]
+                ?: return@updateInternalWithResult state to HerMotivationGenerationStart.Stale(intentId, "action_missing")
+            if (action.status !in setOf(
+                    HER_ACTION_STATUS_PROPOSED, HER_ACTION_STATUS_VALIDATED, HER_ACTION_STATUS_SCHEDULED
                 )
+            ) {
+                return@updateInternalWithResult state to HerMotivationGenerationStart.Stale(intentId, "action_not_generatable")
+            }
+            if (action.revision != expectedRevision) {
+                return@updateInternalWithResult state to HerMotivationGenerationStart.Stale(intentId, "action_revision_mismatch")
+            }
+            if (action.expiresAt > 0L && now >= action.expiresAt) {
+                return@updateInternalWithResult expireAction(state, action, now, "expired_before_generation") to
+                    HerMotivationGenerationStart.Stale(intentId, "expired_before_generation")
+            }
+            val blocker = outreachGenerationBlocker(state, action, now)
+            if (blocker != null) {
+                val gate = when (blocker) {
+                    "quiet_window", "budget_or_cooldown" ->
+                        HerMotivationGenerationStart.Deferred(intentId, blocker, now + 60_000L)
+                    else -> HerMotivationGenerationStart.Denied(intentId, blocker)
+                }
+                return@updateInternalWithResult markActionError(state, action, blocker) to gate
+            }
+            val scope = state.behavior.scopes[action.scopeId]
+                ?: return@updateInternalWithResult markActionError(state, action, "scope_unavailable") to
+                    HerMotivationGenerationStart.Denied(intentId, "scope_unavailable")
+            val day = localDayKey(now)
+            val currentCount = if (scope.scheduler.generationDayKey == day) scope.scheduler.generationCountToday else 0
+            if (currentCount >= state.settings.behaviorDailyGenerationLimit.coerceIn(1, HER_BEHAVIOR_MAX_DAILY_LIMIT)) {
+                return@updateInternalWithResult markActionError(state, action, "generation_quota_exhausted") to
+                    HerMotivationGenerationStart.Deferred(intentId, "generation_quota_exhausted", now + 60_000L)
+            }
+            val generating = action.copy(
+                status = HER_ACTION_STATUS_GENERATING,
+                errorCode = "",
+                updatedAt = now,
+                revision = action.revision + 1
+            )
+            val next = state.copy(behavior = state.behavior.copy(
+                intents = state.behavior.intents + (intentId to generating),
+                scopes = state.behavior.scopes + (action.scopeId to scope.copy(
+                    scheduler = scope.scheduler.copy(
+                        generationDayKey = day,
+                        generationCountToday = currentCount + 1,
+                        lastGenerationAt = now,
+                        revision = scope.scheduler.revision + 1
+                    )
+                ))
             ))
-        ))
+            next to HerMotivationGenerationStart.Started(intentId, generating.revision)
+        }
+        return result ?: HerMotivationGenerationStart.Failed(intentId, "transaction_failed")
     }
 
     internal suspend fun failMotivationGeneration(
@@ -2626,37 +2710,60 @@ internal class PrologueHerStateCoordinator(
         access: HerAccessContext,
         intentId: String,
         generatedText: String,
+        expectedRevision: Long,
         now: Long
-    ): HerStateCommitResult = updateInternal(
-        access = access,
-        reason = "behavior.generation.complete",
-        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
-    ) { state ->
-        val action = state.behavior.intents[intentId] ?: return@updateInternal state
-        if (action.status != HER_ACTION_STATUS_GENERATING) return@updateInternal state
-        if (action.expiresAt > 0L && now >= action.expiresAt) {
-            return@updateInternal expireAction(state, action, now, "expired_during_generation")
-        }
-        val blocker = outreachGenerationBlocker(state, action, now)
-        if (blocker != null || generatedText.isBlank()) {
-            val retry = action.copy(
-                status = HER_ACTION_STATUS_SCHEDULED,
-                errorCode = blocker ?: "empty_generated_content",
+    ): HerMotivationGenerationCompletion {
+        val (_, result) = updateInternalWithResult(
+            access = access,
+            reason = "behavior.generation.complete",
+            requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+        ) { state ->
+            val action = state.behavior.intents[intentId]
+                ?: return@updateInternalWithResult state to HerMotivationGenerationCompletion.Stale(intentId, "action_missing")
+            if (action.status != HER_ACTION_STATUS_GENERATING) {
+                return@updateInternalWithResult state to HerMotivationGenerationCompletion.Stale(intentId, "action_not_generating")
+            }
+            if (action.revision != expectedRevision) {
+                return@updateInternalWithResult state to HerMotivationGenerationCompletion.Stale(intentId, "action_revision_mismatch")
+            }
+            if (action.expiresAt > 0L && now >= action.expiresAt) {
+                return@updateInternalWithResult expireAction(state, action, now, "expired_during_generation") to
+                    HerMotivationGenerationCompletion.Stale(intentId, "expired_during_generation")
+            }
+            val blocker = outreachGenerationBlocker(state, action, now)
+            val rejectReason = when {
+                blocker != null -> blocker
+                generatedText.isBlank() -> "empty_generated_content"
+                else -> null
+            }
+            if (rejectReason != null) {
+                val retry = action.copy(
+                    status = HER_ACTION_STATUS_SCHEDULED,
+                    generatedContent = "",
+                    errorCode = rejectReason,
+                    updatedAt = now,
+                    revision = action.revision + 1
+                )
+                val next = state.copy(behavior = state.behavior.copy(
+                    intents = state.behavior.intents + (intentId to retry)
+                ))
+                return@updateInternalWithResult next to
+                    HerMotivationGenerationCompletion.Rejected(intentId, rejectReason)
+            }
+            val next = action.copy(
+                status = HER_ACTION_STATUS_READY,
+                generatedContent = generatedText.trim().take(8_000),
+                generatedAt = now,
+                errorCode = "",
                 updatedAt = now,
                 revision = action.revision + 1
             )
-            return@updateInternal state.copy(behavior = state.behavior.copy(
-                intents = state.behavior.intents + (intentId to retry)
+            val nextState = state.copy(behavior = state.behavior.copy(
+                intents = state.behavior.intents + (intentId to next)
             ))
+            nextState to HerMotivationGenerationCompletion.Completed(intentId, next.revision)
         }
-        val next = action.copy(
-            status = HER_ACTION_STATUS_READY,
-            generatedContent = generatedText.trim().take(8_000),
-            generatedAt = now,
-            updatedAt = now,
-            revision = action.revision + 1
-        )
-        state.copy(behavior = state.behavior.copy(intents = state.behavior.intents + (intentId to next)))
+        return result ?: HerMotivationGenerationCompletion.Failed(intentId, "transaction_failed")
     }
 
     internal suspend fun submitMotivationIntent(
@@ -3137,7 +3244,7 @@ internal class PrologueHerStateCoordinator(
         } else if (action.status != HER_ACTION_STATUS_UNKNOWN) {
             state to HerStateCommitResult.PermissionDenied("unknown_action_not_unknown")
         } else if (outcome != HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED &&
-            !PrologueHerMotivationEngine.isTrustedEvidenceForAction(evidence, action)
+            !PrologueHerMotivationEngine.isTrustedEvidenceForAction(evidence, action, now)
         ) {
             val gov = action.unknownGovernance
             if (gov == null) {
@@ -3174,7 +3281,29 @@ internal class PrologueHerStateCoordinator(
             if (!changed) {
                 state to HerStateCommitResult.PermissionDenied("unknown_review_rejected")
             } else {
-                clearActiveForUnknownIfIsolated(next, intentId) to null
+                val resolvedOutboxId = next.behavior.intents[intentId]?.delivery?.outboxId
+                val withOutbox = if (!resolvedOutboxId.isNullOrBlank()) {
+                    next.copy(qqOutbox = next.qqOutbox.map { record ->
+                        if (record.id != resolvedOutboxId) record else when (outcome) {
+                            HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED -> record.copy(
+                                status = HER_QQ_OUTBOX_STATUS_SENT,
+                                updatedAt = now,
+                                sentAt = now,
+                                externalMessageId = evidence?.externalMessageId ?: record.externalMessageId,
+                                error = "",
+                                content = ""
+                            )
+                            HER_UNKNOWN_REVIEW_OUTCOME_FAILED -> record.copy(
+                                status = HER_QQ_OUTBOX_STATUS_FAILED,
+                                updatedAt = now,
+                                error = evidence?.externalMessageId?.let { "late_receipt_failed:$it" } ?: "late_receipt_failed",
+                                content = ""
+                            )
+                            else -> record
+                        }
+                    })
+                } else next
+                clearActiveForUnknownIfIsolated(withOutbox, intentId) to null
             }
         }
     }

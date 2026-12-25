@@ -142,6 +142,11 @@ internal data class HerSleepPressureState(
     val lastEpisodeId: String? = null,
     val revision: Long = 0L,
     val highPressureSince: Long? = null,
+    /** Persisted boot/session id; optimistic monotonic anchors are only reused in this boot. */
+    val bootSessionId: String? = null,
+    val highPressureSinceMonotonicAt: Long? = null,
+    val sleepStartedMonotonicAt: Long? = null,
+    val lastWakeMonotonicAt: Long? = null,
     val lastClockAnomalyAt: Long? = null,
     val lastAdvanceWasClamped: Boolean = false
 )
@@ -167,6 +172,14 @@ internal const val HER_SLEEP_MAINT_MAX_ATTEMPTS = 3
 internal const val HER_SLEEP_MAINT_LEASE_MS = 2L * 60L * 1000L
 internal const val HER_SLEEP_MAINT_MAX_RECORDS = 64
 
+internal data class HerSleepMaintenanceAuditEvent(
+    val event: String = "",
+    val at: Long = 0L,
+    val actor: String = "",
+    val reasonCode: String = "",
+    val claimRevision: Long = 0L
+)
+
 internal data class HerSleepMaintenanceRequest(
     val id: String = "",
     val episodeId: String = "",
@@ -178,10 +191,14 @@ internal data class HerSleepMaintenanceRequest(
     val completedAt: Long? = null,
     val leaseOwner: String = "",
     val leaseUntil: Long = 0L,
+    /** Unique per claim; old workers cannot complete after a re-claim. */
+    val leaseToken: String = "",
+    val claimRevision: Long = 0L,
     val attemptCount: Int = 0,
     val enqueueAttempts: Int = 0,
     val maxAttempts: Int = HER_SLEEP_MAINT_MAX_ATTEMPTS,
     val lastError: String = "",
+    val auditEvents: List<HerSleepMaintenanceAuditEvent> = emptyList(),
     val revision: Long = 0L
 )
 
@@ -366,7 +383,13 @@ internal data class HerUnknownEvidence(
     /** Identity binding: evidence must name the original Action/transport identity. */
     val relatedActionIntentId: String? = null,
     val relatedOutboxId: String? = null,
-    val relatedLocalMessageId: String? = null
+    val relatedLocalMessageId: String? = null,
+    /** Original target/binding identity and adapter/session binding. */
+    val relatedTargetId: String? = null,
+    val sessionRef: String? = null,
+    /** Authority-issued adapter identity and MAC; plain trustedSource strings are insufficient. */
+    val receiptAdapterId: String? = null,
+    val receiptHandle: String? = null
 )
 
 internal data class HerActionIntent(

@@ -16,6 +16,9 @@ internal object PrologueHerMotivationRuntime {
         publishLocal: (String, String) -> Boolean,
         clock: () -> Long = { System.currentTimeMillis() }
     ) {
+        // Real Service Runtime entry: recover local PROCESSING from a previous process before
+        // any model generation or local dispatch is attempted.
+        coordinator.recoverLocalDispatches(access, clock())
         val now = clock()
         var snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
         if (!snapshot.settings.behaviorEnabled ||
@@ -32,25 +35,43 @@ internal object PrologueHerMotivationRuntime {
         if (scheduled != null && aiConfigured &&
             (scheduled.expiresAt == 0L || now < scheduled.expiresAt)
         ) {
-            val begin = coordinator.beginMotivationGeneration(access, scheduled.id, now)
-            if (begin is HerStateCommitResult.Committed) {
-                val text = try {
-                    generate(snapshot, scheduled)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    ""
-                }
-                val completedAt = clock()
-                if (text.isNotBlank()) {
-                    val completed = coordinator.completeMotivationGeneration(access, scheduled.id, text, completedAt)
-                    if (completed is HerStateCommitResult.Committed) {
-                        coordinator.submitMotivationIntent(access, scheduled.id, completedAt)
-                    } else {
-                        coordinator.failMotivationGeneration(access, scheduled.id, "generation_complete_failed", completedAt)
+            val begin = coordinator.beginMotivationGeneration(
+                access = access,
+                intentId = scheduled.id,
+                expectedRevision = scheduled.revision,
+                now = now
+            )
+            if (begin is HerMotivationGenerationStart.Started) {
+                // Use the latest committed snapshot and the exact revision authorized above.
+                val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+                val latestAction = latest.behavior.intents[begin.actionId]
+                if (latestAction != null && latestAction.revision == begin.actionRevision) {
+                    val text = try {
+                        generate(latest, latestAction)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        ""
                     }
-                } else {
-                    coordinator.failMotivationGeneration(access, scheduled.id, "model_generation_failed", completedAt)
+                    val completedAt = clock()
+                    val completed = coordinator.completeMotivationGeneration(
+                        access = access,
+                        intentId = begin.actionId,
+                        generatedText = text,
+                        expectedRevision = begin.actionRevision,
+                        now = completedAt
+                    )
+                    when (completed) {
+                        is HerMotivationGenerationCompletion.Completed -> {
+                            coordinator.submitMotivationIntent(access, completed.actionId, completedAt)
+                        }
+                        is HerMotivationGenerationCompletion.Failed ->
+                            coordinator.failMotivationGeneration(access, begin.actionId, "generation_complete_failed", completedAt)
+                        is HerMotivationGenerationCompletion.Rejected,
+                        is HerMotivationGenerationCompletion.Stale -> {
+                            // No creation or dispatch after failed post-generation governance.
+                        }
+                    }
                 }
             }
         }

@@ -196,6 +196,11 @@ internal class PrologueHerMemorySleepWorker(
             val owner = "sleep-worker:${newHerId("lease")}"
             val claimed = coordinator.claimSleepMaintenance(access, request.episodeId, owner, System.currentTimeMillis())
             if (claimed !is HerStateCommitResult.Committed) continue
+            val claimedState = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: continue
+            val claimedRequest = claimedState.characterBody.sleepMaintenance.firstOrNull {
+                it.episodeId == request.episodeId && it.status == HER_SLEEP_MAINT_STATUS_RUNNING &&
+                    it.leaseOwner == owner && it.leaseToken.isNotBlank()
+            } ?: continue
             val outcome = runCatching { orchestrator.run(access, episodeId = request.episodeId) }.getOrNull()
             val terminal = when {
                 outcome == null || outcome.errors.isNotEmpty() -> HER_SLEEP_MAINT_STATUS_FAILED
@@ -204,7 +209,12 @@ internal class PrologueHerMemorySleepWorker(
             }
             coordinator.completeSleepMaintenance(
                 access = access,
-                episodeId = request.episodeId,
+                requestId = claimedRequest.id,
+                episodeId = claimedRequest.episodeId,
+                leaseOwner = claimedRequest.leaseOwner,
+                leaseToken = claimedRequest.leaseToken,
+                claimRevision = claimedRequest.claimRevision,
+                expectedRevision = claimedRequest.revision,
                 outcome = terminal,
                 error = outcome?.errors?.joinToString(";").orEmpty().ifBlank { "maintenance_worker_failed" }.takeIf {
                     terminal == HER_SLEEP_MAINT_STATUS_FAILED

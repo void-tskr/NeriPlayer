@@ -50,8 +50,13 @@ class PrologueHerBehaviorCoordinatorTest {
         assertTrue(state.motivation.desires.any { it.scopeId == scheduled.scopeId })
         assertNotNull(state.motivation.lastDriveFrame)
 
-        assertTrue(coordinator.beginMotivationGeneration(access, scheduled.id, base) is HerStateCommitResult.Committed)
-        assertTrue(coordinator.completeMotivationGeneration(access, scheduled.id, "今天听到一段旋律，忽然想起你。", base) is HerStateCommitResult.Committed)
+        val started = coordinator.beginMotivationGeneration(access, scheduled.id, scheduled.revision, base)
+        assertTrue(started is HerMotivationGenerationStart.Started)
+        val startedRevision = (started as HerMotivationGenerationStart.Started).actionRevision
+        val completed = coordinator.completeMotivationGeneration(
+            access, scheduled.id, "今天听到一段旋律，忽然想起你。", startedRevision, base
+        )
+        assertTrue(completed is HerMotivationGenerationCompletion.Completed)
         assertTrue(coordinator.submitMotivationIntent(access, scheduled.id, base) is HerStateCommitResult.Committed)
         state = (coordinator.snapshot() as HerStateReadResult.Success).state
         var action = state.behavior.intents[scheduled.id]!!
@@ -377,14 +382,16 @@ class PrologueHerBehaviorCoordinatorTest {
         var access = localAccess(coordinator)
         assertTrue(coordinator.replace(access, "seed-trusted", seeded) is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
-        val evidence = HerUnknownEvidence(
-            trustedSource = "local_notification_host",
+        val evidence = PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
             externalMessageId = "local-host-1",
             evidenceRef = "receipt-1",
             observedAt = base,
-            relatedActionIntentId = action.id,
-            relatedLocalMessageId = "msg-unknown-trusted"
-        )
+            actionIntentId = action.id,
+            localMessageId = "msg-unknown-trusted",
+            targetId = "local-target",
+            sessionRef = "test-session",
+            now = base + 1_000L
+        )!!
         val result = coordinator.completeUnknownReview(
             access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, evidence, base + 1_000L
         )
