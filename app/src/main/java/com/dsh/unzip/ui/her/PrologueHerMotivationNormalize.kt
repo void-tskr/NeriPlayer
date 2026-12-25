@@ -58,11 +58,17 @@ internal object PrologueHerMotivationNormalize {
             sleep = sleep.copy(
                 pressure = pressure,
                 lastAdvancedAt = last,
+                lastMonotonicAt = sleep.lastMonotonicAt?.takeIf { it >= 0L },
                 sleepStartedAt = sleepStarted,
                 lastWakeAt = sleep.lastWakeAt?.takeIf { it > 0L },
                 revision = sleep.revision.coerceAtLeast(0L)
             ),
             episodes = episodes,
+            sleepMaintenance = body.sleepMaintenance
+                .filter { it.id.isNotBlank() && it.episodeId.isNotBlank() }
+                .distinctBy { it.id }
+                .takeLast(HER_SLEEP_MAINT_MAX_RECORDS)
+                .map { it.copy(revision = it.revision.coerceAtLeast(0L)) },
             lastUpdatedAt = body.lastUpdatedAt.coerceAtLeast(0L)
         )
     }

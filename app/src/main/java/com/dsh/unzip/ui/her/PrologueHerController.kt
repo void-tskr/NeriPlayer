@@ -624,6 +624,26 @@ internal class PrologueHerController(context: Context) {
         }
     }
 
+    fun setOutreachOptOut(scopeId: String, optOut: Boolean, reason: String = "user_refusal") {
+        scope.launch {
+            val access = localAccess()
+            if (access == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主管理权限不可用"))
+                return@launch
+            }
+            val result = coordinator.setOutreachOptOut(
+                access = access,
+                scopeId = scopeId,
+                optOut = optOut,
+                source = "ui",
+                reason = reason,
+                now = System.currentTimeMillis()
+            )
+            handleCommitResult(result)
+            if (result is HerStateCommitResult.Committed) syncService(reloadQq = true)
+        }
+    }
+
     fun checkUnknownDispatches() {
         scope.launch {
             val access = localAccess()

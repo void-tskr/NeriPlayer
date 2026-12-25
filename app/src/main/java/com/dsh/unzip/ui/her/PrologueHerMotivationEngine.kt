@@ -16,6 +16,24 @@ internal object PrologueHerMotivationEngine {
         evidence != null && evidence.trustedSource in trustedEvidenceSources &&
             evidence.evidenceRef.isNotBlank() && evidence.observedAt > 0L
 
+    /**
+     * A trusted receipt is only accepted when its identity is bound to the original
+     * Action and its transport identity. A non-empty source/ref alone is insufficient.
+     */
+    fun isTrustedEvidenceForAction(evidence: HerUnknownEvidence?, action: HerActionIntent): Boolean {
+        if (!isTrustedEvidence(evidence)) return false
+        val e = evidence!!
+        if (e.relatedActionIntentId != action.id) return false
+        val outboxId = action.delivery.outboxId
+        val localMessageId = action.delivery.localMessageId
+        if (outboxId.isNullOrBlank() && localMessageId.isNullOrBlank()) return false
+        if (!outboxId.isNullOrBlank() && e.relatedOutboxId != outboxId) return false
+        if (!localMessageId.isNullOrBlank() && e.relatedLocalMessageId != localMessageId) return false
+        val knownExternal = action.delivery.externalMessageId
+        if (!knownExternal.isNullOrBlank() && e.externalMessageId != knownExternal) return false
+        return true
+    }
+
     fun isVisibleChatMessage(status: HerChatMessageDeliveryStatus?): Boolean =
         status == HerChatMessageDeliveryStatus.NORMAL || status == HerChatMessageDeliveryStatus.SENT
 
@@ -25,7 +43,8 @@ internal object PrologueHerMotivationEngine {
         monoNow: Long? = null
     ): HerMotivationAdvanceResult {
         var next = state
-        val body = advanceBody(next.characterBody, now)
+        next = expireDuePreDispatchActions(next, now)
+        val body = advanceBody(next.characterBody, now, monoNow)
         next = next.copy(characterBody = body)
         var desireCreated = 0
         var desireReinforced = 0
@@ -80,14 +99,16 @@ internal object PrologueHerMotivationEngine {
                     status = HER_ACTION_STATUS_COMPLETED,
                     deliveryState = HER_DELIVERY_NOT_SUBMITTED,
                     outcomeState = HER_OUTCOME_NONE,
-                    sourceGoalId = if (chosen.actionType == HER_ACTION_TYPE_COMMITMENT) chosen.sourceIds.firstOrNull() else null,
+                    sourceGoalId = if (chosen.actionType in setOf(HER_ACTION_TYPE_COMMITMENT, HER_ACTION_TYPE_GOAL_ADVANCE)) chosen.sourceIds.firstOrNull() else null,
                     sourceThreadId = if (chosen.actionType == HER_ACTION_TYPE_FOLLOW_UP) chosen.sourceIds.firstOrNull() else null,
                     summary = when (chosen.actionType) {
                         HER_ACTION_TYPE_REST -> "休息一下"
                         HER_ACTION_TYPE_EXPLORE -> "探索新事物"
                         HER_ACTION_TYPE_INTEREST_ACTIVITY -> "进行兴趣活动"
                         HER_ACTION_TYPE_COMMITMENT -> "推进当前承诺"
+                        HER_ACTION_TYPE_GOAL_ADVANCE -> "推进当前目标"
                         HER_ACTION_TYPE_FOLLOW_UP -> "跟进未完成话题"
+                        HER_ACTION_TYPE_INTERNAL_REFLECT -> "内在反思"
                         else -> chosen.actionType
                     },
                     topicKey = normalizeTopicKey(chosen.actionType),
@@ -128,17 +149,14 @@ internal object PrologueHerMotivationEngine {
                         history = (next.behavior.history + history).takeLast(HER_MAX_ACTION_HISTORY)
                     )
                 )
-                next = when (chosen.actionType) {
-                    HER_ACTION_TYPE_REST -> relieveBoredom(next, scopeId, 0.3, 0.05, now)
-                    HER_ACTION_TYPE_EXPLORE, HER_ACTION_TYPE_INTEREST_ACTIVITY -> {
-                        val relieved = relieveBoredom(next, scopeId, 0.7, 0.2, now)
-                        recordNoveltyStimulus(
-                            relieved, scopeId, "internal:${chosen.actionType}:${now / INTERNAL_ACTION_COOLDOWN_MS}",
-                            internalAction.id, "internal_action", now, 0.3
-                        )
-                    }
-                    else -> relieveBoredom(next, scopeId, 0.6, 0.1, now)
-                }
+                next = applyInternalBehaviorEffects(
+                    state = next,
+                    scopeId = scopeId,
+                    actionType = chosen.actionType,
+                    actionId = internalAction.id,
+                    sourceIds = chosen.sourceIds,
+                    now = now
+                )
                 internalActionCreated++
                 continue
             }
@@ -152,6 +170,10 @@ internal object PrologueHerMotivationEngine {
                 ) && desiredTopic.isNotBlank() && it.normalizedTopicKey == desiredTopic
             }
             var intention = activeIntention
+            // One Intention has at most one linked ActionIntent. In particular, an isolated UNKNOWN
+            // Action clears activeIntentId for scheduler capacity, but it must never let the same
+            // Intention mint a new Action ID and bypass UNKNOWN governance.
+            if (intention?.linkedActionIntentId != null) continue
             if (intention == null) {
                 val desire = topDesire(next, scopeId)
                 val summary = when {
@@ -231,10 +253,12 @@ internal object PrologueHerMotivationEngine {
             actionCreated++
             actionId = action.id
         }
+        next = settleExpiredOutcomes(next, now)
         next = next.copy(
             behavior = next.behavior.copy(
                 scheduler = next.behavior.scheduler.copy(
                     lastTickAt = now,
+                    nextWakeAt = computeNextWakeAt(next, now),
                     revision = next.behavior.scheduler.revision + 1
                 )
             ),
@@ -252,16 +276,164 @@ internal object PrologueHerMotivationEngine {
         )
     }
 
-    fun advanceBody(body: HerCharacterBodyState, now: Long): HerCharacterBodyState {
+    /** Expire only pre-dispatch Actions; UNKNOWN/PROCESSING and terminal records are never re-sent or refunded here. */
+    private fun expireDuePreDispatchActions(state: HerState, now: Long): HerState {
+        val expirable = setOf(
+            HER_ACTION_STATUS_PROPOSED, HER_ACTION_STATUS_VALIDATED,
+            HER_ACTION_STATUS_SCHEDULED, HER_ACTION_STATUS_GENERATING,
+            HER_ACTION_STATUS_READY
+        )
+        var next = state
+        val due = state.behavior.intents.values
+            .filter { it.expiresAt in 1L..now && it.status in expirable }
+            .sortedBy { it.expiresAt }
+        for (action in due) {
+            val (releasedState, released) = releaseReservation(next, action, now, "expired_pre_dispatch")
+            next = releasedState
+            val expired = released.copy(
+                status = HER_ACTION_STATUS_EXPIRED,
+                deliveryState = HER_DELIVERY_CANCELLED,
+                outcomeState = HER_OUTCOME_NOT_APPLICABLE,
+                outcome = HerActionOutcome(state = HER_OUTCOME_NOT_APPLICABLE, settledAt = now, reasonCode = "expired_pre_dispatch"),
+                errorCode = "expired_pre_dispatch",
+                updatedAt = now,
+                revision = released.revision + 1
+            )
+            next = next.copy(behavior = next.behavior.copy(
+                intents = next.behavior.intents + (expired.id to expired)
+            ))
+            val messageId = expired.delivery.localMessageId
+            if (!messageId.isNullOrBlank()) {
+                next = next.copy(messages = next.messages.map { message ->
+                    if (message.id == messageId && message.deliveryStatus != HerChatMessageDeliveryStatus.ERASED) {
+                        message.copy(
+                            content = "",
+                            deliveryStatus = HerChatMessageDeliveryStatus.CANCELLED,
+                            deliveryUpdatedAt = now,
+                            deliveryDetailCode = "expired_pre_dispatch"
+                        )
+                    } else message
+                })
+            }
+            next = updateIntentionForAction(next, expired, HER_INTENTION_STATUS_EXPIRED, now, "expired_pre_dispatch")
+            val scope = next.behavior.scopes[expired.scopeId]
+            if (scope?.scheduler?.activeIntentId == expired.id) {
+                next = next.copy(behavior = next.behavior.copy(
+                    scopes = next.behavior.scopes + (expired.scopeId to scope.copy(
+                        scheduler = scope.scheduler.copy(activeIntentId = null, revision = scope.scheduler.revision + 1)
+                    ))
+                ))
+            }
+            val history = HerActionHistoryEntry(
+                actionIntentId = expired.id,
+                scopeId = expired.scopeId,
+                actionType = expired.actionType,
+                finalStatus = expired.status,
+                deliveryState = expired.deliveryState,
+                outcomeState = expired.outcomeState,
+                channel = expired.targetChannel,
+                createdAt = expired.createdAt,
+                finishedAt = now,
+                reasonCode = "expired_pre_dispatch",
+                outboxId = expired.delivery.outboxId.orEmpty(),
+                receiptRef = expired.delivery.externalMessageId ?: expired.delivery.outboxId ?: ""
+            )
+            next = next.copy(behavior = next.behavior.copy(
+                history = (next.behavior.history + history).takeLast(HER_MAX_ACTION_HISTORY)
+            ))
+        }
+        return next
+    }
+
+    /** Pure next-wake estimate for sleep pressure, UNKNOWN governance, expiry and cooldowns. */
+    fun computeNextWakeAt(state: HerState, now: Long): Long? {
+        val candidates = ArrayList<Long>()
+        fun add(at: Long?) { if (at != null && at > now) candidates += at }
+        val sleep = state.characterBody.sleep
+        if (sleep.mode == HerSleepMode.AWAKE) {
+            if (sleep.pressure < HER_SLEEP_ONSET_THRESHOLD) {
+                val ratio = (1.0 - sleep.pressure) / (1.0 - HER_SLEEP_ONSET_THRESHOLD)
+                if (ratio.isFinite() && ratio > 1.0) {
+                    val ms = (kotlin.math.ln(ratio) * HER_SLEEP_TAU_WAKE_MS.toDouble()).toLong()
+                    add(now + ms + HER_SLEEP_ONSET_SUSTAIN_MS)
+                }
+            } else if (sleep.highPressureSince != null) {
+                add(sleep.highPressureSince + HER_SLEEP_ONSET_SUSTAIN_MS)
+            }
+            sleep.lastWakeAt?.let { add(it + HER_SLEEP_MIN_AWAKE_MS) }
+        } else {
+            if (sleep.pressure > HER_SLEEP_WAKE_THRESHOLD) {
+                val ratio = sleep.pressure / HER_SLEEP_WAKE_THRESHOLD
+                if (ratio.isFinite() && ratio > 1.0) {
+                    val ms = (kotlin.math.ln(ratio) * HER_SLEEP_TAU_SLEEP_MS.toDouble()).toLong()
+                    add(now + ms)
+                }
+            }
+            sleep.sleepStartedAt?.let {
+                add(it + HER_SLEEP_MIN_SLEEP_MS)
+                add(it + HER_SLEEP_MAX_SLEEP_MS)
+            }
+        }
+        for (action in state.behavior.intents.values) {
+            if (action.expiresAt > now) add(action.expiresAt)
+            val gov = action.unknownGovernance ?: continue
+            if (gov.capacityState == HER_UNKNOWN_CAPACITY_ACTIVE) add(gov.retentionDeadlineAt)
+            if (gov.capacityState == HER_UNKNOWN_CAPACITY_ISOLATED) {
+                val isolatedAt = gov.isolatedAt ?: continue
+                add(isolatedAt + HER_UNKNOWN_QUARANTINE_RETENTION_MS)
+            }
+        }
+        state.motivation.intentions.forEach { if (it.expiresAt > now) add(it.expiresAt) }
+        state.behavior.roleGlobalOutreachBudget.globalCooldownUntil?.let { add(it) }
+        for (scope in state.behavior.scopes.values) {
+            scope.scheduler.localNotificationBudget.cooldownUntil?.let { add(it) }
+            scope.scheduler.qqPrivateBudget.cooldownUntil?.let { add(it) }
+        }
+        for (request in state.characterBody.sleepMaintenance) {
+            if (request.status == HER_SLEEP_MAINT_STATUS_PENDING ||
+                request.status == HER_SLEEP_MAINT_STATUS_REQUESTED
+            ) add(request.requestedAt + 60_000L)
+            if (request.status == HER_SLEEP_MAINT_STATUS_RUNNING && request.leaseUntil > now) {
+                add(request.leaseUntil)
+            }
+        }
+        return candidates.minOrNull()?.let { maxOf(it, now + 60_000L) }
+    }
+
+    fun advanceBody(body: HerCharacterBodyState, now: Long, monoNow: Long? = null): HerCharacterBodyState {
         val sleep = body.sleep
         if (sleep.lastAdvancedAt <= 0L) {
             return body.copy(
-                sleep = sleep.copy(lastAdvancedAt = now, revision = sleep.revision + 1),
+                sleep = sleep.copy(
+                    lastAdvancedAt = now,
+                    lastMonotonicAt = monoNow,
+                    revision = sleep.revision + 1
+                ),
                 lastUpdatedAt = now
             )
         }
-        var delta = now - sleep.lastAdvancedAt
+        val wallDelta = now - sleep.lastAdvancedAt
         var anomalyAt = sleep.lastClockAnomalyAt
+        var useMono = false
+        var delta = wallDelta
+        val lastMono = sleep.lastMonotonicAt
+        if (monoNow != null && lastMono != null && monoNow >= lastMono) {
+            val monoDelta = monoNow - lastMono
+            // Same process: monotonic delta is authoritative. Treat wall rollback and
+            // a persisted-state mismatch (reboot/restart) conservatively; a huge
+            // mismatch means the monotonic reference is from another process/boot.
+            val wallRollback = wallDelta < 0L
+            val withinAgreement = kotlin.math.abs(monoDelta - wallDelta) <= 5L * 60L * 1000L
+            if (wallRollback || withinAgreement) {
+                useMono = true
+                delta = monoDelta
+                if (wallRollback) anomalyAt = now
+            }
+        }
+        if (!useMono) {
+            delta = wallDelta
+            if (wallDelta < 0L) anomalyAt = now
+        }
         var clamped = false
         if (delta < 0L) {
             delta = 0L
@@ -271,20 +443,25 @@ internal object PrologueHerMotivationEngine {
             clamped = true
         }
         val pressure = herSleepPressureAt(sleep.pressure, sleep.mode, delta)
+        val highPressureSince = if (sleep.mode == HerSleepMode.AWAKE &&
+            pressure >= HER_SLEEP_ONSET_THRESHOLD
+        ) (sleep.highPressureSince ?: now) else null
         return body.copy(
             sleep = sleep.copy(
                 pressure = pressure,
                 lastAdvancedAt = now,
+                lastMonotonicAt = monoNow ?: sleep.lastMonotonicAt,
                 lastClockAnomalyAt = anomalyAt,
                 lastAdvanceWasClamped = clamped,
+                highPressureSince = highPressureSince,
                 revision = sleep.revision + 1
             ),
             lastUpdatedAt = now
         )
     }
 
-    fun startSleep(state: HerState, now: Long, reason: String = "explicit"): HerState {
-        val body = advanceBody(state.characterBody, now)
+    fun startSleep(state: HerState, now: Long, reason: String = "explicit", monoNow: Long? = null): HerState {
+        val body = advanceBody(state.characterBody, now, monoNow)
         val sleep = body.sleep
         if (sleep.mode == HerSleepMode.ASLEEP) return state.copy(characterBody = body)
         val id = newHerId("sleep")
@@ -300,19 +477,28 @@ internal object PrologueHerMotivationEngine {
                 mode = HerSleepMode.ASLEEP,
                 sleepStartedAt = now,
                 lastEpisodeId = id,
+                highPressureSince = null,
                 revision = sleep.revision + 1
             ),
-            episodes = (body.episodes + episode).takeLast(HER_SLEEP_MAX_EPISODES)
+            episodes = (body.episodes + episode).takeLast(HER_SLEEP_MAX_EPISODES),
+            sleepMaintenance = (body.sleepMaintenance + HerSleepMaintenanceRequest(
+                id = "sleep-maintenance:$id",
+                episodeId = id,
+                status = HER_SLEEP_MAINT_STATUS_PENDING,
+                requestedAt = now,
+                revision = 1L
+            )).takeLast(HER_SLEEP_MAINT_MAX_RECORDS)
         )
         return state.copy(characterBody = next)
     }
 
-    fun wake(state: HerState, now: Long, reason: String = "explicit"): HerState {
-        val body = advanceBody(state.characterBody, now)
+    fun wake(state: HerState, now: Long, reason: String = "explicit", monoNow: Long? = null): HerState {
+        val body = advanceBody(state.characterBody, now, monoNow)
         val sleep = body.sleep
         if (sleep.mode == HerSleepMode.AWAKE) return state.copy(characterBody = body)
         val started = sleep.sleepStartedAt ?: now
-        val interrupted = now - started < HER_SLEEP_MIN_SLEEP_MS
+        val interrupted = now - started < HER_SLEEP_MIN_SLEEP_MS ||
+            reason == "explicit" || reason == "explicit_user" || reason == "user_wake"
         val episodes = body.episodes.map { episode ->
             if (episode.id == sleep.lastEpisodeId && episode.endedAt == null) {
                 episode.copy(
@@ -328,6 +514,7 @@ internal object PrologueHerMotivationEngine {
                 mode = HerSleepMode.AWAKE,
                 sleepStartedAt = null,
                 lastWakeAt = now,
+                highPressureSince = null,
                 revision = sleep.revision + 1
             ),
             episodes = episodes
@@ -335,39 +522,160 @@ internal object PrologueHerMotivationEngine {
         return state.copy(characterBody = next)
     }
 
-    fun applySleepPolicy(state: HerState, now: Long, reason: String = "sleep_policy"): HerState {
-        val body = advanceBody(state.characterBody, now)
+    fun applySleepPolicy(
+        state: HerState,
+        now: Long,
+        reason: String = "sleep_policy",
+        monoNow: Long? = null
+    ): HerState {
+        val body = advanceBody(state.characterBody, now, monoNow)
         val sleep = body.sleep
         var next = state.copy(characterBody = body)
-        if (sleep.mode == HerSleepMode.AWAKE && sleep.pressure >= HER_SLEEP_ONSET_THRESHOLD) {
+        if (sleep.mode == HerSleepMode.AWAKE) {
             val sinceWake = sleep.lastWakeAt?.let { now - it } ?: Long.MAX_VALUE
-            if (sinceWake >= HER_SLEEP_MIN_AWAKE_MS) next = startSleep(next, now, reason)
-        } else if (sleep.mode == HerSleepMode.ASLEEP) {
+            val highSince = sleep.highPressureSince
+            val sustained = highSince != null && now - highSince >= HER_SLEEP_ONSET_SUSTAIN_MS
+            if (sleep.pressure >= HER_SLEEP_ONSET_THRESHOLD && sustained &&
+                sinceWake >= HER_SLEEP_MIN_AWAKE_MS
+            ) next = startSleep(next, now, reason, monoNow)
+        } else {
             val slept = now - (sleep.sleepStartedAt ?: now)
-            if (sleep.pressure <= HER_SLEEP_WAKE_THRESHOLD || slept >= HER_SLEEP_MAX_SLEEP_MS) {
-                next = wake(next, now, reason)
+            val wakeReason = when {
+                slept >= HER_SLEEP_MAX_SLEEP_MS -> "max_sleep"
+                slept >= HER_SLEEP_MIN_SLEEP_MS &&
+                    sleep.pressure <= HER_SLEEP_WAKE_THRESHOLD -> "pressure_low"
+                else -> null
             }
+            if (wakeReason != null) next = wake(next, now, wakeReason, monoNow)
         }
         return next
     }
 
+    private fun isEligibleOutcomeUserMessage(state: HerState, message: HerChatMessage): Boolean {
+        if (message.role != "user") return false
+        if (message.deliveryStatus == HerChatMessageDeliveryStatus.ERASED) return false
+        if (message.provenanceStatus == HER_PROVENANCE_QUARANTINED) return false
+        if (message.sourceActionIntentId != null || message.outboxId != null) return false
+        val text = message.content.trim()
+        if (text.isBlank() || text == "[已删除]") return false
+        val erased = state.memoryErasureTombstones.flatMap { it.sourceMessageIds }.toSet()
+        return message.id !in erased
+    }
+
+    private fun isOutcomeObservable(action: HerActionIntent): Boolean =
+        action.status == HER_ACTION_STATUS_COMPLETED &&
+            action.erasureAt == null &&
+            action.deliveryState in setOf(
+                HER_DELIVERY_PLATFORM_ACCEPTED,
+                HER_DELIVERY_PLATFORM_DELIVERED,
+                HER_DELIVERY_LOCAL_POSTED
+            )
+
+    fun settleRespondedOutcomes(
+        state: HerState,
+        scopeId: String,
+        userMessages: List<HerChatMessage>,
+        now: Long
+    ): HerState {
+        if (userMessages.isEmpty()) return state
+        var changed = false
+        val intents = state.behavior.intents.mapValues { (_, action) ->
+            if (action.scopeId != scopeId || !isOutcomeObservable(action) ||
+                action.outcome.state != HER_OUTCOME_PENDING
+            ) action
+            else {
+                val openedAt = action.outcome.openedAt ?: action.updatedAt
+                val reply = userMessages
+                    .filter { it.createdAt >= openedAt && isEligibleOutcomeUserMessage(state, it) }
+                    .minByOrNull { it.createdAt }
+                if (reply == null) action
+                else {
+                    changed = true
+                    action.copy(
+                        outcomeState = HER_OUTCOME_RESPONDED,
+                        outcome = action.outcome.copy(
+                            state = HER_OUTCOME_RESPONDED,
+                            respondedAt = reply.createdAt,
+                            settledAt = now,
+                            observedReplyMessageId = reply.id,
+                            reasonCode = "same_scope_user_reply"
+                        ),
+                        updatedAt = now,
+                        revision = action.revision + 1
+                    )
+                }
+            }
+        }
+        return if (!changed) state else state.copy(behavior = state.behavior.copy(intents = intents))
+    }
+
+    fun settleExpiredOutcomes(state: HerState, now: Long): HerState {
+        var changed = false
+        val intents = state.behavior.intents.mapValues { (_, action) ->
+            if (!isOutcomeObservable(action) || action.outcome.state != HER_OUTCOME_PENDING) action
+            else {
+                val due = action.outcome.replyDueAt
+                if (due == null || now < due) action
+                else {
+                    changed = true
+                    action.copy(
+                        outcomeState = HER_OUTCOME_NO_REPLY,
+                        outcome = action.outcome.copy(
+                            state = HER_OUTCOME_NO_REPLY,
+                            settledAt = now,
+                            reasonCode = "reply_window_elapsed_no_reply"
+                        ),
+                        updatedAt = now,
+                        revision = action.revision + 1
+                    )
+                }
+            }
+        }
+        return if (!changed) state else state.copy(behavior = state.behavior.copy(intents = intents))
+    }
+
     fun ingestMessages(state: HerState, scopeId: String, now: Long): HerState {
         val cursor = state.motivation.cursors[scopeId] ?: HerMotivationCursor(scopeId = scopeId)
-        val pending = state.messages
-            .filter { it.scopeId == scopeId && it.role == "user" && it.content.isNotBlank() }
+        val candidates = state.messages
+            .filter { it.scopeId == scopeId && it.role == "user" }
             .filter { msg ->
                 msg.createdAt > cursor.lastMessageAt ||
                     (msg.createdAt == cursor.lastMessageAt && cursor.lastMessageId != null && msg.id > cursor.lastMessageId)
             }
             .sortedWith(compareBy<HerChatMessage> { it.createdAt }.thenBy { it.id })
-            .take(8)
-        if (pending.isEmpty()) return state
-        var next = state
+        if (candidates.isEmpty()) return state
+        val erasedSourceIds = state.memoryErasureTombstones
+            .flatMap { it.sourceMessageIds }.toSet()
+        fun ingestible(message: HerChatMessage): Boolean {
+            if (message.deliveryStatus == HerChatMessageDeliveryStatus.ERASED) return false
+            if (message.provenanceStatus == HER_PROVENANCE_QUARANTINED) return false
+            if (message.id in erasedSourceIds) return false
+            val text = message.content.trim()
+            if (text.isBlank() || text == "[已删除]") return false
+            // An erased Action's linked message is never a live user input.
+            if (message.sourceActionIntentId != null || message.outboxId != null) return false
+            return true
+        }
+        val skipped = candidates.filterNot { ingestible(it) }
+        val pending = candidates.filter { ingestible(it) }.take(8)
+        val skippedKeys = skipped.map { "msg:${it.id}" }
+        if (pending.isEmpty()) {
+            val last = candidates.last()
+            val keys = (cursor.processedEventKeys + skippedKeys).takeLast(64)
+            return state.copy(motivation = state.motivation.copy(
+                cursors = state.motivation.cursors + (scopeId to HerMotivationCursor(
+                    scopeId = scopeId,
+                    lastMessageAt = last.createdAt,
+                    lastMessageId = last.id,
+                    processedEventKeys = keys
+                ))
+            ))
+        }
+        var next = settleRespondedOutcomes(state, scopeId, candidates.filter { ingestible(it) }, now)
         for (message in pending) {
             val key = "msg:${message.id}"
             if (key in cursor.processedEventKeys) continue
             val proposition = message.content.trim().take(240)
-            if (proposition.isBlank()) continue
             next = recordDesireExperience(
                 state = next,
                 scopeId = scopeId,
@@ -389,7 +697,7 @@ internal object PrologueHerMotivationEngine {
             )
         }
         val last = pending.last()
-        val keys = (cursor.processedEventKeys + pending.map { "msg:${it.id}" }).takeLast(64)
+        val keys = (cursor.processedEventKeys + pending.map { "msg:${it.id}" } + skippedKeys).takeLast(64)
         next = next.copy(
             motivation = next.motivation.copy(
                 cursors = next.motivation.cursors + (scopeId to HerMotivationCursor(
@@ -635,6 +943,91 @@ internal object PrologueHerMotivationEngine {
         return state.copy(motivation = state.motivation.copy(boredom = state.motivation.boredom + (scopeId to next)))
     }
 
+    private fun applyInternalBehaviorEffects(
+        state: HerState,
+        scopeId: String,
+        actionType: String,
+        actionId: String,
+        sourceIds: List<String>,
+        now: Long
+    ): HerState {
+        var next = when (actionType) {
+            HER_ACTION_TYPE_REST -> relieveBoredom(state, scopeId, 0.3, 0.05, now)
+            HER_ACTION_TYPE_EXPLORE, HER_ACTION_TYPE_INTEREST_ACTIVITY -> {
+                val relieved = relieveBoredom(state, scopeId, 0.7, 0.2, now)
+                recordNoveltyStimulus(
+                    relieved, scopeId, "internal:${actionType}:${now / INTERNAL_ACTION_COOLDOWN_MS}",
+                    actionId, "internal_action", now, 0.3
+                )
+            }
+            else -> relieveBoredom(state, scopeId, 0.6, 0.1, now)
+        }
+        val cognition = next.cognition
+        val cognitionScope = cognition.scopes[scopeId] ?: return next
+        val world = cognitionScope.innerWorld
+        val nextWorld = when (actionType) {
+            HER_ACTION_TYPE_INTEREST_ACTIVITY -> {
+                val targetId = sourceIds.firstOrNull()
+                val interests = world.interests.map { interest ->
+                    if (interest.id == targetId || (targetId == null && interest.status == HerInterestStatus.ACTIVE)) {
+                        interest.copy(
+                            lastEngagedAt = now,
+                            updatedAt = now,
+                            reinforcementCount = interest.reinforcementCount.coerceAtLeast(0) + 1,
+                            strength = (interest.strength + 0.05f).coerceIn(0f, 1f)
+                        )
+                    } else interest
+                }
+                world.copy(interests = interests)
+            }
+            HER_ACTION_TYPE_COMMITMENT, HER_ACTION_TYPE_GOAL_ADVANCE -> {
+                val targetId = sourceIds.firstOrNull() ?: world.goals
+                    .filter { it.status == HerGoalStatus.ACTIVE }
+                    .maxByOrNull { it.priority }?.id
+                val goals = world.goals.map { goal ->
+                    if (goal.id == targetId) {
+                        val progress = (goal.progress + if (actionType == HER_ACTION_TYPE_GOAL_ADVANCE) 0.08f else 0.04f)
+                            .coerceIn(0f, 1f)
+                        goal.copy(
+                            progress = progress,
+                            status = if (progress >= 1f) HerGoalStatus.COMPLETED else goal.status,
+                            updatedAt = now
+                        )
+                    } else goal
+                }
+                world.copy(goals = goals)
+            }
+            HER_ACTION_TYPE_FOLLOW_UP -> {
+                val targetId = sourceIds.firstOrNull()
+                val threads = world.openThreads.map { thread ->
+                    if (thread.id == targetId || (targetId == null && thread.status == HerOpenThreadStatus.OPEN)) {
+                        thread.copy(
+                            lastRelevantAt = now,
+                            updatedAt = now,
+                            importance = (thread.importance + 0.03f).coerceIn(0f, 1f)
+                        )
+                    } else thread
+                }
+                world.copy(openThreads = threads)
+            }
+            HER_ACTION_TYPE_INTERNAL_REFLECT -> {
+                val reflection = world.reflectionState.copy(
+                    lastReflectedAt = now,
+                    lastReflectionId = actionId,
+                    reflectionCount = world.reflectionState.reflectionCount.coerceAtLeast(0) + 1
+                )
+                world.copy(reflectionState = reflection)
+            }
+            else -> world
+        }
+        if (nextWorld !== world) {
+            next = next.copy(cognition = cognition.copy(
+                scopes = cognition.scopes + (scopeId to cognitionScope.copy(innerWorld = nextWorld))
+            ))
+        }
+        return next
+    }
+
     fun buildDriveFrame(state: HerState, scopeId: String, now: Long): HerDriveFrame {
         val desires = state.motivation.desires.filter { it.scopeId == scopeId && it.status == HerDesireStatus.ACTIVE }
         val topDesire = desires.maxByOrNull { it.intensity }
@@ -679,11 +1072,29 @@ internal object PrologueHerMotivationEngine {
                 reasonCode = "low_energy",
                 sourceIds = emptyList()
             ))
+            val belowBoredomThreshold = boredom.level < HER_BOREDOM_EXPLORE_THRESHOLD
             add(HerDriveCandidate(
                 actionType = HER_ACTION_TYPE_EXPLORE,
-                score = (boredom.level.toFloat() * 0.8f + novelty.level.toFloat() * 0.2f).coerceIn(0f, 1f),
-                reasonCode = "boredom_novelty",
+                score = if (belowBoredomThreshold) 0f
+                    else (boredom.level.toFloat() * 0.8f + novelty.level.toFloat() * 0.2f).coerceIn(0f, 1f),
+                reasonCode = if (belowBoredomThreshold) "boredom_below_threshold" else "boredom_novelty",
+                sourceIds = emptyList(),
+                allowed = !belowBoredomThreshold,
+                blockedReason = if (belowBoredomThreshold) "boredom_below_threshold" else ""
+            ))
+            add(HerDriveCandidate(
+                actionType = HER_ACTION_TYPE_INTERNAL_REFLECT,
+                score = (stress * 0.8f + (1f - energy) * 0.15f).coerceIn(0f, 1f),
+                reasonCode = "reflection_pressure",
                 sourceIds = emptyList()
+            ))
+            add(HerDriveCandidate(
+                actionType = HER_ACTION_TYPE_GOAL_ADVANCE,
+                score = activeGoals.filter { it.progress < 1f }
+                    .maxOfOrNull { it.priority }?.times(0.95f) ?: 0f,
+                reasonCode = "active_goal_advance",
+                sourceIds = activeGoals.filter { it.progress < 1f }
+                    .sortedByDescending { it.priority }.take(3).map { it.id }
             ))
             add(HerDriveCandidate(
                 actionType = HER_ACTION_TYPE_INTEREST_ACTIVITY,
@@ -1042,6 +1453,9 @@ internal object PrologueHerMotivationEngine {
         action: HerActionIntent,
         now: Long
     ): Pair<HerState, HerActionIntent> {
+        if (!PrologueHerStateTransitions.canTransitionAction(action.status, HER_ACTION_STATUS_PROCESSING) ||
+            !PrologueHerStateTransitions.canTransitionDelivery(action.deliveryState, HER_DELIVERY_PROCESSING)
+        ) return state to action
         val channel = budgetChannelFor(action.targetChannel)
         val scope = state.behavior.scopes[action.scopeId] ?: return state to action
         val role = state.behavior.roleGlobalOutreachBudget
@@ -1101,6 +1515,9 @@ internal object PrologueHerMotivationEngine {
         now: Long,
         reason: String
     ): Pair<HerState, HerActionIntent> {
+        if (!PrologueHerStateTransitions.canTransitionAction(action.status, HER_ACTION_STATUS_UNKNOWN) ||
+            !PrologueHerStateTransitions.canTransitionDelivery(action.deliveryState, HER_DELIVERY_UNKNOWN)
+        ) return state to action
         val governance = HerUnknownGovernance(
             since = now,
             retentionDeadlineAt = now + HER_UNKNOWN_RETENTION_MS,
@@ -1150,16 +1567,18 @@ internal object PrologueHerMotivationEngine {
             }
             .sortedBy { it.unknownGovernance?.isolatedAt ?: it.updatedAt }
         val perScopeCounts = isolated.groupingBy { it.scopeId }.eachCount().toMutableMap()
-        val archiveCandidates = isolated.filter { action ->
-            val gov = action.unknownGovernance ?: return@filter false
-            val isolatedAt = gov.isolatedAt ?: now
-            val perRole = isolated.size > HER_MAX_ISOLATED_UNKNOWN_PER_ROLE
-            val perScope = (perScopeCounts[action.scopeId] ?: 0) > HER_MAX_ISOLATED_UNKNOWN_PER_SCOPE
-            val expired = now >= isolatedAt + HER_UNKNOWN_QUARANTINE_RETENTION_MS
-            perRole || perScope || expired
-        }
-        for (action in archiveCandidates) {
+        var roleCount = isolated.size
+        // Oldest first, recompute remaining capacity after every archived record.
+        // Never archive the whole role/scope just because the count is over its cap.
+        for (action in isolated) {
             val gov = action.unknownGovernance ?: continue
+            val isolatedAt = gov.isolatedAt ?: now
+            val expired = now >= isolatedAt + HER_UNKNOWN_QUARANTINE_RETENTION_MS
+            val roleOver = roleCount > HER_MAX_ISOLATED_UNKNOWN_PER_ROLE
+            val scopeOver = (perScopeCounts[action.scopeId] ?: 0) > HER_MAX_ISOLATED_UNKNOWN_PER_SCOPE
+            if (!expired && !roleOver && !scopeOver) continue
+            roleCount = (roleCount - 1).coerceAtLeast(0)
+            perScopeCounts[action.scopeId] = ((perScopeCounts[action.scopeId] ?: 1) - 1).coerceAtLeast(0)
             val intention = next.motivation.intentions.firstOrNull {
                 it.id == action.sourceIntentionId && it.status == HER_INTENTION_STATUS_ACTION_PENDING
             }
@@ -1206,6 +1625,7 @@ internal object PrologueHerMotivationEngine {
                 unknownIsolatedAt = gov.isolatedAt,
                 unknownArchivedAt = now,
                 budgetConfirmed = archived.budgetReservation?.state == HER_BUDGET_CONFIRMED,
+                outboxId = archived.delivery.outboxId.orEmpty(),
                 receiptRef = archived.delivery.externalMessageId ?: archived.delivery.outboxId ?: ""
             )
             next = next.copy(
@@ -1294,6 +1714,13 @@ internal object PrologueHerMotivationEngine {
         val action = state.behavior.intents[actionId] ?: return state to false
         if (action.status != HER_ACTION_STATUS_UNKNOWN) return state to false
         val gov = action.unknownGovernance ?: return state to false
+        if (outcome !in setOf(
+                HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED,
+                HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
+                HER_UNKNOWN_REVIEW_OUTCOME_FAILED,
+                HER_UNKNOWN_REVIEW_OUTCOME_RECEIPT_IMPOSSIBLE
+            )
+        ) return state to false
         if (outcome == HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED) {
             val nextGov = gov.copy(
                 reviewState = HER_UNKNOWN_REVIEW_UNRESOLVED,
@@ -1307,7 +1734,20 @@ internal object PrologueHerMotivationEngine {
                 intents = state.behavior.intents + (actionId to action.copy(unknownGovernance = nextGov, updatedAt = now, revision = action.revision + 1))
             )) to true
         }
-        if (!isTrustedEvidence(evidence)) return state to false
+        if (!isTrustedEvidenceForAction(evidence, action)) return state to false
+        val targetActionStatus = when (outcome) {
+            HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED -> HER_ACTION_STATUS_COMPLETED
+            HER_UNKNOWN_REVIEW_OUTCOME_FAILED -> HER_ACTION_STATUS_FAILED
+            else -> HER_ACTION_STATUS_UNKNOWN
+        }
+        val targetDelivery = when (outcome) {
+            HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED -> HER_DELIVERY_PLATFORM_ACCEPTED
+            HER_UNKNOWN_REVIEW_OUTCOME_FAILED -> HER_DELIVERY_FAILED
+            else -> HER_DELIVERY_UNKNOWN
+        }
+        if (!PrologueHerStateTransitions.canTransitionAction(action.status, targetActionStatus) ||
+            !PrologueHerStateTransitions.canTransitionDelivery(action.deliveryState, targetDelivery)
+        ) return state to false
         val trusted = evidence!!
         val nextGov = gov.copy(
             reviewState = HER_UNKNOWN_REVIEW_TRUSTED,
@@ -1447,11 +1887,19 @@ internal object PrologueHerMotivationEngine {
             else -> null
         } ?: return state
         val messages = state.messages.map { message ->
-            if (message.id == messageId) message.copy(
+            if (message.id == messageId && message.deliveryStatus == HerChatMessageDeliveryStatus.ERASED) {
+                // ERASED is terminal: a late result may update the Action for external audit,
+                // but it must never resurrect content, visibility, or private references.
+                message
+            } else if (message.id == messageId && action.erasureAt != null) {
+                message
+            } else if (message.id == messageId) message.copy(
                 deliveryStatus = status,
                 deliveryUpdatedAt = now,
                 deliveryDetailCode = when (action.status) {
-                    HER_ACTION_STATUS_COMPLETED -> "platform_accepted"
+                    HER_ACTION_STATUS_COMPLETED ->
+                        if (action.deliveryState == HER_DELIVERY_LOCAL_POSTED) "local_host_accepted_not_seen"
+                        else "platform_accepted"
                     HER_ACTION_STATUS_FAILED -> "delivery_failed"
                     HER_ACTION_STATUS_UNKNOWN -> "result_unknown"
                     HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED -> "cancelled_before_dispatch"
@@ -1462,6 +1910,310 @@ internal object PrologueHerMotivationEngine {
         }
         return state.copy(messages = messages)
     }
+    // ---------- SleepEpisode-bound memory maintenance request state machine ----------
+    fun ensureSleepMaintenanceRequest(
+        state: HerState,
+        episodeId: String,
+        scopeId: String,
+        now: Long
+    ): HerState {
+        if (episodeId.isBlank()) return state
+        val id = "sleep-maintenance:$episodeId"
+        val existing = state.characterBody.sleepMaintenance.firstOrNull {
+            it.id == id || it.episodeId == episodeId
+        }
+        if (existing != null) {
+            if (scopeId.isNotBlank() && existing.scopeId.isBlank()) {
+                return state.copy(characterBody = state.characterBody.copy(
+                    sleepMaintenance = state.characterBody.sleepMaintenance.map {
+                        if (it.id == existing.id) it.copy(scopeId = scopeId, revision = it.revision + 1) else it
+                    }
+                ))
+            }
+            return state
+        }
+        val request = HerSleepMaintenanceRequest(
+            id = id,
+            episodeId = episodeId,
+            scopeId = scopeId,
+            status = HER_SLEEP_MAINT_STATUS_PENDING,
+            requestedAt = now,
+            revision = 1L
+        )
+        return state.copy(characterBody = state.characterBody.copy(
+            sleepMaintenance = (state.characterBody.sleepMaintenance + request)
+                .takeLast(HER_SLEEP_MAINT_MAX_RECORDS)
+        ))
+    }
+
+    fun markSleepMaintenanceRequested(
+        state: HerState,
+        episodeId: String,
+        enqueued: Boolean,
+        now: Long,
+        error: String = ""
+    ): HerState {
+        val request = state.characterBody.sleepMaintenance.firstOrNull { it.episodeId == episodeId }
+            ?: return state
+        if (request.status != HER_SLEEP_MAINT_STATUS_PENDING) return state
+        val next = if (enqueued) {
+            request.copy(
+                status = HER_SLEEP_MAINT_STATUS_REQUESTED,
+                enqueuedAt = now,
+                lastError = "",
+                revision = request.revision + 1
+            )
+        } else {
+            val attempts = request.enqueueAttempts + 1
+            val failed = attempts >= request.maxAttempts.coerceAtLeast(1)
+            request.copy(
+                status = if (failed) HER_SLEEP_MAINT_STATUS_FAILED else HER_SLEEP_MAINT_STATUS_PENDING,
+                enqueueAttempts = attempts,
+                completedAt = if (failed) now else request.completedAt,
+                lastError = error.ifBlank { "enqueue_failed" },
+                revision = request.revision + 1
+            )
+        }
+        return state.copy(characterBody = state.characterBody.copy(
+            sleepMaintenance = state.characterBody.sleepMaintenance.map { if (it.id == request.id) next else it }
+        ))
+    }
+
+    fun claimSleepMaintenance(
+        state: HerState,
+        episodeId: String,
+        owner: String,
+        now: Long,
+        leaseMs: Long = HER_SLEEP_MAINT_LEASE_MS
+    ): Pair<HerState, Boolean> {
+        val request = state.characterBody.sleepMaintenance.firstOrNull { it.episodeId == episodeId }
+            ?: return state to false
+        if (request.status in setOf(
+                HER_SLEEP_MAINT_STATUS_COMPLETED,
+                HER_SLEEP_MAINT_STATUS_SKIPPED,
+                HER_SLEEP_MAINT_STATUS_FAILED
+            )
+        ) return state to false
+        if (request.status == HER_SLEEP_MAINT_STATUS_RUNNING && request.leaseUntil > now) {
+            return state to false
+        }
+        if (request.attemptCount >= request.maxAttempts.coerceAtLeast(1)) {
+            val failed = request.copy(
+                status = HER_SLEEP_MAINT_STATUS_FAILED,
+                completedAt = now,
+                lastError = request.lastError.ifBlank { "attempt_limit" },
+                revision = request.revision + 1
+            )
+            return state.copy(characterBody = state.characterBody.copy(
+                sleepMaintenance = state.characterBody.sleepMaintenance.map { if (it.id == request.id) failed else it }
+            )) to false
+        }
+        val running = request.copy(
+            status = HER_SLEEP_MAINT_STATUS_RUNNING,
+            runningAt = now,
+            leaseOwner = owner,
+            leaseUntil = now + leaseMs.coerceAtLeast(1_000L),
+            attemptCount = request.attemptCount + 1,
+            lastError = "",
+            revision = request.revision + 1
+        )
+        return state.copy(characterBody = state.characterBody.copy(
+            sleepMaintenance = state.characterBody.sleepMaintenance.map { if (it.id == request.id) running else it }
+        )) to true
+    }
+
+    fun completeSleepMaintenance(
+        state: HerState,
+        episodeId: String,
+        outcome: String,
+        error: String,
+        now: Long
+    ): HerState {
+        val request = state.characterBody.sleepMaintenance.firstOrNull { it.episodeId == episodeId }
+            ?: return state
+        if (request.status != HER_SLEEP_MAINT_STATUS_RUNNING) return state
+        val normalizedOutcome = when (outcome) {
+            HER_SLEEP_MAINT_STATUS_COMPLETED,
+            HER_SLEEP_MAINT_STATUS_SKIPPED,
+            HER_SLEEP_MAINT_STATUS_FAILED -> outcome
+            else -> HER_SLEEP_MAINT_STATUS_FAILED
+        }
+        val next = if (normalizedOutcome == HER_SLEEP_MAINT_STATUS_FAILED &&
+            request.attemptCount < request.maxAttempts.coerceAtLeast(1)
+        ) {
+            request.copy(
+                status = HER_SLEEP_MAINT_STATUS_PENDING,
+                leaseOwner = "",
+                leaseUntil = 0L,
+                lastError = error.ifBlank { "maintenance_failed" },
+                revision = request.revision + 1
+            )
+        } else {
+            request.copy(
+                status = normalizedOutcome,
+                leaseOwner = "",
+                leaseUntil = 0L,
+                completedAt = now,
+                lastError = error,
+                revision = request.revision + 1
+            )
+        }
+        return state.copy(characterBody = state.characterBody.copy(
+            sleepMaintenance = state.characterBody.sleepMaintenance.map { if (it.id == request.id) next else it }
+        ))
+    }
+
+    fun recoverSleepMaintenanceRequests(state: HerState, now: Long): HerState {
+        val running = state.characterBody.sleepMaintenance.filter {
+            it.status == HER_SLEEP_MAINT_STATUS_RUNNING && it.leaseUntil > 0L && it.leaseUntil <= now
+        }
+        if (running.isEmpty()) return state
+        val byId = running.associateBy { it.id }
+        return state.copy(characterBody = state.characterBody.copy(
+            sleepMaintenance = state.characterBody.sleepMaintenance.map { request ->
+                val stale = byId[request.id] ?: return@map request
+                if (stale.attemptCount >= stale.maxAttempts.coerceAtLeast(1)) {
+                    stale.copy(
+                        status = HER_SLEEP_MAINT_STATUS_FAILED,
+                        leaseOwner = "",
+                        leaseUntil = 0L,
+                        completedAt = now,
+                        lastError = "lease_expired_attempt_limit",
+                        revision = stale.revision + 1
+                    )
+                } else {
+                    stale.copy(
+                        status = HER_SLEEP_MAINT_STATUS_PENDING,
+                        leaseOwner = "",
+                        leaseUntil = 0L,
+                        lastError = "lease_expired",
+                        revision = stale.revision + 1
+                    )
+                }
+            }
+        ))
+    }
+
+    /** Refusal is a persisted policy transaction; pre-dispatch Actions are cancelled, never sent. */
+    fun setOutreachOptOut(
+        state: HerState,
+        scopeId: String,
+        optOut: Boolean,
+        source: String,
+        reason: String,
+        actor: String,
+        now: Long
+    ): HerState {
+        if (!state.isPrivateScope(scopeId)) return state
+        val scope0 = state.behavior.scopes[scopeId] ?: return state
+        if (scope0.policyOutreachOptOut == optOut) return state
+        var next = state
+        val affected = ArrayList<String>()
+        if (optOut) {
+            val preDispatch = setOf(
+                HER_ACTION_STATUS_PROPOSED, HER_ACTION_STATUS_VALIDATED,
+                HER_ACTION_STATUS_SCHEDULED, HER_ACTION_STATUS_GENERATING,
+                HER_ACTION_STATUS_READY, HER_ACTION_STATUS_SUBMITTED,
+                HER_ACTION_STATUS_QUEUED
+            )
+            val actions = next.behavior.intents.values
+                .filter { it.scopeId == scopeId && it.status in preDispatch }
+                .sortedBy { it.createdAt }
+            for (action in actions) {
+                if (!PrologueHerStateTransitions.canTransitionAction(action.status, HER_ACTION_STATUS_CANCELLED)) continue
+                val (releasedState, releasedAction) = releaseReservation(next, action, now, "outreach_opt_out")
+                next = releasedState
+                val cancelled = releasedAction.copy(
+                    status = HER_ACTION_STATUS_CANCELLED,
+                    deliveryState = HER_DELIVERY_CANCELLED,
+                    outcomeState = HER_OUTCOME_NOT_APPLICABLE,
+                    outcome = HerActionOutcome(state = HER_OUTCOME_NOT_APPLICABLE, settledAt = now, reasonCode = "outreach_opt_out"),
+                    generatedContent = "",
+                    errorCode = "outreach_opt_out",
+                    updatedAt = now,
+                    revision = releasedAction.revision + 1
+                )
+                val messageId = cancelled.delivery.localMessageId
+                next = next.copy(
+                    qqOutbox = next.qqOutbox.map { outbox ->
+                        if (outbox.sourceActionIntentId == cancelled.id) outbox.copy(
+                            status = HER_QQ_OUTBOX_STATUS_FAILED,
+                            content = "",
+                            updatedAt = now,
+                            error = "outreach_opt_out"
+                        ) else outbox
+                    },
+                    messages = next.messages.map { message ->
+                        if (message.id == messageId) message.copy(
+                            content = "",
+                            deliveryStatus = HerChatMessageDeliveryStatus.CANCELLED,
+                            sourceActionIntentId = null,
+                            outboxId = null,
+                            deliveryUpdatedAt = now,
+                            deliveryDetailCode = "outreach_opt_out"
+                        ) else message
+                    },
+                    behavior = next.behavior.copy(
+                        intents = next.behavior.intents + (cancelled.id to cancelled)
+                    )
+                )
+                next = updateIntentionForAction(next, cancelled, HER_INTENTION_STATUS_ABANDONED, now, "outreach_opt_out")
+                val scope = next.behavior.scopes[scopeId]
+                if (scope?.scheduler?.activeIntentId == cancelled.id) {
+                    next = next.copy(behavior = next.behavior.copy(
+                        scopes = next.behavior.scopes + (scopeId to scope.copy(
+                            scheduler = scope.scheduler.copy(activeIntentId = null, revision = scope.scheduler.revision + 1)
+                        ))
+                    ))
+                }
+                val history = HerActionHistoryEntry(
+                    actionIntentId = cancelled.id,
+                    scopeId = cancelled.scopeId,
+                    actionType = cancelled.actionType,
+                    finalStatus = cancelled.status,
+                    deliveryState = cancelled.deliveryState,
+                    outcomeState = cancelled.outcomeState,
+                    channel = cancelled.targetChannel,
+                    createdAt = cancelled.createdAt,
+                    finishedAt = now,
+                    reasonCode = "outreach_opt_out",
+                    outboxId = cancelled.delivery.outboxId.orEmpty(),
+                    receiptRef = cancelled.delivery.externalMessageId ?: cancelled.delivery.outboxId ?: ""
+                )
+                next = next.copy(behavior = next.behavior.copy(
+                    history = (next.behavior.history + history).takeLast(HER_MAX_ACTION_HISTORY)
+                ))
+                affected += cancelled.id
+            }
+        }
+        val scope = next.behavior.scopes[scopeId] ?: return next
+        val event = HerBehaviorRefusalEvent(
+            scopeId = scopeId,
+            event = if (optOut) "refusal" else "restored",
+            at = now,
+            actor = actor,
+            source = source,
+            reason = reason,
+            policyRevision = scope.policyRevision + 1,
+            affectedActionIds = affected
+        )
+        val updated = scope.copy(
+            policyOutreachOptOut = optOut,
+            policyRevision = scope.policyRevision + 1,
+            lastRefusalAt = if (optOut) now else scope.lastRefusalAt,
+            lastRefusalSource = if (optOut) source else scope.lastRefusalSource,
+            lastRefusalReason = if (optOut) reason else scope.lastRefusalReason,
+            lastRefusedBy = if (optOut) actor else scope.lastRefusedBy,
+            lastRestoredAt = if (!optOut) now else scope.lastRestoredAt,
+            lastRestoredBy = if (!optOut) actor else scope.lastRestoredBy,
+            refusalEvents = (scope.refusalEvents + event).takeLast(32),
+            revision = scope.revision + 1
+        )
+        return next.copy(behavior = next.behavior.copy(
+            scopes = next.behavior.scopes + (scopeId to updated)
+        ))
+    }
+
     fun eraseReferences(
         state: HerState,
         scopeId: String,

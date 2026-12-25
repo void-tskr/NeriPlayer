@@ -16,6 +16,7 @@ internal const val HER_SLEEP_TAU_SLEEP_MS = 6L * 60L * 60L * 1000L
 internal const val HER_SLEEP_WAKE_THRESHOLD = 0.20
 internal const val HER_SLEEP_ONSET_THRESHOLD = 0.85
 internal const val HER_SLEEP_MIN_AWAKE_MS = 2L * 60L * 60L * 1000L
+internal const val HER_SLEEP_ONSET_SUSTAIN_MS = 30L * 60L * 1000L
 internal const val HER_SLEEP_MIN_SLEEP_MS = 60L * 60L * 1000L
 internal const val HER_SLEEP_MAX_SLEEP_MS = 12L * 60L * 60L * 1000L
 
@@ -57,6 +58,8 @@ internal const val HER_BEHAVIOR_MAX_DAILY_LIMIT = 50
 internal const val HER_BEHAVIOR_MAX_ATTEMPTS = 3
 
 internal const val HER_ACTION_TYPE_REST = "REST"
+internal const val HER_ACTION_TYPE_INTERNAL_REFLECT = "INTERNAL_REFLECT"
+internal const val HER_ACTION_TYPE_GOAL_ADVANCE = "GOAL_ADVANCE"
 internal const val HER_ACTION_TYPE_SLEEP = "SLEEP"
 internal const val HER_ACTION_TYPE_EXPLORE = "EXPLORE"
 internal const val HER_ACTION_TYPE_INTEREST_ACTIVITY = "INTEREST_ACTIVITY"
@@ -132,6 +135,8 @@ internal data class HerSleepPressureState(
     val pressure: Double = 0.0,
     val mode: HerSleepMode = HerSleepMode.AWAKE,
     val lastAdvancedAt: Long = 0L,
+    /** Same-process monotonic anchor; cross-process/restart falls back to lastAdvancedAt. */
+    val lastMonotonicAt: Long? = null,
     val sleepStartedAt: Long? = null,
     val lastWakeAt: Long? = null,
     val lastEpisodeId: String? = null,
@@ -152,10 +157,39 @@ internal data class HerSleepEpisode(
     val createdAt: Long = 0L
 )
 
+internal const val HER_SLEEP_MAINT_STATUS_PENDING = "PENDING"
+internal const val HER_SLEEP_MAINT_STATUS_REQUESTED = "REQUESTED"
+internal const val HER_SLEEP_MAINT_STATUS_RUNNING = "RUNNING"
+internal const val HER_SLEEP_MAINT_STATUS_COMPLETED = "COMPLETED"
+internal const val HER_SLEEP_MAINT_STATUS_SKIPPED = "SKIPPED"
+internal const val HER_SLEEP_MAINT_STATUS_FAILED = "FAILED"
+internal const val HER_SLEEP_MAINT_MAX_ATTEMPTS = 3
+internal const val HER_SLEEP_MAINT_LEASE_MS = 2L * 60L * 1000L
+internal const val HER_SLEEP_MAINT_MAX_RECORDS = 64
+
+internal data class HerSleepMaintenanceRequest(
+    val id: String = "",
+    val episodeId: String = "",
+    val scopeId: String = "",
+    val status: String = HER_SLEEP_MAINT_STATUS_PENDING,
+    val requestedAt: Long = 0L,
+    val enqueuedAt: Long? = null,
+    val runningAt: Long? = null,
+    val completedAt: Long? = null,
+    val leaseOwner: String = "",
+    val leaseUntil: Long = 0L,
+    val attemptCount: Int = 0,
+    val enqueueAttempts: Int = 0,
+    val maxAttempts: Int = HER_SLEEP_MAINT_MAX_ATTEMPTS,
+    val lastError: String = "",
+    val revision: Long = 0L
+)
+
 internal data class HerCharacterBodyState(
     val schemaVersion: Int = HER_BODY_SCHEMA_VERSION,
     val sleep: HerSleepPressureState = HerSleepPressureState(),
     val episodes: List<HerSleepEpisode> = emptyList(),
+    val sleepMaintenance: List<HerSleepMaintenanceRequest> = emptyList(),
     val lastUpdatedAt: Long = 0L
 )
 
@@ -328,7 +362,11 @@ internal data class HerUnknownEvidence(
     val trustedSource: String = "",
     val externalMessageId: String? = null,
     val evidenceRef: String = "",
-    val observedAt: Long = 0L
+    val observedAt: Long = 0L,
+    /** Identity binding: evidence must name the original Action/transport identity. */
+    val relatedActionIntentId: String? = null,
+    val relatedOutboxId: String? = null,
+    val relatedLocalMessageId: String? = null
 )
 
 internal data class HerActionIntent(
@@ -385,6 +423,7 @@ internal data class HerActionHistoryEntry(
     val unknownIsolatedAt: Long? = null,
     val unknownArchivedAt: Long? = null,
     val budgetConfirmed: Boolean = false,
+    val outboxId: String = "",
     val receiptRef: String = ""
 )
 
@@ -402,10 +441,29 @@ internal data class HerBehaviorScopeSchedulerState(
     val revision: Long = 0L
 )
 
+internal data class HerBehaviorRefusalEvent(
+    val id: String = newHerId("refuse"),
+    val scopeId: String = "",
+    val event: String = "refusal",
+    val at: Long = 0L,
+    val actor: String = "",
+    val source: String = "",
+    val reason: String = "",
+    val policyRevision: Long = 0L,
+    val affectedActionIds: List<String> = emptyList()
+)
+
 internal data class HerBehaviorScopeState(
     val scopeId: String = "",
     val policyOutreachOptOut: Boolean = false,
     val policyRevision: Long = 0L,
+    val lastRefusalAt: Long? = null,
+    val lastRefusalSource: String = "",
+    val lastRefusalReason: String = "",
+    val lastRefusedBy: String = "",
+    val lastRestoredAt: Long? = null,
+    val lastRestoredBy: String = "",
+    val refusalEvents: List<HerBehaviorRefusalEvent> = emptyList(),
     val scheduler: HerBehaviorScopeSchedulerState = HerBehaviorScopeSchedulerState(),
     val inputRevision: Long = 0L,
     val revision: Long = 0L

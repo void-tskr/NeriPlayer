@@ -139,8 +139,17 @@ class PrologueHerService : Service() {
                 resumeQqReliability()
             }
         }
+        // Recover a due wake/task immediately after process restart.
+        val initialWake = (coordinator.snapshot() as? HerStateReadResult.Success)?.state?.behavior?.scheduler?.nextWakeAt
+        if (state.settings.backgroundEnabled && initialWake != null && initialWake <= System.currentTimeMillis()) {
+            runCatching { runPeriodicTasks() }
+        }
         while (scope.isActive) {
-            delay(5 * 60_000L)
+            val wakeAt = (coordinator.snapshot() as? HerStateReadResult.Success)?.state?.behavior?.scheduler?.nextWakeAt
+            val waitMs = if (wakeAt != null) {
+                (wakeAt - System.currentTimeMillis()).coerceIn(30_000L, 5 * 60_000L)
+            } else 5 * 60_000L
+            delay(waitMs)
             try {
                 runPeriodicTasks()
             } catch (e: CancellationException) {
@@ -1585,16 +1594,30 @@ class PrologueHerService : Service() {
     private suspend fun runMotivationRuntime(state: HerState, secrets: HerSecrets) {
         val access = localAccess() ?: return
         val now = System.currentTimeMillis()
-        coordinator.tickMotivation(access, now)
+        val monoNow = android.os.SystemClock.elapsedRealtime()
+        coordinator.tickMotivation(access, now, monoNow)
         var snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
-        // One memory-maintenance request per character sleep episode; unique work prevents duplicates.
+        // Episode-bound maintenance state machine persisted in State, never a prefs last-ID bypass.
         val sleep = snapshot.characterBody.sleep
         val episodeId = sleep.lastEpisodeId
         if (sleep.mode == HerSleepMode.ASLEEP && !episodeId.isNullOrBlank()) {
-            val lastRequested = prefs.getString(KEY_SLEEP_MAINT_EPISODE, null)
-            if (lastRequested != episodeId) {
-                prefs.edit().putString(KEY_SLEEP_MAINT_EPISODE, episodeId).apply()
-                PrologueHerMemoryWorkScheduler.requestRunNow(this)
+            coordinator.ensureSleepMaintenanceRequest(access, episodeId, now)
+            snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        }
+        val pendingMaintenance = snapshot.characterBody.sleepMaintenance.filter {
+            it.status == HER_SLEEP_MAINT_STATUS_PENDING &&
+                (it.scopeId.isBlank() || it.scopeId == access.scopeId)
+        }.sortedBy { it.requestedAt }
+        if (pendingMaintenance.isNotEmpty()) {
+            val enqueued = PrologueHerMemoryWorkScheduler.requestRunNow(this)
+            for (request in pendingMaintenance) {
+                coordinator.markSleepMaintenanceRequested(
+                    access = access,
+                    episodeId = request.episodeId,
+                    enqueued = enqueued,
+                    now = System.currentTimeMillis(),
+                    error = if (enqueued) "" else "work_enqueue_failed"
+                )
             }
         }
         if (!snapshot.settings.behaviorEnabled ||
@@ -1604,8 +1627,7 @@ class PrologueHerService : Service() {
         val scheduled = snapshot.behavior.intents.values
             .filter {
                 it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
-                    it.status == HER_ACTION_STATUS_SCHEDULED &&
-                    it.targetChannel == HER_CHANNEL_QQ_PRIVATE
+                    it.status == HER_ACTION_STATUS_SCHEDULED
             }
             .sortedBy { it.createdAt }
             .firstOrNull()
@@ -1796,7 +1818,6 @@ class PrologueHerService : Service() {
         private const val KEY_LAST_PROACTIVE = "last_proactive"
         private const val KEY_DIARY_ATTEMPT_DATE = "diary_attempt_date"
         private const val KEY_DIARY_ATTEMPT_COUNT = "diary_attempt_count"
-        private const val KEY_SLEEP_MAINT_EPISODE = "sleep_maint_episode"
 
         fun start(context: Context) {
             runCatching {

@@ -1012,6 +1012,25 @@ private fun HerSettingsTab(
                         )
                     }
                 )
+                val privateScopeId = state.identity.scopes.firstOrNull {
+                    it.type == HER_SCOPE_TYPE_PRIVATE && it.characterInstanceId == state.characterInstanceId
+                }?.id
+                val optOut = privateScopeId?.let { state.behavior.scopes[it]?.policyOutreachOptOut } == true
+                HerSettingRow(
+                    icon = Icons.Outlined.Notifications,
+                    title = "拒绝主动联系",
+                    subtitle = if (optOut) "已拒绝主动外发 · 可在任意时刻恢复 · 旧 Action 不自动重发"
+                        else "允许受控主动外发 · 拒绝会取消尚未派发的 Action",
+                    onClick = { if (!privateScopeId.isNullOrBlank()) controller.setOutreachOptOut(privateScopeId, !optOut) },
+                    trailing = {
+                        Switch(
+                            checked = optOut,
+                            onCheckedChange = { checked ->
+                                if (!privateScopeId.isNullOrBlank()) controller.setOutreachOptOut(privateScopeId, checked)
+                            }
+                        )
+                    }
+                )
                 HerSettingRow(
                     icon = Icons.Outlined.Notifications,
                     title = "自主行为",

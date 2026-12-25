@@ -105,7 +105,11 @@ internal class PrologueHerSleepOrchestrator(
     private val now: () -> Long = { System.currentTimeMillis() },
     private val onVectorReindex: (suspend (HerState) -> HerVectorReindexResult)? = null
 ) {
-    suspend fun run(access: HerAccessContext, dayKey: String? = null): HerSleepOutcome {
+    suspend fun run(
+        access: HerAccessContext,
+        dayKey: String? = null,
+        episodeId: String? = null
+    ): HerSleepOutcome {
         val at = now()
         val scopeId = access.scopeId ?: error("sleep requires an authorized Scope")
         val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
@@ -114,7 +118,12 @@ internal class PrologueHerSleepOrchestrator(
             validateAccessInState(state, access) !is HerAccessValidation.Valid
         ) error("sleep access is not valid for scope")
         if (!state.isPrivateAccess(access)) error("sleep requires a private Scope")
-        val sleepId = "sleep-$scopeId-${dayKey ?: (at / 86_400_000L)}"
+        // Episode-bound maintenance gets a unique sleepId; legacy periodic tasks keep day key.
+        val sleepId = if (!episodeId.isNullOrBlank()) {
+            "sleep-$scopeId-$episodeId"
+        } else {
+            "sleep-$scopeId-${dayKey ?: (at / 86_400_000L)}"
+        }
         suspend fun recordPhase(
             phase: HerSleepPhase,
             phaseStarted: Long,

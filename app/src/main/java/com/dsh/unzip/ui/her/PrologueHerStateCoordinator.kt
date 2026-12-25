@@ -109,6 +109,40 @@ internal class PrologueHerStateCoordinator(
         HerStateCommitResult.Committed(next, next.stateRevision)
     }
 
+
+    /**
+     * Transaction variant that can persist a rejection audit while still returning
+     * an explicit rejection result to the caller (not a synthetic success).
+     */
+    private suspend fun updateInternalDecision(
+        access: HerAccessContext,
+        reason: String,
+        requiredAdminCapabilities: Set<String> = emptySet(),
+        transform: (HerState) -> Pair<HerState, HerStateCommitResult?>
+    ): HerStateCommitResult = mutex.withLock {
+        val read = loadLocked()
+        val current = state
+        if (current == null) return@withLock HerStateCommitResult.Unavailable(read)
+        managementAccessFailure(current, access, requiredAdminCapabilities)?.let { return@withLock it }
+        val (transformed, decision) = try {
+            transform(current)
+        } catch (error: Throwable) {
+            return@withLock HerStateCommitResult.TransformFailed(error)
+        }
+        if (decision != null && transformed == current) return@withLock decision
+        val next = PrologueHerMotivationNormalize.normalize(transformed)
+            .copy(stateRevision = current.stateRevision + 1)
+        val saved = withContext(NonCancellable) { storage.save(next) }
+        if (saved.isFailure) {
+            return@withLock HerStateCommitResult.PersistFailed(
+                saved.exceptionOrNull() ?: IllegalStateException("state save failed")
+            )
+        }
+        state = next
+        loadResult = HerStateReadResult.Success(next)
+        decision ?: HerStateCommitResult.Committed(next, next.stateRevision)
+    }
+
     suspend fun updateSettings(
         access: HerAccessContext,
         reason: String,
@@ -915,9 +949,19 @@ internal class PrologueHerStateCoordinator(
                         ) else it
                     }
                 )
-                if (action != null && action.status == HER_ACTION_STATUS_PROCESSING) {
-                    val (entered, _) = PrologueHerMotivationEngine.enterUnknown(updated, action, now, "stale_sending_after_dispatch")
-                    updated = PrologueHerMotivationEngine.updateMessageForAction(entered, entered.behavior.intents[action.id] ?: action, now)
+                // Once outbox SENDING has crossed the dispatch boundary, any non-terminal
+                // linked Action must be conservatively UNKNOWN; only the explicit A branch
+                // (proof of no dispatch permission) may return to PENDING.
+                val terminal = setOf(
+                    HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
+                    HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
+                )
+                if (action != null && action.status !in terminal) {
+                    val unknownAction = if (action.status == HER_ACTION_STATUS_UNKNOWN) action else {
+                        updated = PrologueHerMotivationEngine.enterUnknown(updated, action, now, "stale_sending_after_dispatch").first
+                        updated.behavior.intents[action.id] ?: action
+                    }
+                    updated = PrologueHerMotivationEngine.updateMessageForAction(updated, unknownAction, now)
                 }
                 next = updated
             }
@@ -979,9 +1023,16 @@ internal class PrologueHerStateCoordinator(
                         ) else it
                     }
                 )
-                if (action != null && action.status == HER_ACTION_STATUS_PROCESSING) {
-                    val (entered, _) = PrologueHerMotivationEngine.enterUnknown(updated, action, now, "process_restart_after_dispatch")
-                    updated = PrologueHerMotivationEngine.updateMessageForAction(entered, entered.behavior.intents[action.id] ?: action, now)
+                val terminal = setOf(
+                    HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
+                    HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
+                )
+                if (action != null && action.status !in terminal) {
+                    val unknownAction = if (action.status == HER_ACTION_STATUS_UNKNOWN) action else {
+                        updated = PrologueHerMotivationEngine.enterUnknown(updated, action, now, "process_restart_after_dispatch").first
+                        updated.behavior.intents[action.id] ?: action
+                    }
+                    updated = PrologueHerMotivationEngine.updateMessageForAction(updated, unknownAction, now)
                 }
                 next = updated
             }
@@ -997,10 +1048,16 @@ internal class PrologueHerStateCoordinator(
         now: Long
     ): HerState {
         val action = state.behavior.intents[actionId] ?: return state
-        if (action.status in setOf(
-                HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
-                HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
-            )
+        if (PrologueHerStateTransitions.isTerminalAction(action.status)) return state
+        val target = when (outboxStatus) {
+            HER_QQ_OUTBOX_STATUS_SENT -> HER_ACTION_STATUS_COMPLETED to HER_DELIVERY_PLATFORM_ACCEPTED
+            HER_QQ_OUTBOX_STATUS_RETRYABLE -> HER_ACTION_STATUS_QUEUED to HER_DELIVERY_QUEUED
+            HER_QQ_OUTBOX_STATUS_FAILED -> HER_ACTION_STATUS_FAILED to HER_DELIVERY_FAILED
+            HER_QQ_OUTBOX_STATUS_UNKNOWN -> HER_ACTION_STATUS_UNKNOWN to HER_DELIVERY_UNKNOWN
+            else -> null
+        } ?: return state
+        if (!PrologueHerStateTransitions.canTransitionAction(action.status, target.first) ||
+            !PrologueHerStateTransitions.canTransitionDelivery(action.deliveryState, target.second)
         ) return state
         var next = state
         when (outboxStatus) {
@@ -2277,9 +2334,16 @@ internal class PrologueHerStateCoordinator(
         reason = "motivation.tick",
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state ->
-        var next = PrologueHerMotivationEngine.applySleepPolicy(state, now)
+        var next = PrologueHerMotivationEngine.applySleepPolicy(state, now, monoNow = monoNow)
         next = PrologueHerMotivationEngine.advance(next, now, monoNow).state
         next = PrologueHerMotivationEngine.checkUnknown(next, now).first
+        next = PrologueHerMotivationEngine.recoverSleepMaintenanceRequests(next, now)
+        val episodeId = next.characterBody.sleep.lastEpisodeId
+        if (next.characterBody.sleep.mode == HerSleepMode.ASLEEP && !episodeId.isNullOrBlank()) {
+            next = PrologueHerMotivationEngine.ensureSleepMaintenanceRequest(
+                next, episodeId, access.scopeId.orEmpty(), now
+            )
+        }
         next
     }
 
@@ -2365,6 +2429,98 @@ internal class PrologueHerStateCoordinator(
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state -> PrologueHerMotivationEngine.wake(state, now, reason) }
 
+    internal suspend fun setOutreachOptOut(
+        access: HerAccessContext,
+        scopeId: String,
+        optOut: Boolean,
+        source: String,
+        reason: String,
+        now: Long
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = if (optOut) "behavior.outreach.refuse" else "behavior.outreach.restore",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        if (!state.isPrivateScope(scopeId)) {
+            if (optOut) state else state
+        } else {
+            PrologueHerMotivationEngine.setOutreachOptOut(
+                state = state,
+                scopeId = scopeId,
+                optOut = optOut,
+                source = source,
+                reason = reason,
+                actor = "local_owner:${access.userId.orEmpty()}",
+                now = now
+            )
+        }
+    }
+
+    internal suspend fun ensureSleepMaintenanceRequest(
+        access: HerAccessContext,
+        episodeId: String,
+        now: Long
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "sleep.maintenance.ensure",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        PrologueHerMotivationEngine.ensureSleepMaintenanceRequest(
+            state, episodeId, access.scopeId.orEmpty(), now
+        )
+    }
+
+    internal suspend fun markSleepMaintenanceRequested(
+        access: HerAccessContext,
+        episodeId: String,
+        enqueued: Boolean,
+        now: Long,
+        error: String = ""
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "sleep.maintenance.requested",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        PrologueHerMotivationEngine.markSleepMaintenanceRequested(state, episodeId, enqueued, now, error)
+    }
+
+    internal suspend fun claimSleepMaintenance(
+        access: HerAccessContext,
+        episodeId: String,
+        owner: String,
+        now: Long
+    ): HerStateCommitResult = updateInternalDecision(
+        access = access,
+        reason = "sleep.maintenance.claim",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        val (next, claimed) = PrologueHerMotivationEngine.claimSleepMaintenance(state, episodeId, owner, now)
+        if (claimed) next to null else state to HerStateCommitResult.PermissionDenied("sleep_maintenance_not_claimable")
+    }
+
+    internal suspend fun completeSleepMaintenance(
+        access: HerAccessContext,
+        episodeId: String,
+        outcome: String,
+        error: String,
+        now: Long
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "sleep.maintenance.complete",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        PrologueHerMotivationEngine.completeSleepMaintenance(state, episodeId, outcome, error, now)
+    }
+
+    internal suspend fun recoverSleepMaintenance(
+        access: HerAccessContext,
+        now: Long
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "sleep.maintenance.recover",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state -> PrologueHerMotivationEngine.recoverSleepMaintenanceRequests(state, now) }
+
     internal suspend fun setBehaviorEnabled(
         access: HerAccessContext,
         enabled: Boolean,
@@ -2418,9 +2574,9 @@ internal class PrologueHerStateCoordinator(
         if (action.expiresAt > 0L && now >= action.expiresAt) {
             return@updateInternal expireAction(state, action, now, "expired_before_generation")
         }
-        if (!state.settings.behaviorEnabled ||
-            state.behavior.migrationState != HerBehaviorMigrationState.CONFIRMED
-        ) return@updateInternal markActionError(state, action, "behavior_disabled")
+        outreachGenerationBlocker(state, action, now)?.let { blocker ->
+            return@updateInternal markActionError(state, action, blocker)
+        }
         val scope = state.behavior.scopes[action.scopeId] ?: return@updateInternal markActionError(state, action, "scope_unavailable")
         val day = localDayKey(now)
         val currentCount = if (scope.scheduler.generationDayKey == day) scope.scheduler.generationCountToday else 0
@@ -2477,12 +2633,22 @@ internal class PrologueHerStateCoordinator(
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state ->
         val action = state.behavior.intents[intentId] ?: return@updateInternal state
-        if (action.status !in setOf(
-                HER_ACTION_STATUS_PROPOSED, HER_ACTION_STATUS_VALIDATED,
-                HER_ACTION_STATUS_SCHEDULED, HER_ACTION_STATUS_GENERATING
+        if (action.status != HER_ACTION_STATUS_GENERATING) return@updateInternal state
+        if (action.expiresAt > 0L && now >= action.expiresAt) {
+            return@updateInternal expireAction(state, action, now, "expired_during_generation")
+        }
+        val blocker = outreachGenerationBlocker(state, action, now)
+        if (blocker != null || generatedText.isBlank()) {
+            val retry = action.copy(
+                status = HER_ACTION_STATUS_SCHEDULED,
+                errorCode = blocker ?: "empty_generated_content",
+                updatedAt = now,
+                revision = action.revision + 1
             )
-        ) return@updateInternal state
-        if (generatedText.isBlank()) return@updateInternal state
+            return@updateInternal state.copy(behavior = state.behavior.copy(
+                intents = state.behavior.intents + (intentId to retry)
+            ))
+        }
         val next = action.copy(
             status = HER_ACTION_STATUS_READY,
             generatedContent = generatedText.trim().take(8_000),
@@ -2504,6 +2670,11 @@ internal class PrologueHerStateCoordinator(
     ) { state ->
         val action = state.behavior.intents[intentId] ?: return@updateInternal state
         if (action.status != HER_ACTION_STATUS_READY) return@updateInternal state
+        if (!state.isPrivateScope(action.scopeId)) return@updateInternal markActionError(state, action, "scope_unavailable")
+        if (action.generatedContent.isBlank()) return@updateInternal markActionError(state, action, "empty_generated_content")
+        if (!PrologueHerStateTransitions.canTransitionAction(action.status, HER_ACTION_STATUS_SUBMITTED) ||
+            !PrologueHerStateTransitions.canTransitionDelivery(action.deliveryState, HER_DELIVERY_QUEUED)
+        ) return@updateInternal markActionError(state, action, "illegal_action_transition")
         if (action.expiresAt > 0L && now >= action.expiresAt) {
             return@updateInternal expireAction(state, action, now, "expired_before_submit")
         }
@@ -2859,6 +3030,11 @@ internal class PrologueHerStateCoordinator(
     ) { state ->
         val action = state.behavior.intents[intentId] ?: return@updateInternal state
         if (action.status != HER_ACTION_STATUS_PROCESSING) return@updateInternal state
+        val targetStatus = if (accepted) HER_ACTION_STATUS_COMPLETED else HER_ACTION_STATUS_FAILED
+        val targetDelivery = if (accepted) HER_DELIVERY_LOCAL_POSTED else HER_DELIVERY_FAILED
+        if (!PrologueHerStateTransitions.canTransitionAction(action.status, targetStatus) ||
+            !PrologueHerStateTransitions.canTransitionDelivery(action.deliveryState, targetDelivery)
+        ) return@updateInternal state
         if (!accepted) {
             val failed = action.copy(
                 status = HER_ACTION_STATUS_FAILED,
@@ -2879,8 +3055,13 @@ internal class PrologueHerStateCoordinator(
         val completed = action.copy(
             status = HER_ACTION_STATUS_COMPLETED,
             deliveryState = HER_DELIVERY_LOCAL_POSTED,
-            outcomeState = HER_OUTCOME_NONE,
-            outcome = HerActionOutcome(state = HER_OUTCOME_NONE, settledAt = now, reasonCode = "local_host_accepted"),
+            outcomeState = HER_OUTCOME_PENDING,
+            outcome = HerActionOutcome(
+                state = HER_OUTCOME_PENDING,
+                openedAt = now,
+                replyDueAt = now + 24L * 60L * 60L * 1000L,
+                reasonCode = "local_host_accepted_not_seen"
+            ),
             updatedAt = now,
             revision = action.revision + 1
         )
@@ -2918,21 +3099,84 @@ internal class PrologueHerStateCoordinator(
         outcome: String,
         evidence: HerUnknownEvidence?,
         now: Long
-    ): HerStateCommitResult = updateInternal(
+    ): HerStateCommitResult = updateInternalDecision(
         access = access,
         reason = "unknown.review.complete",
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state ->
-        val (next, changed) = PrologueHerMotivationEngine.completeUnknownReview(
-            state = state,
-            actionId = intentId,
-            outcome = outcome,
-            evidence = evidence,
-            now = now,
-            actor = if (evidence != null) "trusted_adapter" else "local_owner",
-            reason = outcome.lowercase()
-        )
-        if (!changed) state else clearActiveForUnknownIfIsolated(next, intentId)
+        val actor = if (evidence != null) "trusted_adapter" else "local_owner"
+        val action = state.behavior.intents[intentId]
+        if (action == null) {
+            // The Action was archived (no longer resolvable) or never existed. Explicitly
+            // reject and preserve an audit trail; never synthesize a resolution.
+            val prior = state.behavior.history.lastOrNull { it.actionIntentId == intentId }
+            val rejected = HerActionHistoryEntry(
+                actionIntentId = intentId,
+                scopeId = prior?.scopeId.orEmpty(),
+                actionType = prior?.actionType.orEmpty(),
+                finalStatus = HER_ACTION_STATUS_UNKNOWN,
+                deliveryState = HER_DELIVERY_UNKNOWN,
+                outcomeState = HER_OUTCOME_NOT_APPLICABLE,
+                channel = prior?.channel.orEmpty(),
+                createdAt = prior?.createdAt ?: now,
+                finishedAt = now,
+                reasonCode = "late_receipt_rejected_archived",
+                erasureAt = prior?.erasureAt,
+                unknownCapacityState = HER_UNKNOWN_CAPACITY_ISOLATED,
+                unknownReviewState = prior?.unknownReviewState ?: HER_UNKNOWN_REVIEW_NONE,
+                unknownSince = prior?.unknownSince,
+                unknownIsolatedAt = prior?.unknownIsolatedAt,
+                unknownArchivedAt = prior?.unknownArchivedAt,
+                budgetConfirmed = prior?.budgetConfirmed ?: false,
+                outboxId = prior?.outboxId.orEmpty(),
+                receiptRef = prior?.receiptRef.orEmpty()
+            )
+            state.copy(behavior = state.behavior.copy(
+                history = (state.behavior.history + rejected).takeLast(HER_MAX_ACTION_HISTORY)
+            )) to HerStateCommitResult.PermissionDenied("unknown_receipt_rejected_archived")
+        } else if (action.status != HER_ACTION_STATUS_UNKNOWN) {
+            state to HerStateCommitResult.PermissionDenied("unknown_action_not_unknown")
+        } else if (outcome != HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED &&
+            !PrologueHerMotivationEngine.isTrustedEvidenceForAction(evidence, action)
+        ) {
+            val gov = action.unknownGovernance
+            if (gov == null) {
+                state to HerStateCommitResult.PermissionDenied("unknown_governance_missing")
+            } else {
+                val rejectedGov = gov.copy(
+                    audit = (gov.audit + HerUnknownAuditEvent(
+                        event = "receipt_rejected",
+                        at = now,
+                        actor = actor,
+                        reasonCode = "receipt_identity_mismatch",
+                        revision = action.revision + 1
+                    )).takeLast(HER_MAX_UNKNOWN_AUDIT)
+                )
+                val next = state.copy(behavior = state.behavior.copy(
+                    intents = state.behavior.intents + (intentId to action.copy(
+                        unknownGovernance = rejectedGov,
+                        updatedAt = now,
+                        revision = action.revision + 1
+                    ))
+                ))
+                next to HerStateCommitResult.PermissionDenied("unknown_receipt_identity_mismatch")
+            }
+        } else {
+            val (next, changed) = PrologueHerMotivationEngine.completeUnknownReview(
+                state = state,
+                actionId = intentId,
+                outcome = outcome,
+                evidence = evidence,
+                now = now,
+                actor = actor,
+                reason = outcome.lowercase()
+            )
+            if (!changed) {
+                state to HerStateCommitResult.PermissionDenied("unknown_review_rejected")
+            } else {
+                clearActiveForUnknownIfIsolated(next, intentId) to null
+            }
+        }
     }
 
     internal suspend fun isolateUnknown(
@@ -3040,6 +3284,7 @@ internal class PrologueHerStateCoordinator(
             unknownSince = action.unknownGovernance?.since,
             unknownIsolatedAt = action.unknownGovernance?.isolatedAt,
             budgetConfirmed = action.budgetReservation?.state == HER_BUDGET_CONFIRMED,
+            outboxId = action.delivery.outboxId.orEmpty(),
             receiptRef = action.delivery.externalMessageId ?: action.delivery.outboxId ?: ""
         )
         return state.copy(behavior = state.behavior.copy(
@@ -3055,6 +3300,32 @@ internal class PrologueHerStateCoordinator(
         val channel = state.identity.channels.firstOrNull { it.id == binding.channelId } ?: return null
         if (action.targetChannel.isNotBlank() && channel.channelType != action.targetChannel) return null
         return binding to channel
+    }
+
+    /** Re-validate all policy/permission/budget/scope preconditions before and after model generation. */
+    private fun outreachGenerationBlocker(state: HerState, action: HerActionIntent, now: Long): String? {
+        if (action.actionType != HER_ACTION_TYPE_OUTREACH_PRIVATE) return "not_outreach"
+        if (!state.isPrivateScope(action.scopeId)) return "scope_unavailable"
+        if (!state.settings.behaviorEnabled ||
+            state.behavior.migrationState != HerBehaviorMigrationState.CONFIRMED
+        ) return "behavior_disabled"
+        if (action.expiresAt > 0L && now >= action.expiresAt) return "expired_before_generation"
+        val scope = state.behavior.scopes[action.scopeId] ?: return "scope_unavailable"
+        if (scope.policyOutreachOptOut) return "outreach_opt_out"
+        if (PrologueHerMotivationEngine.isQuietNow(now, state.settings.activeQuietStart, state.settings.activeQuietEnd)) {
+            return "quiet_window"
+        }
+        val target = resolveActionTarget(state, action) ?: return "no_authorized_channel"
+        if (target.second.channelType == HER_CHANNEL_QQ_PRIVATE &&
+            (!state.settings.qq.enabled || !state.settings.qq.activeEnabled)
+        ) return "qq_channel_disabled"
+        if (target.second.channelType == HER_CHANNEL_LOCAL && !state.settings.activeEnabled) {
+            return "local_channel_disabled"
+        }
+        if (!PrologueHerMotivationEngine.budgetAvailable(state, action.scopeId, action.targetChannel, now)) {
+            return "budget_or_cooldown"
+        }
+        return null
     }
 
     private fun nextDispatchEvaluation(
