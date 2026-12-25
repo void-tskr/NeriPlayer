@@ -1582,9 +1582,7 @@ class PrologueHerRemediationTest {
 
     @Test
     fun `r2-07 signing authority is file-private and business code only has verification facade`() {
-        val root = java.io.File(System.getProperty("user.dir") ?: ".").resolve(
-            "app/src/main/java/com/dsh/unzip/ui/her"
-        )
+        val root = java.io.File("src/main/java/com/dsh/unzip/ui/her")
         val adapterFile = java.io.File(root, "PrologueHerTrustedReceiptAuthority.kt")
         val source = adapterFile.readText()
         assertTrue(source.contains("private object PrologueHerTrustedReceiptAuthority"))

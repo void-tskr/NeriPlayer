@@ -271,9 +271,7 @@ class PrologueHerMotivationEngineTest {
         assertFalse(rejectedChanged)
         // Valid resolution goes through the production local-host adapter and Coordinator.
         val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
-        var stored = initial.copy(behavior = initial.behavior.copy(
-            intents = mapOf(action.id to action)
-        ))
+        var stored = initial
         val coordinator = PrologueHerStateCoordinator(object : HerStateStorage {
             override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(stored)
             override suspend fun save(state: HerState): Result<Unit> { stored = state; return Result.success(Unit) }
@@ -283,7 +281,11 @@ class PrologueHerMotivationEngineTest {
             initial.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID
         ) as HerScopeResolution.Granted).access
         var ctx = access()
-        assertTrue(coordinator.replace(ctx, "seed-engine-trusted", stored) is HerStateCommitResult.Committed)
+        val scopedAction = action.copy(scopeId = ctx.scopeId!!)
+        val seedState = initial.copy(behavior = initial.behavior.copy(
+            intents = mapOf(scopedAction.id to scopedAction)
+        ))
+        assertTrue(coordinator.replace(ctx, "seed-engine-trusted", seedState) is HerStateCommitResult.Committed)
         ctx = access()
         val acceptedResult = PrologueHerLocalHostReceiptAdapter.handleReceipt(
             coordinator, ctx,
