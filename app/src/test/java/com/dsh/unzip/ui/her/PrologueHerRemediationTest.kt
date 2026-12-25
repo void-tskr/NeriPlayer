@@ -1597,7 +1597,7 @@ class PrologueHerRemediationTest {
         val trustSource = trustFile.readText()
         assertTrue(trustSource.contains("private fun sign("))
         assertTrue(trustSource.contains("private val key"))
-        assertFalse(trustSource.contains("fun sign("))
+        assertFalse(Regex("(?m)^\\s*(internal|public)\\s+fun sign\\(").containsMatchIn(trustSource))
         val contractFile = java.io.File(
             "../modules/her-receipt-contract/src/main/java/moe/ouom/neriplayer/receipt/HerReceiptContract.kt"
         )
