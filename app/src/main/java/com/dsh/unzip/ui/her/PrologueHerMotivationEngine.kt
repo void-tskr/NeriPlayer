@@ -617,17 +617,38 @@ internal object PrologueHerMotivationEngine {
                 val due = action.outcome.replyDueAt
                 if (due == null || now < due) action
                 else {
+                    val openedAt = action.outcome.openedAt ?: action.createdAt
+                    val reply = state.messages
+                        .filter { it.scopeId == action.scopeId }
+                        .filter { it.createdAt >= openedAt && it.createdAt <= due }
+                        .filter { isEligibleOutcomeUserMessage(state, it) }
+                        .minByOrNull { it.createdAt }
                     changed = true
-                    action.copy(
-                        outcomeState = HER_OUTCOME_NO_REPLY,
-                        outcome = action.outcome.copy(
-                            state = HER_OUTCOME_NO_REPLY,
-                            settledAt = now,
-                            reasonCode = "reply_window_elapsed_no_reply"
-                        ),
-                        updatedAt = now,
-                        revision = action.revision + 1
-                    )
+                    if (reply != null) {
+                        action.copy(
+                            outcomeState = HER_OUTCOME_RESPONDED,
+                            outcome = action.outcome.copy(
+                                state = HER_OUTCOME_RESPONDED,
+                                respondedAt = reply.createdAt,
+                                settledAt = now,
+                                observedReplyMessageId = reply.id,
+                                reasonCode = "same_scope_user_reply_before_due"
+                            ),
+                            updatedAt = now,
+                            revision = action.revision + 1
+                        )
+                    } else {
+                        action.copy(
+                            outcomeState = HER_OUTCOME_NO_REPLY,
+                            outcome = action.outcome.copy(
+                                state = HER_OUTCOME_NO_REPLY,
+                                settledAt = now,
+                                reasonCode = "reply_window_elapsed_no_reply"
+                            ),
+                            updatedAt = now,
+                            revision = action.revision + 1
+                        )
+                    }
                 }
             }
         }

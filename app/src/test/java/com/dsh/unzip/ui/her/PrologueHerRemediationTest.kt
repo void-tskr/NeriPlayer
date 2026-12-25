@@ -299,7 +299,7 @@ class PrologueHerRemediationTest {
             id = "out-recover", idempotencyKey = "out-recover", targetKind = HER_QQ_KIND_PRIVATE,
             targetId = "target", content = "content", localMessageId = "msg-recover",
             sourceActionIntentId = action.id, status = HER_QQ_OUTBOX_STATUS_SENDING,
-            lastAttemptAt = base - 20_000L, updatedAt = base - 20_000L, createdAt = base - 20_000L
+            lastAttemptAt = base - 200_000L, updatedAt = base - 200_000L, createdAt = base - 200_000L
         )
         val seed = state0.copy(
             behavior = state0.behavior.copy(intents = mapOf(action.id to action)),
@@ -359,6 +359,7 @@ class PrologueHerRemediationTest {
         val scope2 = state2.behavior.scopes[scopeId]!!
         val d2 = desire(scopeId, "空内容不应发送", 0.97f)
         assertTrue(coordinator.replace(access, "seed-empty", state2.copy(
+            messages = emptyList(),
             behavior = state2.behavior.copy(
                 scopes = state2.behavior.scopes + (scopeId to scope2.copy(
                     scheduler = scope2.scheduler.copy(activeIntentId = null)
@@ -751,6 +752,38 @@ class PrologueHerRemediationTest {
         assertEquals("", state.qqOutbox.single().content)
         assertEquals(HER_ACTION_STATUS_COMPLETED, state.behavior.intents.getValue(action.id).status)
         assertNotNull(state.behavior.intents.getValue(action.id).erasureAt)
+    }
+
+
+    @Test
+    fun `refusal and sleep maintenance persist across coordinator restart`() = runTest {
+        val (coordinator, access0) = readyCoordinator()
+        var access = access0
+        val state0 = snapshot(coordinator)
+        val scopeId = access.scopeId!!
+        val seed = state0.copy(characterBody = state0.characterBody.copy(
+            sleep = state0.characterBody.sleep.copy(mode = HerSleepMode.ASLEEP, sleepStartedAt = base, lastEpisodeId = "ep-restart"),
+            episodes = listOf(HerSleepEpisode(id = "ep-restart", startedAt = base, reason = "seed")),
+            sleepMaintenance = listOf(HerSleepMaintenanceRequest(
+                id = "sleep-maintenance:ep-restart", episodeId = "ep-restart", scopeId = scopeId,
+                status = HER_SLEEP_MAINT_STATUS_REQUESTED, requestedAt = base, enqueuedAt = base + 1, revision = 1L
+            ))
+        ))
+        assertTrue(coordinator.replace(access, "seed-restart", seed) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        assertTrue(coordinator.setOutreachOptOut(access, scopeId, true, "ui", "restart", base + 2_000L)
+            is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        val persisted = snapshot(coordinator)
+        // New coordinator instance over same storage simulates process restart.
+        val storage = FakeStorage(persisted)
+        val restarted = PrologueHerStateCoordinator(storage)
+        val restored = snapshot(restarted)
+        assertTrue(restored.behavior.scopes.getValue(scopeId).policyOutreachOptOut)
+        assertEquals(base + 2_000L, restored.behavior.scopes.getValue(scopeId).lastRefusalAt)
+        val req = restored.characterBody.sleepMaintenance.single { it.episodeId == "ep-restart" }
+        assertEquals(HER_SLEEP_MAINT_STATUS_REQUESTED, req.status)
+        assertEquals("sleep-maintenance:ep-restart", req.id)
     }
 
     private class FakeStorage(private val initial: HerState) : HerStateStorage {
