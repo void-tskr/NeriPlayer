@@ -18,8 +18,11 @@ class TrustedReceiptRuntimeTest {
         val redemptions = AtomicInteger(0)
         var completed: HerReceiptEvidence? = null
         var outcome: HerReceiptOutcome? = null
-        override suspend fun redeemDispatch(ticket: HerDispatchTicket): HerDispatchBinding? =
-            if (ticket.value == "valid-ticket" && redemptions.getAndIncrement() == 0) binding else null
+        override suspend fun redeemDispatch(ticket: HerDispatchTicket): HerDispatchBinding? {
+            if (ticket.value != "valid-ticket" || redemptions.get() != 0) return null
+            redemptions.incrementAndGet()
+            return binding
+        }
         override suspend fun completeDispatch(
             ticket: HerDispatchTicket, outcome: HerReceiptOutcome,
             evidence: HerReceiptEvidence?, externalMessageId: String?, error: String?
