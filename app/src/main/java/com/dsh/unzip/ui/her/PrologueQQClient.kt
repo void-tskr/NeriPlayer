@@ -81,6 +81,7 @@ internal class PrologueQQClient(
     private val apiBaseUrl = baseUrl.trimEnd('/')
 
     internal val apiBaseUrlForReceipt: String get() = apiBaseUrl
+    internal val appSecretForReceipt: String get() = appSecret
     internal suspend fun acquireAccessTokenForReceipt(): String? =
         runCatching { acquireToken() }.getOrNull()
     private val http = OkHttpClient.Builder()

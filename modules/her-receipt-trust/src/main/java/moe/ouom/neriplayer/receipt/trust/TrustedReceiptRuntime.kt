@@ -110,7 +110,9 @@ class TrustedReceiptRuntime internal constructor(
 
     private suspend fun sendQq(binding: HerDispatchBinding): Triple<String, String?, String?> =
         withContext(Dispatchers.IO) {
-            if (binding.appId.isBlank() || binding.appSecret.isBlank() || binding.targetId.isBlank()) {
+            if (binding.appId.isBlank() || binding.targetId.isBlank() ||
+                (binding.accessToken.isNullOrBlank() && binding.appSecret.isBlank())
+            ) {
                 return@withContext Triple("FAILED", null, "missing QQ credentials or target")
             }
             val token = binding.accessToken?.takeIf { it.isNotBlank() } ?: fetchToken(binding)

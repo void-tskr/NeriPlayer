@@ -211,7 +211,7 @@ class PrologueHerService : Service() {
             qqClients.replace {
                 PrologueQQClient(
                     appId = qq.appId,
-                    appSecret = secrets.qqAppSecret,
+                    appSecret = secrets.qqAppSecret.ifBlank { client?.appSecretForReceipt.orEmpty() },
                     scope = scope,
                     initialSession = state.qqGatewaySession,
                     onMessage = { message -> acceptIncoming(message) },
