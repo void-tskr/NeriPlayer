@@ -27,6 +27,13 @@ adb shell input tap 540 1355 || true
 sleep 3
 adb shell am start -W -n com.void.prologue.debug/moe.ouom.neriplayer.activity.MainActivity || true
 sleep 8
+# A cold emulator may show "Pixel Launcher isn't responding"; choose Wait and re-foreground.
+for _ in 1 2 3; do
+  tap_text "Wait" || tap_text "等待" || true
+  sleep 3
+  adb shell am start -W -n com.void.prologue.debug/moe.ouom.neriplayer.activity.MainActivity >/dev/null 2>&1 || true
+  sleep 3
+done
 adb shell dumpsys package com.void.prologue.debug | grep -E 'versionName|versionCode' > emulator-output/package.txt || true
 pid="$(adb shell pidof com.void.prologue.debug 2>/dev/null | tr -d '\r' || true)"
 echo "PID=${pid}"
