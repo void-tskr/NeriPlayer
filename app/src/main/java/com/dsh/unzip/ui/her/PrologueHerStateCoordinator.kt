@@ -61,6 +61,7 @@ internal class PrologueHerStateCoordinator(
 
     internal fun installReceiptVerifier(verifier: moe.ouom.neriplayer.receipt.HerReceiptVerifier) {
         receiptVerifier = verifier
+        PrologueHerReceiptBridge.install(verifier)
     }
 
     internal suspend fun authorizeLocalReceiptTicket(

@@ -9,7 +9,7 @@ import kotlin.math.pow
 internal object PrologueHerMotivationEngine {
     private const val INTERNAL_ACTION_COOLDOWN_MS = 20L * 60L * 1000L
     fun isTrustedEvidence(evidence: HerUnknownEvidence?, now: Long): Boolean =
-        verifyTrustedReceiptEvidence(evidence, now)
+        PrologueHerReceiptBridge.verifyTrusted(evidence, now)
 
     /**
      * A trusted receipt is accepted only when it was issued by an active trusted
