@@ -796,6 +796,51 @@ class PrologueHerRemediationTest {
         assertEquals("sleep-maintenance:ep-restart", req.id)
     }
 
+
+    @Test
+    fun `internal reflect and goal advance change real cognitive state`() {
+        val state0 = bootstrap()
+        val scope = state0.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val baseBehavior = state0.behavior.copy(
+            migrationState = HerBehaviorMigrationState.CONFIRMED,
+            scopes = mapOf(scope.id to HerBehaviorScopeState(scopeId = scope.id))
+        )
+        val baseState = state0.copy(
+            settings = state0.settings.copy(behaviorEnabled = true, activeEnabled = false),
+            behavior = baseBehavior
+        )
+        val reflectCognition = HerCognitionScopeState(
+            scopeId = scope.id,
+            emotion = HerEmotionState(pent = mapOf("stress" to 0.9f)),
+            innerWorld = HerInnerWorldState(scopeId = scope.id)
+        )
+        val reflectState = baseState.copy(cognition = state0.cognition.copy(
+            scopes = mapOf(scope.id to reflectCognition)
+        ))
+        val reflected = PrologueHerMotivationEngine.advance(reflectState, base + 1_000L).state
+        val reflection = reflected.cognition.scopes.getValue(scope.id).innerWorld.reflectionState
+        assertEquals(1, reflection.reflectionCount)
+        assertNotNull(reflection.lastReflectedAt)
+        assertTrue(reflected.behavior.history.any { it.actionType == HER_ACTION_TYPE_INTERNAL_REFLECT })
+        val goalCognition = HerCognitionScopeState(
+            scopeId = scope.id,
+            innerWorld = HerInnerWorldState(
+                scopeId = scope.id,
+                goals = listOf(HerGoal(
+                    id = "goal-1", scopeId = scope.id, title = "整理房间", priority = 0.9f,
+                    progress = 0.2f, status = HerGoalStatus.ACTIVE
+                ))
+            )
+        )
+        val goalState = baseState.copy(cognition = state0.cognition.copy(
+            scopes = mapOf(scope.id to goalCognition)
+        ))
+        val advanced = PrologueHerMotivationEngine.advance(goalState, base + 1_000L).state
+        val goal = advanced.cognition.scopes.getValue(scope.id).innerWorld.goals.single()
+        assertTrue(goal.progress > 0.2f)
+        assertTrue(advanced.behavior.history.any { it.actionType == HER_ACTION_TYPE_GOAL_ADVANCE })
+    }
+
     private class FakeStorage(private val initial: HerState) : HerStateStorage {
         private var state = initial
         override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(state)
