@@ -115,18 +115,6 @@ internal object PrologueHerMotivationRuntime {
                     if (runtime != null && port != null) {
                         val ticket = coordinator.authorizeLocalReceiptTicket(access, local.id, clock())
                         if (ticket != null) runtime.dispatchLocal(ticket, port)
-                    } else {
-                        val accepted = publishLocal(
-                            snapshot.persona.name.ifBlank { "她" },
-                            local.generatedContent
-                        )
-                        coordinator.completeLocalMotivationNotification(
-                            access = access,
-                            intentId = local.id,
-                            accepted = accepted,
-                            detail = if (accepted) "host_accepted" else "host_rejected",
-                            now = clock()
-                        )
                     }
                 }
                 else -> Unit

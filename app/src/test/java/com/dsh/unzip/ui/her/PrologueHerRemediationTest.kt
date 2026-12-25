@@ -341,13 +341,19 @@ class PrologueHerRemediationTest {
         assertEquals(HER_CHANNEL_LOCAL, scheduled.targetChannel)
         var generated = 0
         var posted = ""
+        val receiptRuntime = java.util.ServiceLoader.load(
+            moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory::class.java
+        ).first().create { binding -> posted = binding.notificationText; true }
+        coordinator.installReceiptVerifier(receiptRuntime)
         PrologueHerMotivationRuntime.runModelAndLocal(
             coordinator = coordinator,
             access = access,
             aiConfigured = true,
             generate = { _, _ -> generated++; "Runtime 真实生成的内容" },
-            publishLocal = { _, text -> posted = text; true },
-            clock = { base + 2_000L }
+            publishLocal = { _, _ -> error("legacy publishLocal must not be used") },
+            clock = { base + 2_000L },
+            receiptRuntime = receiptRuntime,
+            receiptPort = coordinator.receiptTicketPort()
         )
         assertEquals(1, generated)
         assertEquals("Runtime 真实生成的内容", posted)
@@ -1337,10 +1343,17 @@ class PrologueHerRemediationTest {
         val fifth = schedulerReady(); coordinator = fifth.first; access = fifth.second
         val s5 = scheduledFrom(coordinator, access)
         calls = 0; posts = 0
+        val normalRuntime = java.util.ServiceLoader.load(
+            moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory::class.java
+        ).first().create { posts++; true }
+        coordinator.installReceiptVerifier(normalRuntime)
         PrologueHerMotivationRuntime.runModelAndLocal(
             coordinator = coordinator, access = access, aiConfigured = true,
             generate = { _, _ -> calls++; "normal generated" },
-            publishLocal = { _, _ -> posts++; true }, clock = { base + 2_000L }
+            publishLocal = { _, _ -> error("legacy publishLocal must not be used") },
+            clock = { base + 2_000L },
+            receiptRuntime = normalRuntime,
+            receiptPort = coordinator.receiptTicketPort()
         )
         assertEquals(1, calls)
         assertEquals(1, posts)
