@@ -55,7 +55,7 @@ sleep 10
 adb shell input tap 650 2200 || true
 sleep 8
 snap 8
-tap_text "确定" || tap_text "OK" || tap_text "Got it" || true
+tap_text "确定" || tap_text "Confirm" || tap_text "OK" || true
 sleep 10
 snap main
 adb shell dumpsys activity activities > emulator-output/activities.txt || true
