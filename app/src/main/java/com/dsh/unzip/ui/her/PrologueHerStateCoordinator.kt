@@ -106,18 +106,22 @@ internal class PrologueHerStateCoordinator(
         managementAccessFailure(current, access, setOf(HER_ADMIN_MANAGE))?.let { return@withLock null }
         val record = current.qqOutbox.firstOrNull { it.id == outboxId } ?: return@withLock null
         if (record.status != HER_QQ_OUTBOX_STATUS_SENDING) return@withLock null
-        val actionId = record.sourceActionIntentId ?: return@withLock null
-        val action = current.behavior.intents[actionId] ?: return@withLock null
-        if (action.status != HER_ACTION_STATUS_PROCESSING || action.delivery.dispatchStartedAt == null) {
+        val actionId = record.sourceActionIntentId
+        val action = actionId?.let { current.behavior.intents[it] }
+        if (action != null && action.status !in setOf(
+                HER_ACTION_STATUS_SUBMITTED, HER_ACTION_STATUS_QUEUED, HER_ACTION_STATUS_PROCESSING
+            )
+        ) {
             return@withLock null
         }
+        if (actionId != null && action == null) return@withLock null
         val binding = moe.ouom.neriplayer.receipt.HerDispatchBinding(
-            actionIntentId = action.id,
+            actionIntentId = action?.id ?: "legacy:${record.id}",
             outboxId = record.id,
             localMessageId = record.localMessageId,
             targetId = record.targetId,
-            scopeId = action.scopeId,
-            dispatchRevision = action.revision,
+            scopeId = action?.scopeId.orEmpty(),
+            dispatchRevision = action?.revision ?: record.attempts.toLong(),
             content = record.content,
             targetKind = if (record.targetKind == HER_QQ_KIND_GROUP) "group" else "private",
             replyToMsgId = record.replyToMsgId,
