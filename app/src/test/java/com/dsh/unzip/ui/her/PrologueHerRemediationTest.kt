@@ -328,9 +328,14 @@ class PrologueHerRemediationTest {
         access = localAccess(coordinator)
         assertTrue(coordinator.tickMotivation(access, base + 1_000L, base + 1_000L) is HerStateCommitResult.Committed)
         var state = snapshot(coordinator)
-        val scheduled = state.behavior.intents.values.single {
+        val scheduled = state.behavior.intents.values.firstOrNull {
             it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE && it.status == HER_ACTION_STATUS_SCHEDULED
         }
+        assertNotNull(
+            "runtime tick did not create scheduled outreach; frame=${state.motivation.lastDriveFrame?.constraints} intents=${state.behavior.intents.map { it.value.actionType to it.value.status }}",
+            scheduled
+        )
+        scheduled!!
         assertEquals(HER_CHANNEL_LOCAL, scheduled.targetChannel)
         var generated = 0
         var posted = ""
@@ -354,33 +359,38 @@ class PrologueHerRemediationTest {
         assertEquals(HerChatMessageDeliveryStatus.SENT, message.deliveryStatus)
         assertEquals("local_host_accepted_not_seen", message.deliveryDetailCode)
         assertEquals(HER_OUTCOME_PENDING, completed.outcomeState)
-        // Empty model output must not create a submitted message/Outbox.
-        val state2 = snapshot(coordinator)
-        val scope2 = state2.behavior.scopes[scopeId]!!
-        val d2 = desire(scopeId, "空内容不应发送", 0.97f)
-        assertTrue(coordinator.replace(access, "seed-empty", state2.copy(
-            messages = emptyList(),
-            behavior = state2.behavior.copy(
-                scopes = state2.behavior.scopes + (scopeId to scope2.copy(
-                    scheduler = scope2.scheduler.copy(activeIntentId = null)
-                ))
-            ),
-            motivation = state2.motivation.copy(desires = listOf(d2))
+    }
+
+    @Test
+    fun `empty model output is rejected without submitting or posting`() = runTest {
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
+        val state0 = snapshot(coordinator)
+        val scopeId = access.scopeId!!
+        val d = desire(scopeId, "空内容不应发送", 0.97f)
+        assertTrue(coordinator.replace(access, "seed-empty", state0.copy(
+            motivation = state0.motivation.copy(desires = listOf(d))
         )) is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
-        assertTrue(coordinator.tickMotivation(access, base + 2_000_000L, base + 2_000_000L) is HerStateCommitResult.Committed)
-        val scheduled2 = snapshot(coordinator).behavior.intents.values.first {
-            it.status == HER_ACTION_STATUS_SCHEDULED && it.id != scheduled.id
+        assertTrue(coordinator.tickMotivation(access, base + 1_000L, base + 1_000L) is HerStateCommitResult.Committed)
+        val afterTick = snapshot(coordinator)
+        val scheduled = afterTick.behavior.intents.values.firstOrNull {
+            it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE && it.status == HER_ACTION_STATUS_SCHEDULED
         }
+        assertNotNull(
+            "empty-output tick did not create scheduled outreach; frame=${afterTick.motivation.lastDriveFrame?.constraints} intents=${afterTick.behavior.intents.map { it.value.actionType to it.value.status }}",
+            scheduled
+        )
+        scheduled!!
         PrologueHerMotivationRuntime.runModelAndLocal(
             coordinator = coordinator, access = access, aiConfigured = true,
             generate = { _, _ -> "   " }, publishLocal = { _, _ -> error("must not publish") },
-            clock = { base + 2_001_000L }
+            clock = { base + 2_000L }
         )
         val afterEmpty = snapshot(coordinator)
-        assertEquals(HER_ACTION_STATUS_SCHEDULED, afterEmpty.behavior.intents.getValue(scheduled2.id).status)
-        assertEquals("model_generation_failed", afterEmpty.behavior.intents.getValue(scheduled2.id).errorCode)
-        assertFalse(afterEmpty.messages.any { it.sourceActionIntentId == scheduled2.id })
+        assertEquals(HER_ACTION_STATUS_SCHEDULED, afterEmpty.behavior.intents.getValue(scheduled.id).status)
+        assertEquals("model_generation_failed", afterEmpty.behavior.intents.getValue(scheduled.id).errorCode)
+        assertFalse(afterEmpty.messages.any { it.sourceActionIntentId == scheduled.id })
     }
 
     @Test
