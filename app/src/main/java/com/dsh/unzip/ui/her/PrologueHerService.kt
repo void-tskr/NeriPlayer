@@ -978,38 +978,37 @@ class PrologueHerService : Service() {
             is HerBehaviorDispatchGate.Denied -> return null
         }
         val client = qqClients.current
-        val result = if (client == null) {
-            QqSendResult(QqSendOutcome.RETRYABLE, detail = "QQ client unavailable")
-        } else {
-            try {
-                when (record.targetKind) {
-                    HER_QQ_KIND_GROUP -> client.sendGroup(
-                        record.targetId, record.content, record.replyToMsgId, record.messageSeq
-                    )
-                    else -> client.sendPrivate(
-                        record.targetId, record.content, record.replyToMsgId, record.messageSeq
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                QqSendResult(QqSendOutcome.UNKNOWN, detail = e.message ?: "delivery result unknown")
-            }
-        }
-        val status = when (result.outcome) {
-            QqSendOutcome.SENT -> HER_QQ_OUTBOX_STATUS_SENT
-            QqSendOutcome.RETRYABLE -> HER_QQ_OUTBOX_STATUS_RETRYABLE
-            QqSendOutcome.PERMANENT -> HER_QQ_OUTBOX_STATUS_FAILED
-            QqSendOutcome.UNKNOWN -> HER_QQ_OUTBOX_STATUS_UNKNOWN
-        }
-        val receiptAt = System.currentTimeMillis()
-        val completed = PrologueHerQqReceiptAdapter.handleSendResult(
-            coordinator = coordinator,
+        val secrets = PrologueHerStore.loadSecrets(this)
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+        val token = client?.acquireAccessTokenForReceipt()
+        val ticket = coordinator.authorizeQqReceiptTicket(
             access = access,
-            record = record,
-            result = result,
-            now = receiptAt
+            outboxId = id,
+            now = System.currentTimeMillis(),
+            appId = state?.settings?.qq?.appId.orEmpty(),
+            appSecret = secrets.qqAppSecret,
+            apiBaseUrl = client?.apiBaseUrlForReceipt ?: "https://api.bot.qq.com",
+            accessToken = token
         )
+        val completed = if (ticket == null) {
+            HerStateCommitResult.PermissionDenied("qq_dispatch_ticket_denied")
+        } else {
+            val ok = trustedReceiptRuntime.dispatchQq(ticket, coordinator.receiptTicketPort(applicationContext))
+            val finalStatus = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                ?.qqOutbox?.firstOrNull { it.id == id }?.status
+            if (ok) HerStateCommitResult.Committed(
+                (coordinator.snapshot() as HerStateReadResult.Success).state,
+                (coordinator.snapshot() as HerStateReadResult.Success).state.stateRevision
+            ) else HerStateCommitResult.PermissionDenied("qq_dispatch_result:${finalStatus ?: "unknown"}")
+        }
+        val status = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+            ?.qqOutbox?.firstOrNull { it.id == id }?.status ?: HER_QQ_OUTBOX_STATUS_UNKNOWN
+        val result = when (status) {
+            HER_QQ_OUTBOX_STATUS_SENT -> QqSendResult(QqSendOutcome.SENT, messageId = (coordinator.snapshot() as HerStateReadResult.Success).state.qqOutbox.first { it.id == id }.externalMessageId)
+            HER_QQ_OUTBOX_STATUS_RETRYABLE -> QqSendResult(QqSendOutcome.RETRYABLE)
+            HER_QQ_OUTBOX_STATUS_FAILED -> QqSendResult(QqSendOutcome.PERMANENT)
+            else -> QqSendResult(QqSendOutcome.UNKNOWN)
+        }
         if (completed !is HerStateCommitResult.Committed) {
             // The send may already have reached QQ. Persist the conservative
             // UNKNOWN fallback immediately; if that write also fails, the

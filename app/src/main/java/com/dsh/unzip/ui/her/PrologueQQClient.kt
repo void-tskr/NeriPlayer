@@ -79,6 +79,10 @@ internal class PrologueQQClient(
     private val heartbeatAckTimeoutOverrideMs: Long? = null
 ) : PrologueHerQqClientHandle {
     private val apiBaseUrl = baseUrl.trimEnd('/')
+
+    internal val apiBaseUrlForReceipt: String get() = apiBaseUrl
+    internal suspend fun acquireAccessTokenForReceipt(): String? =
+        runCatching { acquireToken() }.getOrNull()
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)

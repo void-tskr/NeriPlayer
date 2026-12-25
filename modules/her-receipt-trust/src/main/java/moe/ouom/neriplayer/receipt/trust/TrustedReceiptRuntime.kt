@@ -113,7 +113,8 @@ class TrustedReceiptRuntime internal constructor(
             if (binding.appId.isBlank() || binding.appSecret.isBlank() || binding.targetId.isBlank()) {
                 return@withContext Triple("FAILED", null, "missing QQ credentials or target")
             }
-            val token = fetchToken(binding) ?: return@withContext Triple("UNKNOWN", null, "token unavailable")
+            val token = binding.accessToken?.takeIf { it.isNotBlank() } ?: fetchToken(binding)
+                ?: return@withContext Triple("UNKNOWN", null, "token unavailable")
             val path = if (binding.targetKind == "group") "/v2/groups/${binding.targetId}/messages"
             else "/v2/users/${binding.targetId}/messages"
             val body = JSONObject()

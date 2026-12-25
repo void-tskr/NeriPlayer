@@ -37,6 +37,7 @@ data class HerDispatchBinding(
     val appId: String = "",
     val appSecret: String = "",
     val apiBaseUrl: String = "https://api.bot.qq.com",
+    val accessToken: String? = null,
     val notificationTitle: String = "",
     val notificationText: String = "",
     /** Supplied by the Coordinator ticket port at redemption time, never part of ticket storage. */
