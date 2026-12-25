@@ -579,14 +579,18 @@ dependencies {
 // the receipt contract, never the signing implementation module.
 val verifyReceiptSigningBoundary by tasks.registering {
     doLast {
-        val compileClasspath = configurations.getByName("debugCompileClasspath").files
-        val runtimeClasspath = configurations.getByName("debugRuntimeClasspath").files
-        val compileHasContract = compileClasspath.any { it.invariantSeparatorsPath.contains("her-receipt-contract") }
-        val compileHasTrust = compileClasspath.any { it.invariantSeparatorsPath.contains("her-receipt-trust") }
-        val runtimeHasTrust = runtimeClasspath.any { it.invariantSeparatorsPath.contains("her-receipt-trust") }
+        fun projectDeps(config: String): List<String> =
+            configurations.getByName(config).allDependencies.mapNotNull {
+                (it as? org.gradle.api.artifacts.ProjectDependency)?.path
+            }
+        val compileDeps = projectDeps("debugCompileClasspath")
+        val runtimeDeps = projectDeps("debugRuntimeClasspath")
+        val compileHasTrust = compileDeps.any { it.contains("her-receipt-trust") }
+        val compileHasContract = compileDeps.any { it.contains("her-receipt-contract") }
+        val runtimeHasTrust = runtimeDeps.any { it.contains("her-receipt-trust") }
         check(compileHasContract) { "Receipt contract missing from app compile classpath" }
-        check(!compileHasTrust) { "Trust signing module must not be on app compile classpath" }
-        check(runtimeHasTrust) { "Trust runtime module missing from app runtime classpath" }
+        check(!compileHasTrust) { "Trust signing module must not be on app compile classpath: $compileDeps" }
+        check(runtimeHasTrust) { "Trust runtime module missing from app runtime classpath: $runtimeDeps" }
         println("Receipt boundary verified: compile=contract-only, runtime=trust-present")
     }
 }
