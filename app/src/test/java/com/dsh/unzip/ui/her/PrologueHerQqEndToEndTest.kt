@@ -297,7 +297,7 @@ class PrologueHerQqEndToEndTest {
             qqOutbox = listOf(outbox),
             messages = paired.messages + message
         )
-        assertTrue(coordinator.replace(qqAccess, "seed-race-e2e", seeded) is HerStateCommitResult.Committed)
+        assertTrue(coordinator.replace(local, "seed-race-e2e", seeded) is HerStateCommitResult.Committed)
         val access = (resolver.resolve(paired.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID) as HerScopeResolution.Granted).access
         val service = newUnattachedService()
         injectLazy(service, "coordinator\$delegate", lazyOf(coordinator))
