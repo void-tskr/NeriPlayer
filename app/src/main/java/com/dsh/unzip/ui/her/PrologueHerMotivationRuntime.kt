@@ -14,7 +14,9 @@ internal object PrologueHerMotivationRuntime {
         aiConfigured: Boolean,
         generate: suspend (HerState, HerActionIntent) -> String,
         publishLocal: (String, String) -> Boolean,
-        clock: () -> Long = { System.currentTimeMillis() }
+        clock: () -> Long = { System.currentTimeMillis() },
+        receiptRuntime: moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? = null,
+        receiptPort: moe.ouom.neriplayer.receipt.HerTicketRedeemPort? = null
     ) {
         // Real Service Runtime entry: recover local PROCESSING from a previous process before
         // any model generation or local dispatch is attempted.
@@ -108,17 +110,24 @@ internal object PrologueHerMotivationRuntime {
         if (local != null) {
             when (coordinator.beginLocalMotivationDispatch(access, local.id, clock())) {
                 HerBehaviorDispatchGate.Started -> {
-                    val accepted = publishLocal(
-                        snapshot.persona.name.ifBlank { "她" },
-                        local.generatedContent
-                    )
-                    coordinator.completeLocalMotivationNotification(
-                        access = access,
-                        intentId = local.id,
-                        accepted = accepted,
-                        detail = if (accepted) "host_accepted" else "host_rejected",
-                        now = clock()
-                    )
+                    val runtime = receiptRuntime
+                    val port = receiptPort
+                    if (runtime != null && port != null) {
+                        val ticket = coordinator.authorizeLocalReceiptTicket(access, local.id, clock())
+                        if (ticket != null) runtime.dispatchLocal(ticket, port)
+                    } else {
+                        val accepted = publishLocal(
+                            snapshot.persona.name.ifBlank { "她" },
+                            local.generatedContent
+                        )
+                        coordinator.completeLocalMotivationNotification(
+                            access = access,
+                            intentId = local.id,
+                            accepted = accepted,
+                            detail = if (accepted) "host_accepted" else "host_rejected",
+                            now = clock()
+                        )
+                    }
                 }
                 else -> Unit
             }

@@ -50,6 +50,85 @@ internal class PrologueHerStateCoordinator(
 ) {
     private val mutex = Mutex()
     private val samplePolicy = PrologueHerSamplePolicy()
+    private data class ReceiptTicketRecord(
+        val binding: moe.ouom.neriplayer.receipt.HerDispatchBinding,
+        val access: HerAccessContext
+    )
+    private val pendingReceiptTickets = java.util.concurrent.ConcurrentHashMap<String, ReceiptTicketRecord>()
+    private val consumedReceiptTickets = java.util.concurrent.ConcurrentHashMap<String, ReceiptTicketRecord>()
+    @Volatile private var receiptVerifier: moe.ouom.neriplayer.receipt.HerReceiptVerifier? = null
+
+    internal fun installReceiptVerifier(verifier: moe.ouom.neriplayer.receipt.HerReceiptVerifier) {
+        receiptVerifier = verifier
+    }
+
+    internal suspend fun authorizeLocalReceiptTicket(
+        access: HerAccessContext,
+        intentId: String,
+        now: Long
+    ): moe.ouom.neriplayer.receipt.HerDispatchTicket? = mutex.withLock {
+        val current = state ?: return@withLock null
+        managementAccessFailure(current, access, setOf(HER_ADMIN_MANAGE))?.let { return@withLock null }
+        val action = current.behavior.intents[intentId] ?: return@withLock null
+        if (action.targetChannel != HER_CHANNEL_LOCAL || action.status != HER_ACTION_STATUS_PROCESSING) {
+            return@withLock null
+        }
+        val localMessageId = action.delivery.localMessageId ?: return@withLock null
+        val binding = moe.ouom.neriplayer.receipt.HerDispatchBinding(
+            actionIntentId = action.id,
+            outboxId = action.delivery.outboxId,
+            localMessageId = localMessageId,
+            targetId = action.targetBindingId.ifBlank { "local-host" },
+            scopeId = action.scopeId,
+            dispatchRevision = action.revision,
+            content = action.generatedContent,
+            targetKind = "local",
+            notificationTitle = "Prologue",
+            notificationText = action.generatedContent
+        )
+        val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        val token = "dispatch:" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        pendingReceiptTickets[token] = ReceiptTicketRecord(binding, access)
+        moe.ouom.neriplayer.receipt.HerDispatchTicket(token)
+    }
+
+    @Suppress("UNUSED_PARAMETER")
+    internal fun receiptTicketPort(context: android.content.Context? = null): moe.ouom.neriplayer.receipt.HerTicketRedeemPort =
+        object : moe.ouom.neriplayer.receipt.HerTicketRedeemPort {
+            override suspend fun redeemDispatch(
+                ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
+            ): moe.ouom.neriplayer.receipt.HerDispatchBinding? {
+                val record = pendingReceiptTickets.remove(ticket.value) ?: return null
+                consumedReceiptTickets[ticket.value] = record
+                return record.binding.copy(hostContext = context)
+            }
+
+            override suspend fun completeDispatch(
+                ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket,
+                outcome: moe.ouom.neriplayer.receipt.HerReceiptOutcome,
+                evidence: moe.ouom.neriplayer.receipt.HerReceiptEvidence?,
+                externalMessageId: String?,
+                error: String?
+            ): Boolean {
+                val record = consumedReceiptTickets.remove(ticket.value) ?: return false
+                val now = System.currentTimeMillis()
+                if (outcome != moe.ouom.neriplayer.receipt.HerReceiptOutcome.ACCEPTED) return false
+                if (evidence == null) return false
+                val verifier = receiptVerifier ?: return false
+                if (!verifier.verify(evidence, now)) return false
+                if (evidence.relatedActionIntentId != record.binding.actionIntentId ||
+                    evidence.relatedLocalMessageId != record.binding.localMessageId ||
+                    evidence.relatedTargetId != record.binding.targetId
+                ) return false
+                return completeLocalMotivationNotification(
+                    access = record.access,
+                    intentId = record.binding.actionIntentId,
+                    accepted = true,
+                    detail = "trusted_host_accepted",
+                    now = now
+                ) is HerStateCommitResult.Committed
+            }
+        }
     @Volatile private var state: HerState? = null
     @Volatile private var loadResult: HerStateReadResult? = null
     @Volatile private var loaded = false

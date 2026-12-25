@@ -1,5 +1,7 @@
 package moe.ouom.neriplayer.receipt
 
+import android.content.Context
+
 /** Read-only signed evidence contract; business code may hold/verify, never mint it. */
 data class HerReceiptEvidence(
     val trustedSource: String = "",
@@ -36,7 +38,9 @@ data class HerDispatchBinding(
     val appSecret: String = "",
     val apiBaseUrl: String = "https://api.bot.qq.com",
     val notificationTitle: String = "",
-    val notificationText: String = ""
+    val notificationText: String = "",
+    /** Supplied by the Coordinator ticket port at redemption time, never part of ticket storage. */
+    val hostContext: Context? = null
 )
 
 /** Only the Coordinator/settlement implementation may redeem tickets and accept completed evidence. */

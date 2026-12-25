@@ -39,6 +39,13 @@ import java.util.concurrent.ConcurrentHashMap
 class PrologueHerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val coordinator by lazy { PrologueHerRuntime.coordinator(this) }
+    private val trustedReceiptRuntime by lazy {
+        val runtime = java.util.ServiceLoader.load(
+            moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory::class.java
+        ).first().create { false }
+        coordinator.installReceiptVerifier(runtime)
+        runtime
+    }
     private val scopeResolver by lazy { PrologueHerScopeResolver(coordinator) }
     private val memoryManager by lazy { PrologueHerRuntime.memoryManager(this) }
     private val qqClients = PrologueHerQqClientManager<PrologueQQClient>()
@@ -1644,7 +1651,9 @@ class PrologueHerService : Service() {
                     maxTokens = 220
                 )
             },
-            publishLocal = { title, text -> postMessageNotification(title, text) }
+            publishLocal = { title, text -> postMessageNotification(title, text) },
+            receiptRuntime = trustedReceiptRuntime,
+            receiptPort = coordinator.receiptTicketPort(applicationContext)
         )
     }
 

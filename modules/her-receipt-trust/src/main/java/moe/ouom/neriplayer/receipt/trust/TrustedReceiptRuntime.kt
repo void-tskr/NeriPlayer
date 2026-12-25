@@ -70,7 +70,28 @@ class TrustedReceiptRuntime internal constructor(
 
     override suspend fun dispatchLocal(ticket: HerDispatchTicket, port: HerTicketRedeemPort): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
-        val accepted = runCatching { notificationSink(binding) }.getOrDefault(false)
+        val accepted = runCatching {
+            val context = binding.hostContext
+            if (context != null) {
+                val manager = context.getSystemService(android.app.NotificationManager::class.java)
+                    ?: return@runCatching false
+                val channelId = "prologue_her_messages"
+                manager.createNotificationChannel(
+                    android.app.NotificationChannel(
+                        channelId, "Prologue", android.app.NotificationManager.IMPORTANCE_DEFAULT
+                    )
+                )
+                val notification = android.app.Notification.Builder(context, channelId)
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle(binding.notificationTitle.ifBlank { "Prologue" })
+                    .setContentText(binding.notificationText)
+                    .build()
+                manager.notify((binding.localMessageId ?: binding.actionIntentId).hashCode(), notification)
+                true
+            } else {
+                notificationSink(binding)
+            }
+        }.getOrDefault(false)
         if (!accepted) {
             port.completeDispatch(ticket, HerReceiptOutcome.UNKNOWN, null, null, "local_host_not_accepted")
             return false
