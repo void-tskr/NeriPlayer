@@ -34,6 +34,10 @@ ownedLibraryPaths.filter { it.count { character -> character == ':' } > 1 }
     .map { it.substringBeforeLast(':') }.distinct().forEach { parent ->
         project(parent).projectDir = file("modules/${parent.drop(1).replace(':', '/')}")
     }
+include(":her-receipt-contract")
+project(":her-receipt-contract").projectDir = file("modules/her-receipt-contract")
+include(":her-receipt-trust")
+project(":her-receipt-trust").projectDir = file("modules/her-receipt-trust")
 include(":ksp-annotations")
 include(":ksp-processor")
 include(":accompanist-lyrics-core")
