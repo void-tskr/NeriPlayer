@@ -49,10 +49,13 @@ snap 6
 tap_text "仍然跳过" || tap_text "Skip anyway" || true
 sleep 8
 snap 7
-tap_text "进入序" || tap_text "Enter Prologue" || true
+tap_text "进入序" || tap_text "Enter 序" || true
 sleep 10
+# The onboarding button is the right-hand footer button; tap its center as a fallback.
+adb shell input tap 650 2200 || true
+sleep 8
 snap 8
-tap_text "确定" || tap_text "OK" || true
+tap_text "确定" || tap_text "OK" || tap_text "Got it" || true
 sleep 10
 snap main
 adb shell dumpsys activity activities > emulator-output/activities.txt || true
