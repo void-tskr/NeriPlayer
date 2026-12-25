@@ -7,11 +7,14 @@ import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -214,6 +217,134 @@ class PrologueHerQqEndToEndTest {
         assertEquals("open-e2e-1", outbox.targetId)
         assertEquals("msg-e2e-1", outbox.replyToMsgId)
         assertFalse(final.messages.any { it.content.contains("我还") && it.content.contains("回过神来") })
+    }
+
+
+    @Test
+    fun `real Service send race with stale recovery resolves late SENT receipt`() = runBlocking {
+        val requestStarted = CompletableDeferred<Unit>()
+        val releaseResponse = CompletableDeferred<Unit>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return if (request.url.encodedPath.endsWith("/messages")) {
+                    qqSendRequests.incrementAndGet()
+                    requestStarted.complete(Unit)
+                    runBlocking { releaseResponse.await() }
+                    json("""{"id":"qq-race-late-1"}""")
+                } else {
+                    MockResponse(code = 404)
+                }
+            }
+        }
+        val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(
+            HerState(settings = HerSettings(
+                activeEnabled = true,
+                activeIntervalMinutes = 15,
+                activeQuietStart = 0,
+                activeQuietEnd = 0,
+                behaviorEnabled = true,
+                qq = HerQQConfig(enabled = true, activeEnabled = true, appId = "app")
+            ))
+        )
+        val storage = InMemoryStorage(initial)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        coordinator.load()
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val local = (resolver.resolve(state0.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID) as HerScopeResolution.Granted).access
+        val created = coordinator.createQqPairingSession(local, now = 1_000L) as HerPairingCreateOutcome.Created
+        val pending = coordinator.redeemQqPairing(local, created.command, externalAccountId = "open-e2e-1", now = 1_002L) as HerPairingRedeemOutcome.PendingActivation
+        assertTrue(coordinator.confirmQqPendingBinding(local, pending.bindingId, now = 1_003L) is HerStateCommitResult.Committed)
+        val paired = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val qqAccess = (resolver.resolve(paired.characterInstanceId, HER_CHANNEL_QQ_PRIVATE, "open-e2e-1") as HerScopeResolution.Granted).access
+        val scopeId = qqAccess.scopeId!!
+        val actionId = "act-race-e2e"
+        val outboxId = "out-race-e2e"
+        val messageId = "msg-race-e2e"
+        val action = HerActionIntent(
+            id = actionId, scopeId = scopeId, actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_SUBMITTED, deliveryState = HER_DELIVERY_QUEUED,
+            sourceIntentionId = "intent-race-e2e", targetChannel = HER_CHANNEL_QQ_PRIVATE,
+            targetKind = HER_QQ_KIND_PRIVATE, targetBindingId = qqAccess.bindingId,
+            generatedContent = "race content", summary = "race", topicKey = normalizeTopicKey("race"),
+            createdAt = System.currentTimeMillis() - 20_000L, updatedAt = System.currentTimeMillis() - 10_000L,
+            revision = 2L,
+            delivery = HerActionDeliveryRef(localMessageId = messageId, outboxId = outboxId, transportEligibleAt = 0L)
+        )
+        val outbox = HerQqOutboxRecord(
+            id = outboxId, idempotencyKey = outboxId, targetKind = HER_QQ_KIND_PRIVATE,
+            targetId = "open-e2e-1", content = "race content", localMessageId = messageId,
+            sourceActionIntentId = actionId, status = HER_QQ_OUTBOX_STATUS_PENDING,
+            attempts = 0, createdAt = System.currentTimeMillis() - 20_000L,
+            updatedAt = System.currentTimeMillis() - 10_000L
+        )
+        val message = HerChatMessage(
+            id = messageId, role = "assistant", content = "race content", scopeId = scopeId,
+            deliveryStatus = HerChatMessageDeliveryStatus.PENDING_SEND,
+            sourceActionIntentId = actionId, outboxId = outboxId,
+            createdAt = System.currentTimeMillis() - 10_000L
+        )
+        val seeded = paired.copy(
+            settings = paired.settings.copy(
+                activeEnabled = true, activeQuietStart = 0, activeQuietEnd = 0,
+                behaviorEnabled = true,
+                qq = paired.settings.qq.copy(enabled = true, activeEnabled = true)
+            ),
+            behavior = paired.behavior.copy(
+                migrationState = HerBehaviorMigrationState.CONFIRMED,
+                intents = mapOf(actionId to action)
+            ),
+            qqOutbox = listOf(outbox),
+            messages = paired.messages + message
+        )
+        assertTrue(coordinator.replace(qqAccess, "seed-race-e2e", seeded) is HerStateCommitResult.Committed)
+        val access = (resolver.resolve(paired.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID) as HerScopeResolution.Granted).access
+        val service = newUnattachedService()
+        injectLazy(service, "coordinator\$delegate", lazyOf(coordinator))
+        injectLazy(service, "scopeResolver\$delegate", lazyOf(PrologueHerScopeResolver(coordinator)))
+        injectLazy(service, "memoryManager\$delegate", lazy<PrologueHerMemoryManager> {
+            throw IllegalStateException("memory extraction disabled for race isolation")
+        })
+        val qqClient = PrologueQQClient(
+            appId = "app",
+            appSecret = "secret",
+            scope = scope,
+            onMessage = { true },
+            baseUrl = server.url("/").toString().trimEnd('/'),
+            tokenProvider = { "test-token" }
+        )
+        val manager = field(service, "qqClients").get(service) as PrologueHerQqClientManager<PrologueQQClient>
+        val currentField = PrologueHerQqClientManager::class.java.getDeclaredField("current").apply { isAccessible = true }
+        currentField.set(manager, qqClient)
+        try {
+            val delivery = launch(Dispatchers.Default) {
+                callSuspend(service, "deliverQqOutbox", outboxId)
+            }
+            withTimeout(30_000L) { requestStarted.await() }
+            // The real Service request is still in flight. Stale recovery moves it to UNKNOWN.
+            val recovered = coordinator.recoverStaleQqSending(
+                access, System.currentTimeMillis() + HER_QQ_OUTBOX_SENDING_STALE_MS + 5_000L
+            )
+            assertTrue("stale recovery failed: $recovered", recovered is HerStateCommitResult.Committed)
+            val mid = (coordinator.snapshot() as HerStateReadResult.Success).state
+            assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, mid.qqOutbox.single().status)
+            assertEquals(HER_ACTION_STATUS_UNKNOWN, mid.behavior.intents.getValue(actionId).status)
+            // Release the delayed gateway response; production code must route it as a late receipt.
+            releaseResponse.complete(Unit)
+            withTimeout(30_000L) { delivery.join() }
+        } finally {
+            runCatching { service.onDestroy() }
+        }
+        val final = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val resolved = final.behavior.intents.getValue(actionId)
+        assertEquals(HER_ACTION_STATUS_COMPLETED, resolved.status)
+        assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, resolved.deliveryState)
+        assertEquals(HER_OUTCOME_PENDING, resolved.outcomeState)
+        assertEquals(HER_QQ_OUTBOX_STATUS_SENT, final.qqOutbox.single().status)
+        assertEquals("qq-race-late-1", final.qqOutbox.single().externalMessageId)
+        assertEquals(HerChatMessageDeliveryStatus.SENT, final.messages.single { it.id == messageId }.deliveryStatus)
+        assertEquals(1, final.behavior.intents.size)
+        assertEquals(1, qqSendRequests.get())
     }
 
     private fun newUnattachedService(): PrologueHerService =
