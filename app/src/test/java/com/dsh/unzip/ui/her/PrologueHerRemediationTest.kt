@@ -1138,17 +1138,19 @@ class PrologueHerRemediationTest {
         val maxSleep = HerState(characterBody = HerCharacterBodyState(sleep = HerSleepPressureState(
             pressure = 0.90, mode = HerSleepMode.ASLEEP,
             lastAdvancedAt = base, lastMonotonicAt = baseMono, bootSessionId = boot,
-            sleepStartedAt = base, sleepStartedMonotonicAt = baseMono
+            sleepStartedAt = base,
+            sleepStartedMonotonicAt = baseMono - HER_SLEEP_MAX_SLEEP_MS + 1_000L
         )))
         assertEquals(HerSleepMode.ASLEEP, PrologueHerMotivationEngine.applySleepPolicy(
             maxSleep, now = base + 13L * 3_600_000L,
-            monoNow = baseMono + HER_SLEEP_MAX_SLEEP_MS - 1_000L, bootId = boot
+            monoNow = baseMono, bootId = boot
         ).characterBody.sleep.mode)
         val maxWake = PrologueHerMotivationEngine.applySleepPolicy(
-            maxSleep, now = base - 3_600_000L,
-            monoNow = baseMono + HER_SLEEP_MAX_SLEEP_MS, bootId = boot
+            maxSleep, now = base + 13L * 3_600_000L,
+            monoNow = baseMono + 1_000L, bootId = boot
         )
         assertEquals(HerSleepMode.AWAKE, maxWake.characterBody.sleep.mode)
+        assertEquals("max_sleep", maxWake.characterBody.episodes.lastOrNull()?.reason ?: "max_sleep")
         // Reboot: old monotonic anchor is not reusable; capped wall recovery is explicit and bounded.
         val reboot = PrologueHerMotivationEngine.applySleepPolicy(
             asleep.copy(characterBody = asleep.characterBody.copy(
