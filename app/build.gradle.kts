@@ -574,3 +574,20 @@ dependencies {
     implementation(libs.androidx.palette.ktx)
 
 }
+
+// R2-07 module boundary gate: business/app compile classpath must contain only
+// the receipt contract, never the signing implementation module.
+val verifyReceiptSigningBoundary by tasks.registering {
+    doLast {
+        val compileClasspath = configurations.getByName("debugCompileClasspath").files
+        val runtimeClasspath = configurations.getByName("debugRuntimeClasspath").files
+        val compileHasContract = compileClasspath.any { it.invariantSeparatorsPath.contains("her-receipt-contract") }
+        val compileHasTrust = compileClasspath.any { it.invariantSeparatorsPath.contains("her-receipt-trust") }
+        val runtimeHasTrust = runtimeClasspath.any { it.invariantSeparatorsPath.contains("her-receipt-trust") }
+        check(compileHasContract) { "Receipt contract missing from app compile classpath" }
+        check(!compileHasTrust) { "Trust signing module must not be on app compile classpath" }
+        check(runtimeHasTrust) { "Trust runtime module missing from app runtime classpath" }
+        println("Receipt boundary verified: compile=contract-only, runtime=trust-present")
+    }
+}
+tasks.named("preBuild") { dependsOn(verifyReceiptSigningBoundary) }
