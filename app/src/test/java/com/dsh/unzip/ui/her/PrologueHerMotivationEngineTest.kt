@@ -243,7 +243,7 @@ class PrologueHerMotivationEngineTest {
     }
 
     @Test
-    fun `trusted evidence resolves unknown but unresolved review does not`() {
+    fun `trusted evidence resolves unknown but unresolved review does not`() = kotlinx.coroutines.test.runTest {
         val action = HerActionIntent(
             id = "act-1", scopeId = "scope-a", status = HER_ACTION_STATUS_UNKNOWN,
             deliveryState = HER_DELIVERY_UNKNOWN,
@@ -269,20 +269,37 @@ class PrologueHerMotivationEngineTest {
             ), base + 2_000, "local_owner", "fake"
         )
         assertFalse(rejectedChanged)
-        val (accepted, acceptedChanged) = PrologueHerMotivationEngine.completeUnknownReview(
-            state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
-            PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
-                externalMessageId = null,
-                evidenceRef = "receipt-1",
-                observedAt = base,
+        // Valid resolution goes through the production local-host adapter and Coordinator.
+        val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        var stored = initial.copy(behavior = initial.behavior.copy(
+            intents = mapOf(action.id to action)
+        ))
+        val coordinator = PrologueHerStateCoordinator(object : HerStateStorage {
+            override suspend fun load(): HerStateReadResult = HerStateReadResult.Success(stored)
+            override suspend fun save(state: HerState): Result<Unit> { stored = state; return Result.success(Unit) }
+            override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
+        })
+        fun access(): HerAccessContext = (PrologueHerScopeResolver(coordinator).resolve(
+            initial.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+        var ctx = access()
+        assertTrue(coordinator.replace(ctx, "seed-engine-trusted", stored) is HerStateCommitResult.Committed)
+        ctx = access()
+        val acceptedResult = PrologueHerLocalHostReceiptAdapter.handleReceipt(
+            coordinator, ctx,
+            HerLocalHostReceipt(
                 actionIntentId = action.id,
                 localMessageId = "msg-act-1",
                 targetId = "local-target",
+                evidenceRef = "receipt-1",
+                observedAt = base,
                 sessionRef = "test-session",
-                now = base + 3_000
-            ), base + 3_000, "trusted_adapter", "accepted"
+                outcome = HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED
+            ),
+            base + 3_000
         )
-        assertTrue(acceptedChanged)
+        assertTrue("adapter review failed: $acceptedResult", acceptedResult is HerStateCommitResult.Committed)
+        val accepted = (coordinator.snapshot() as HerStateReadResult.Success).state
         assertEquals(HER_ACTION_STATUS_COMPLETED, accepted.behavior.intents[action.id]!!.status)
     }
 

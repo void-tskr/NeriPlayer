@@ -9,7 +9,7 @@ import kotlin.math.pow
 internal object PrologueHerMotivationEngine {
     private const val INTERNAL_ACTION_COOLDOWN_MS = 20L * 60L * 1000L
     fun isTrustedEvidence(evidence: HerUnknownEvidence?, now: Long): Boolean =
-        PrologueHerTrustedReceiptAuthority.verify(evidence, now)
+        verifyTrustedReceiptEvidence(evidence, now)
 
     /**
      * A trusted receipt is accepted only when it was issued by an active trusted
@@ -432,8 +432,6 @@ internal object PrologueHerMotivationEngine {
             val sameBoot = bootId == null || priorBoot == null || bootId == priorBoot
             val wallRollback = wallDelta < 0L
             val withinAgreement = kotlin.math.abs(monoDelta - wallDelta) <= 5L * 60L * 1000L
-            // With a verified same boot, monotonic is authoritative even if wall jumps.
-            // Without a boot id, retain the conservative agreement heuristic.
             if (sameBoot && (bootId != null || wallRollback || withinAgreement)) {
                 useMono = true
                 delta = monoDelta
@@ -453,15 +451,43 @@ internal object PrologueHerMotivationEngine {
             clamped = true
         }
         val pressure = herSleepPressureAt(sleep.pressure, sleep.mode, delta)
+        // New boot: every elapsedRealtime-derived anchor from the old boot is invalid.
+        // Rebuild monotonic anchors from persisted wall anchors using a capped recovery
+        // interval; high-pressure continuity is never carried across a boot boundary.
+        val recoveryWindow = HER_SLEEP_MAX_STEP_MS
+        fun wallRecoveredElapsed(anchor: Long?): Long? =
+            anchor?.let { (now - it).coerceIn(0L, recoveryWindow) }
+        if (bootChanged) anomalyAt = now
+        val priorHighSince = if (bootChanged) null else sleep.highPressureSince
         val highPressureSince = if (sleep.mode == HerSleepMode.AWAKE &&
             pressure >= HER_SLEEP_ONSET_THRESHOLD
-        ) (sleep.highPressureSince ?: now) else null
+        ) (priorHighSince ?: now) else null
+        var sleepStartedMono = if (bootChanged) null else sleep.sleepStartedMonotonicAt
+        var lastWakeMono = if (bootChanged) null else sleep.lastWakeMonotonicAt
         val highPressureMono = when {
             highPressureSince == null -> null
-            sleep.highPressureSince == null -> monoNow
-            bootChanged -> null // persisted wall anchor drives capped restart recovery
-            else -> sleep.highPressureSinceMonotonicAt
+            priorHighSince == null -> monoNow
+            bootChanged -> null
+            sleep.highPressureSinceMonotonicAt != null -> sleep.highPressureSinceMonotonicAt
+            monoNow != null -> monoNow - (wallRecoveredElapsed(priorHighSince) ?: 0L)
+            else -> null
         }
+        if (monoNow != null) {
+            if (sleepStartedMono == null && sleep.sleepStartedAt != null && sleep.mode == HerSleepMode.ASLEEP) {
+                sleepStartedMono = monoNow - (wallRecoveredElapsed(sleep.sleepStartedAt) ?: 0L)
+            }
+            if (lastWakeMono == null && sleep.lastWakeAt != null) {
+                lastWakeMono = monoNow - (wallRecoveredElapsed(sleep.lastWakeAt) ?: 0L)
+            }
+            if (highPressureMono == null && highPressureSince != null && priorHighSince != null &&
+                !bootChanged
+            ) {
+                // filled below via variable; kept for clarity
+            }
+        }
+        val resolvedHighPressureMono = if (highPressureMono == null && highPressureSince != null &&
+            priorHighSince != null && !bootChanged && monoNow != null
+        ) monoNow - (wallRecoveredElapsed(priorHighSince) ?: 0L) else highPressureMono
         return body.copy(
             sleep = sleep.copy(
                 pressure = pressure,
@@ -469,7 +495,9 @@ internal object PrologueHerMotivationEngine {
                 lastMonotonicAt = if (bootChanged) monoNow else (monoNow ?: sleep.lastMonotonicAt),
                 bootSessionId = bootId ?: sleep.bootSessionId,
                 highPressureSince = highPressureSince,
-                highPressureSinceMonotonicAt = highPressureMono,
+                highPressureSinceMonotonicAt = if (highPressureSince == null) null else resolvedHighPressureMono,
+                sleepStartedMonotonicAt = if (bootChanged) sleepStartedMono else if (sleep.mode == HerSleepMode.ASLEEP) sleepStartedMono else sleep.sleepStartedMonotonicAt,
+                lastWakeMonotonicAt = lastWakeMono,
                 lastClockAnomalyAt = anomalyAt,
                 lastAdvanceWasClamped = clamped,
                 revision = sleep.revision + 1

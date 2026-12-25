@@ -14,6 +14,11 @@ on:
         required: false
         default: "prologue-1.7.1-release-assets"
         type: string
+      failure_injection:
+        description: "Inject a temporary failing JUnit test to verify the full-test gate fails"
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - feature/prologue-1.7.1-inner-world
@@ -107,13 +112,33 @@ jobs:
         run: |
           chmod +x gradlew
           install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+      - name: Inject controlled failing probe test
+        if: ${{ inputs.failure_injection == true }}
+        run: |
+          cat > app/src/test/java/com/dsh/unzip/ui/her/PrologueCiFailureInjectionProbeTest.kt <<'KOTLIN'
+          package com.dsh.unzip.ui.her
+          import org.junit.Assert.fail
+          import org.junit.Test
+          class PrologueCiFailureInjectionProbeTest {
+              @Test fun controlledFailureProbe() { fail("controlled CI failure injection") }
+          }
+          KOTLIN
+          echo "Injected temporary PrologueCiFailureInjectionProbeTest into runner workspace only"
       - name: Run full repository JVM unit tests
         run: |
           mkdir -p release-verify-output
           set +e
           ./gradlew testDebugUnitTest --continue --no-daemon --stacktrace --init-script .github/scripts/jvm_test_diagnostics.init.gradle > release-verify-output/full-unit-tests.log 2>&1
-          echo $? > release-verify-output/full-unit-tests.exit
-          python3 .github/scripts/prologue_1_7_1_test_summary.py release-verify-output/full-unit-tests-summary.txt
+          gradle_exit=$?
+          echo "$gradle_exit" > release-verify-output/full-unit-tests.exit
+          summary_exit=0
+          python3 .github/scripts/prologue_1_7_1_test_summary.py release-verify-output/full-unit-tests-summary.txt || summary_exit=$?
+          echo "GRADLE_EXIT=${gradle_exit} SUMMARY_EXIT=${summary_exit}"
+          if [ "$gradle_exit" -ne 0 ]; then
+            echo "::error::Full repository JVM tests are a required gate and failed with Gradle exit ${gradle_exit}"
+            exit "$gradle_exit"
+          fi
+          exit "$summary_exit"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

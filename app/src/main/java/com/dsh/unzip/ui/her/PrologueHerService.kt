@@ -996,23 +996,11 @@ class PrologueHerService : Service() {
             QqSendOutcome.UNKNOWN -> HER_QQ_OUTBOX_STATUS_UNKNOWN
         }
         val receiptAt = System.currentTimeMillis()
-        val completed = PrologueHerQqReceiptAdapter.handleReceipt(
+        val completed = PrologueHerQqReceiptAdapter.handleSendResult(
             coordinator = coordinator,
             access = access,
-            receipt = HerQqGatewayReceipt(
-                outboxId = record.id,
-                actionIntentId = record.sourceActionIntentId,
-                localMessageId = record.localMessageId,
-                targetId = record.targetId,
-                gatewayReceiptId = result.messageId
-                    ?: "qq-result:${record.id}:${result.outcome.name}:${result.code ?: 0}:$receiptAt",
-                externalMessageId = result.messageId,
-                outcome = status,
-                observedAt = receiptAt,
-                sessionRef = "qq-gateway:${record.targetId}",
-                requestRef = "outbox:${record.id}:attempt:${record.attempts}",
-                error = result.detail
-            ),
+            record = record,
+            result = result,
             now = receiptAt
         )
         if (completed !is HerStateCommitResult.Committed) {

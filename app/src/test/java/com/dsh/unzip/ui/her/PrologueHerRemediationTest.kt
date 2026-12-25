@@ -213,22 +213,22 @@ class PrologueHerRemediationTest {
         )
         assertTrue(coordinator.replace(access, "seed-late", seed) is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
-        val wrong = PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
-            externalMessageId = null, evidenceRef = "r1", observedAt = base,
+        val wrong = HerLocalHostReceipt(
             actionIntentId = action.id, localMessageId = "other-message",
-            targetId = "local-target", sessionRef = "test-session", now = base + 1_000L
-        )!!
-        assertTrue(coordinator.completeUnknownReview(access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, wrong, base + 1_000L)
+            targetId = "local-target", evidenceRef = "r1", observedAt = base,
+            sessionRef = "test-session", outcome = HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED
+        )
+        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(coordinator, access, wrong, base + 1_000L)
             is HerStateCommitResult.PermissionDenied)
         var state = snapshot(coordinator)
         assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(action.id).status)
         assertEquals(1, state.messages.count { it.id == "msg-late" })
-        val matching = PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
-            externalMessageId = null, evidenceRef = "r2", observedAt = base,
+        val matching = HerLocalHostReceipt(
             actionIntentId = action.id, localMessageId = "msg-late",
-            targetId = "local-target", sessionRef = "test-session", now = base + 2_000L
-        )!!
-        assertTrue(coordinator.completeUnknownReview(access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, matching, base + 2_000L)
+            targetId = "local-target", evidenceRef = "r2", observedAt = base,
+            sessionRef = "test-session", outcome = HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED
+        )
+        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(coordinator, access, matching, base + 2_000L)
             is HerStateCommitResult.Committed)
         state = snapshot(coordinator)
         val completed = state.behavior.intents.getValue(action.id)
@@ -238,7 +238,7 @@ class PrologueHerRemediationTest {
         assertEquals(HerChatMessageDeliveryStatus.SENT, state.messages.single { it.id == "msg-late" }.deliveryStatus)
         // Duplicate receipt is rejected, no new message, no budget change.
         val beforeBudget = state.behavior.roleGlobalOutreachBudget
-        assertTrue(coordinator.completeUnknownReview(access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, matching, base + 3_000L)
+        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(coordinator, access, matching, base + 3_000L)
             is HerStateCommitResult.PermissionDenied)
         state = snapshot(coordinator)
         assertEquals(beforeBudget, state.behavior.roleGlobalOutreachBudget)
@@ -679,54 +679,67 @@ class PrologueHerRemediationTest {
 
 
     @Test
-    fun `late failed and receipt impossible outcomes are terminal trusted reviews`() {
-        fun seeded(): Pair<HerState, HerActionIntent> {
-            val action = unknownAction("scope-a", "act-outcome-terminal", "intent-1").copy(
-                delivery = HerActionDeliveryRef(localMessageId = "msg-terminal")
-            )
-            return HerState(behavior = HerBehaviorState(intents = mapOf(action.id to action))) to action
-        }
-        val (state, action) = seeded()
-        val evidence = PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
-            externalMessageId = null, evidenceRef = "terminal-ref", observedAt = base,
-            actionIntentId = action.id, localMessageId = "msg-terminal",
-            targetId = "local-target", sessionRef = "test-session", now = base + 1_000L
-        )!!
-        val (failed, changedFailed) = PrologueHerMotivationEngine.completeUnknownReview(
-            state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_FAILED, evidence, base + 1_000L,
-            "trusted_adapter", "failed"
+    fun `late failed and receipt impossible outcomes are terminal trusted reviews`() = runTest {
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
+        val state0 = snapshot(coordinator)
+        val scopeId = access.scopeId!!
+        fun action(id: String) = unknownAction(scopeId, id, "intent-$id").copy(
+            delivery = HerActionDeliveryRef(localMessageId = "msg-$id")
         )
-        assertTrue(changedFailed)
-        assertEquals(HER_ACTION_STATUS_FAILED, failed.behavior.intents.getValue(action.id).status)
-        assertEquals(HER_OUTCOME_NOT_APPLICABLE, failed.behavior.intents.getValue(action.id).outcomeState)
-        val (reopened, changedReopen) = PrologueHerMotivationEngine.completeUnknownReview(
-            failed, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, evidence, base + 2_000L,
-            "trusted_adapter", "accepted"
+        val failedAction = action("act-terminal-fail")
+        val impossibleAction = action("act-terminal-impossible")
+        val seed = state0.copy(behavior = state0.behavior.copy(intents = mapOf(
+            failedAction.id to failedAction,
+            impossibleAction.id to impossibleAction
+        )))
+        assertTrue(coordinator.replace(access, "seed-terminal", seed) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        fun receipt(id: String, ref: String, outcome: String) = HerLocalHostReceipt(
+            actionIntentId = id, localMessageId = "msg-$id", targetId = "local-target",
+            evidenceRef = ref, observedAt = base, sessionRef = "test-session", outcome = outcome
         )
-        assertFalse(changedReopen)
-        assertEquals(HER_ACTION_STATUS_FAILED, reopened.behavior.intents.getValue(action.id).status)
-        val (impossible, changedImpossible) = PrologueHerMotivationEngine.completeUnknownReview(
-            state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_RECEIPT_IMPOSSIBLE, evidence, base + 3_000L,
-            "trusted_adapter", "impossible"
+        val failedResult = PrologueHerLocalHostReceiptAdapter.handleReceipt(
+            coordinator, access, receipt(failedAction.id, "terminal-ref", HER_UNKNOWN_REVIEW_OUTCOME_FAILED), base + 1_000L
         )
-        assertTrue(changedImpossible)
-        val impossibleAction = impossible.behavior.intents.getValue(action.id)
-        assertEquals(HER_ACTION_STATUS_UNKNOWN, impossibleAction.status)
-        assertEquals(HER_OUTCOME_NOT_APPLICABLE, impossibleAction.outcomeState)
-        assertEquals(HER_UNKNOWN_REVIEW_TRUSTED, impossibleAction.unknownGovernance?.reviewState)
-        val (again, changedAgain) = PrologueHerMotivationEngine.completeUnknownReview(
-            impossible, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, evidence, base + 4_000L,
-            "trusted_adapter", "accepted"
+        assertTrue("failed review failed: $failedResult", failedResult is HerStateCommitResult.Committed)
+        var state = snapshot(coordinator)
+        assertEquals(HER_ACTION_STATUS_FAILED, state.behavior.intents.getValue(failedAction.id).status)
+        assertEquals(HER_OUTCOME_NOT_APPLICABLE, state.behavior.intents.getValue(failedAction.id).outcomeState)
+        val reopen = PrologueHerLocalHostReceiptAdapter.handleReceipt(
+            coordinator, access, receipt(failedAction.id, "terminal-ref-2", HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED), base + 2_000L
         )
-        assertFalse(changedAgain)
-        assertEquals(HER_ACTION_STATUS_UNKNOWN, again.behavior.intents.getValue(action.id).status)
-        // Untrusted source / wrong identity cannot resolve.
+        assertTrue(reopen is HerStateCommitResult.PermissionDenied)
+        assertEquals(HER_ACTION_STATUS_FAILED, snapshot(coordinator).behavior.intents.getValue(failedAction.id).status)
+        val impossibleResult = PrologueHerLocalHostReceiptAdapter.handleReceipt(
+            coordinator, access,
+            receipt(impossibleAction.id, "terminal-impossible", HER_UNKNOWN_REVIEW_OUTCOME_RECEIPT_IMPOSSIBLE),
+            base + 3_000L
+        )
+        assertTrue("impossible review failed: $impossibleResult", impossibleResult is HerStateCommitResult.Committed)
+        state = snapshot(coordinator)
+        val impossibleActionState = state.behavior.intents.getValue(impossibleAction.id)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, impossibleActionState.status)
+        assertEquals(HER_OUTCOME_NOT_APPLICABLE, impossibleActionState.outcomeState)
+        assertEquals(HER_UNKNOWN_REVIEW_TRUSTED, impossibleActionState.unknownGovernance?.reviewState)
+        val again = PrologueHerLocalHostReceiptAdapter.handleReceipt(
+            coordinator, access,
+            receipt(impossibleAction.id, "terminal-impossible-2", HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED),
+            base + 4_000L
+        )
+        assertTrue(again is HerStateCommitResult.PermissionDenied)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, snapshot(coordinator).behavior.intents.getValue(impossibleAction.id).status)
         val (untrusted, changedUntrusted) = PrologueHerMotivationEngine.completeUnknownReview(
-            state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
-            evidence.copy(trustedSource = "untrusted"), base + 5_000L, "user", "accepted"
+            state, impossibleAction.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
+            HerUnknownEvidence(
+                trustedSource = "untrusted", evidenceRef = "forged", observedAt = base,
+                relatedActionIntentId = impossibleAction.id,
+                relatedLocalMessageId = "msg-${impossibleAction.id}",
+                relatedTargetId = "local-target"
+            ), base + 5_000L, "user", "accepted"
         )
         assertFalse(changedUntrusted)
-        assertEquals(HER_ACTION_STATUS_UNKNOWN, untrusted.behavior.intents.getValue(action.id).status)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, untrusted.behavior.intents.getValue(impossibleAction.id).status)
     }
 
     @Test
@@ -1335,58 +1348,262 @@ class PrologueHerRemediationTest {
 
     @Test
     fun `r2-07 trusted evidence requires adapter signature and rejects forgery or revocation`() = runTest {
-        val action = unknownAction("scope-a", "act-signed", "intent-signed").copy(
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
+        val state0 = snapshot(coordinator)
+        val scopeId = access.scopeId!!
+        val action = unknownAction(scopeId, "act-signed", "intent-signed").copy(
             delivery = HerActionDeliveryRef(localMessageId = "msg-signed")
         )
-        val state = HerState(behavior = HerBehaviorState(intents = mapOf(action.id to action)))
+        val message = HerChatMessage(
+            id = "msg-signed", role = "assistant", content = "unknown", scopeId = scopeId,
+            deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN, createdAt = base
+        )
+        assertTrue(coordinator.replace(access, "seed-r2-07", state0.copy(
+            behavior = state0.behavior.copy(intents = mapOf(action.id to action)),
+            messages = state0.messages + message
+        )) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        fun receipt(ref: String, at: Long = base, cause: String = HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED) =
+            HerLocalHostReceipt(
+                actionIntentId = action.id, localMessageId = "msg-signed", targetId = "local-target",
+                evidenceRef = ref, externalMessageId = "host-1", observedAt = at,
+                sessionRef = "test-session", outcome = cause
+            )
         val forged = HerUnknownEvidence(
             trustedSource = "local_notification_host", evidenceRef = "receipt-forged", observedAt = base,
             relatedActionIntentId = action.id, relatedLocalMessageId = "msg-signed",
-            relatedTargetId = "target", receiptAdapterId = "local_host_adapter",
+            relatedTargetId = "local-target", receiptAdapterId = "local_host_adapter",
             receiptHandle = "forged-handle"
         )
-        val (_, forgedChanged) = PrologueHerMotivationEngine.completeUnknownReview(
-            state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, forged, base + 1_000L, "trusted_adapter", "accepted"
+        assertFalse(verifyTrustedReceiptEvidence(forged, base + 1_000L))
+        val minimal = forged.copy(receiptHandle = null)
+        assertFalse(verifyTrustedReceiptEvidence(minimal, base + 1_000L))
+        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(coordinator, access, receipt(""), base + 1_000L)
+            is HerStateCommitResult.PermissionDenied)
+        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(
+            coordinator, access, receipt("ref", base - 31L * 86_400_000L), base + 1_000L
+        ) is HerStateCommitResult.PermissionDenied)
+        val wrongMessage = HerLocalHostReceipt(
+            actionIntentId = action.id, localMessageId = "other-message", targetId = "local-target",
+            evidenceRef = "receipt-wrong", observedAt = base, sessionRef = "test-session"
         )
-        assertFalse(forgedChanged)
-        val stringOnly = forged.copy(receiptHandle = null)
-        val (_, stringChanged) = PrologueHerMotivationEngine.completeUnknownReview(
-            state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, stringOnly, base + 1_000L, "trusted_adapter", "accepted"
+        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(coordinator, access, wrongMessage, base + 1_000L)
+            is HerStateCommitResult.PermissionDenied)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, snapshot(coordinator).behavior.intents.getValue(action.id).status)
+        revokeTrustedReceiptAdapter("local_host_adapter")
+        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(
+            coordinator, access, receipt("receipt-revoked"), base + 2_000L
+        ) is HerStateCommitResult.PermissionDenied)
+        restoreTrustedReceiptAdapter("local_host_adapter")
+        val resolvedResult = PrologueHerLocalHostReceiptAdapter.handleReceipt(
+            coordinator, access, receipt("receipt-signed"), base + 2_000L
         )
-        assertFalse(stringChanged)
-        assertNull(PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
-            null, "", base, action.id, "msg-signed", "target", "session", base + 1_000L
+        assertTrue("signed receipt failed: $resolvedResult", resolvedResult is HerStateCommitResult.Committed)
+        val state = snapshot(coordinator)
+        val resolved = state.behavior.intents.getValue(action.id)
+        assertEquals(HER_ACTION_STATUS_COMPLETED, resolved.status)
+        assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, resolved.deliveryState)
+        assertEquals(HER_UNKNOWN_REVIEW_TRUSTED, resolved.unknownGovernance?.reviewState)
+        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(
+            coordinator, access, receipt("receipt-signed-2"), base + 3_000L
+        ) is HerStateCommitResult.PermissionDenied)
+        assertEquals(HER_ACTION_STATUS_COMPLETED, snapshot(coordinator).behavior.intents.getValue(action.id).status)
+        assertEquals(1, snapshot(coordinator).messages.count { it.id == "msg-signed" })
+        resetTrustedReceiptRevocationsForTest()
+    }
+
+
+    @Test
+    fun `r2-04 boot change invalidates every old monotonic anchor and reanchors with capped recovery`() {
+        val mono = 1_000L
+        val asleep = HerState(characterBody = HerCharacterBodyState(
+            sleep = HerSleepPressureState(
+                pressure = 0.95, mode = HerSleepMode.ASLEEP,
+                lastAdvancedAt = base, lastMonotonicAt = mono, bootSessionId = "boot-A",
+                sleepStartedAt = base, sleepStartedMonotonicAt = mono - 1_000L,
+                lastWakeAt = base - 10_000L, lastWakeMonotonicAt = mono - 9_000L,
+                highPressureSince = base - 1_000L, highPressureSinceMonotonicAt = mono - 1_000L
+            ),
+            episodes = listOf(HerSleepEpisode(id = "ep-boot", startedAt = base, createdAt = base))
         ))
-        assertNull(PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
-            null, "ref", base - 31L * 86_400_000L, action.id, "msg-signed", "target", "session", base + 1_000L
-        ))
-        // Tampered signed field is rejected.
-        val signed = PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
-            "host-1", "receipt-signed", base, action.id, "msg-signed", "target", "session", base + 1_000L
-        )!!
-        assertFalse(PrologueHerMotivationEngine.isTrustedEvidence(signed.copy(relatedTargetId = "other"), base + 1_000L))
-        // Revoked adapter cannot sign or verify; restore returns to active contract.
-        PrologueHerTrustedReceiptAuthority.revokeAdapter("local_host_adapter")
-        assertNull(PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
-            null, "ref", base, action.id, "msg-signed", "target", "session", base + 1_000L
-        ))
-        assertFalse(PrologueHerMotivationEngine.isTrustedEvidence(signed, base + 1_000L))
-        PrologueHerTrustedReceiptAuthority.restoreAdapter("local_host_adapter")
-        // Valid signed receipt matching original local message resolves once; mismatches are rejected.
-        val wrongMessage = PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
-            null, "receipt-wrong", base, action.id, "other-message", "target", "session", base + 1_000L
-        )!!
-        val (_, wrongChanged) = PrologueHerMotivationEngine.completeUnknownReview(
-            state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, wrongMessage, base + 1_000L, "trusted_adapter", "accepted"
+        val first = PrologueHerMotivationEngine.advanceBody(
+            asleep.characterBody, base + 1_800_000L, 5_000L, "boot-B"
         )
-        assertFalse(wrongChanged)
-        val (resolved, changed) = PrologueHerMotivationEngine.completeUnknownReview(
-            state, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, signed, base + 1_000L, "trusted_adapter", "accepted"
+        assertEquals("boot-B", first.sleep.bootSessionId)
+        assertEquals(5_000L - 1_800_000L, first.sleep.sleepStartedMonotonicAt)
+        assertEquals(5_000L - 1_810_000L, first.sleep.lastWakeMonotonicAt)
+        assertNull(first.sleep.highPressureSince)
+        assertNull(first.sleep.highPressureSinceMonotonicAt)
+        assertEquals(1, first.episodes.size)
+        assertEquals("ep-boot", first.episodes.single().id)
+        assertNull(first.episodes.single().endedAt)
+        assertTrue(first.sleep.lastClockAnomalyAt == base + 1_800_000L)
+        // Second tick in the same new boot keeps the recovered anchor; it never reuses boot-A values.
+        val second = PrologueHerMotivationEngine.advanceBody(
+            first, base + 1_860_000L, 65_000L, "boot-B"
         )
-        assertTrue(changed)
-        assertEquals(HER_ACTION_STATUS_COMPLETED, resolved.behavior.intents.getValue(action.id).status)
-        assertEquals(HER_UNKNOWN_REVIEW_TRUSTED, resolved.behavior.intents.getValue(action.id).unknownGovernance?.reviewState)
-        PrologueHerTrustedReceiptAuthority.resetRevocationsForTest()
+        assertEquals(first.sleep.sleepStartedMonotonicAt, second.sleep.sleepStartedMonotonicAt)
+        assertEquals(first.sleep.lastWakeMonotonicAt, second.sleep.lastWakeMonotonicAt)
+        val policy = PrologueHerMotivationEngine.applySleepPolicy(
+            asleep.copy(characterBody = first), base + 1_860_000L, monoNow = 65_000L, bootId = "boot-B"
+        )
+        assertEquals(HerSleepMode.ASLEEP, policy.characterBody.sleep.mode)
+        assertEquals(1, policy.characterBody.episodes.size)
+        assertNull(policy.characterBody.episodes.single().endedAt)
+        // Re-running the same recovery tick is idempotent for anchors and does not settle episode twice.
+        val replay = PrologueHerMotivationEngine.advanceBody(
+            first, base + 1_800_000L, 5_000L, "boot-B"
+        )
+        assertEquals(first.sleep.sleepStartedMonotonicAt, replay.sleep.sleepStartedMonotonicAt)
+        assertEquals(first.sleep.lastWakeMonotonicAt, replay.sleep.lastWakeMonotonicAt)
+        assertEquals(1, replay.episodes.size)
+        assertNull(replay.episodes.single().endedAt)
+        // AWAKE: wake anchor is reanchored; high pressure never carries boot-A window.
+        val awake = HerState(characterBody = HerCharacterBodyState(sleep = HerSleepPressureState(
+            pressure = 0.95, mode = HerSleepMode.AWAKE,
+            lastAdvancedAt = base, lastMonotonicAt = mono, bootSessionId = "boot-A",
+            lastWakeAt = base - HER_SLEEP_MIN_AWAKE_MS - 60_000L,
+            lastWakeMonotonicAt = mono - HER_SLEEP_MIN_AWAKE_MS - 60_000L,
+            highPressureSince = base - HER_SLEEP_ONSET_SUSTAIN_MS + 60_000L,
+            highPressureSinceMonotonicAt = mono - HER_SLEEP_ONSET_SUSTAIN_MS + 60_000L
+        )))
+        val awakeB = PrologueHerMotivationEngine.advanceBody(
+            awake.characterBody, base + 60_000L, 9_000L, "boot-B"
+        )
+        assertEquals(9_000L - (HER_SLEEP_MIN_AWAKE_MS + 120_000L), awakeB.sleep.lastWakeMonotonicAt)
+        assertEquals(base + 60_000L, awakeB.sleep.highPressureSince)
+        assertEquals(9_000L, awakeB.sleep.highPressureSinceMonotonicAt)
+        // Huge cross-boot wall forward is capped at HER_SLEEP_MAX_STEP_MS; old anchor is discarded.
+        val capped = PrologueHerMotivationEngine.advanceBody(
+            asleep.characterBody, base + HER_SLEEP_MAX_STEP_MS * 4, 7_000L, "boot-B"
+        )
+        assertEquals(7_000L - HER_SLEEP_MAX_STEP_MS, capped.sleep.sleepStartedMonotonicAt)
+        assertTrue(capped.sleep.lastAdvanceWasClamped)
+        // New-boot wall rollback cannot keep old anchors or rewind sleep duration.
+        val rollback = PrologueHerMotivationEngine.advanceBody(
+            asleep.characterBody, base - 3_600_000L, 7_000L, "boot-B"
+        )
+        assertEquals(7_000L, rollback.sleep.sleepStartedMonotonicAt)
+        assertEquals(7_000L, rollback.sleep.lastWakeMonotonicAt)
+        // Legacy state with no boot id adopts boot-B and anchors from wall timestamps.
+        val legacy = asleep.characterBody.copy(sleep = asleep.characterBody.sleep.copy(
+            bootSessionId = null, sleepStartedMonotonicAt = null, lastWakeMonotonicAt = null,
+            highPressureSince = null, highPressureSinceMonotonicAt = null
+        ))
+        val migrated = PrologueHerMotivationEngine.advanceBody(legacy, base + 300_000L, 8_000L, "boot-B")
+        assertEquals("boot-B", migrated.sleep.bootSessionId)
+        assertEquals(8_000L - 300_000L, migrated.sleep.sleepStartedMonotonicAt)
+        assertEquals(8_000L - 310_000L, migrated.sleep.lastWakeMonotonicAt)
+    }
+
+    @Test
+    fun `r2-05 service send result races with stale UNKNOWN recovery and late receipt still resolves`() = runTest {
+        val now = System.currentTimeMillis()
+        fun seed(nowMs: Long): Triple<PrologueHerStateCoordinator, HerAccessContext, HerQqOutboxRecord> {
+            val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
+            var access = localAccess(coordinator)
+            assertTrue(coordinator.updateSettings(access, "race") {
+                it.copy(activeEnabled = true, activeIntervalMinutes = 15, activeQuietStart = 0, activeQuietEnd = 0)
+            } is HerStateCommitResult.Committed)
+            access = localAccess(coordinator)
+            assertTrue(coordinator.setBehaviorEnabled(access, true, base) is HerStateCommitResult.Committed)
+            access = localAccess(coordinator)
+            val state0 = snapshot(coordinator)
+            val scopeId = access.scopeId!!
+            val action = HerActionIntent(
+                id = "act-race", scopeId = scopeId, actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+                status = HER_ACTION_STATUS_PROCESSING, deliveryState = HER_DELIVERY_PROCESSING,
+                sourceIntentionId = "intent-race", targetChannel = HER_CHANNEL_QQ_PRIVATE,
+                targetKind = HER_QQ_KIND_PRIVATE, summary = "race", topicKey = normalizeTopicKey("race"),
+                createdAt = nowMs - 20_000L, updatedAt = nowMs - 10_000L, revision = 2L,
+                delivery = HerActionDeliveryRef(
+                    localMessageId = "msg-race", outboxId = "out-race", dispatchStartedAt = nowMs - 10_000L
+                )
+            )
+            val outbox = HerQqOutboxRecord(
+                id = "out-race", idempotencyKey = "out-race", targetKind = HER_QQ_KIND_PRIVATE,
+                targetId = "target-race", content = "race content", localMessageId = "msg-race",
+                sourceActionIntentId = action.id, status = HER_QQ_OUTBOX_STATUS_SENDING,
+                attempts = 1, lastAttemptAt = nowMs - HER_QQ_OUTBOX_SENDING_STALE_MS - 5_000L,
+                createdAt = nowMs - 20_000L, updatedAt = nowMs - 10_000L
+            )
+            val message = HerChatMessage(
+                id = "msg-race", role = "assistant", content = "race content", scopeId = scopeId,
+                deliveryStatus = HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED,
+                sourceActionIntentId = action.id, outboxId = outbox.id, createdAt = nowMs - 10_000L
+            )
+            val seed = state0.copy(
+                behavior = state0.behavior.copy(intents = mapOf(action.id to action)),
+                qqOutbox = listOf(outbox),
+                messages = state0.messages + message
+            )
+            assertTrue(coordinator.replace(access, "seed-race", seed) is HerStateCommitResult.Committed)
+            access = localAccess(coordinator)
+            return Triple(coordinator, access, outbox)
+        }
+        // Case 1: send still in flight, stale recovery wins -> UNKNOWN, then the late SENT result is
+        // handed to the same production result helper used by Service.deliverQqOutbox.
+        val (coordinator, access, record) = seed(now)
+        assertTrue(coordinator.recoverStaleQqSending(access, now) is HerStateCommitResult.Committed)
+        var state = snapshot(coordinator)
+        assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, state.qqOutbox.single().status)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue("act-race").status)
+        val late = PrologueHerQqReceiptAdapter.handleSendResult(
+            coordinator, access, record, QqSendResult(QqSendOutcome.SENT, messageId = "gw-race-1"), now + 1_000L
+        )
+        assertTrue("late result failed: $late", late is HerStateCommitResult.Committed)
+        state = snapshot(coordinator)
+        val resolved = state.behavior.intents.getValue("act-race")
+        assertEquals(HER_ACTION_STATUS_COMPLETED, resolved.status)
+        assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, resolved.deliveryState)
+        assertEquals(HER_OUTCOME_PENDING, resolved.outcomeState)
+        assertEquals(HER_QQ_OUTBOX_STATUS_SENT, state.qqOutbox.single().status)
+        assertEquals(HerChatMessageDeliveryStatus.SENT, state.messages.single { it.id == "msg-race" }.deliveryStatus)
+        assertEquals(1, state.behavior.intents.size)
+        // Duplicate late result rejected, no second Action/message/refund.
+        val duplicate = PrologueHerQqReceiptAdapter.handleSendResult(
+            coordinator, access, record, QqSendResult(QqSendOutcome.SENT, messageId = "gw-race-1"), now + 2_000L
+        )
+        assertTrue(duplicate is HerStateCommitResult.PermissionDenied)
+        assertEquals(1, snapshot(coordinator).behavior.intents.size)
+        // Case 2: result arrives before stale scan; recovery must not turn terminal SENT into UNKNOWN.
+        val second = seed(now)
+        val early = PrologueHerQqReceiptAdapter.handleSendResult(
+            second.first, second.second, second.third,
+            QqSendResult(QqSendOutcome.SENT, messageId = "gw-race-2"), now + 500L
+        )
+        assertTrue("early result failed: $early", early is HerStateCommitResult.Committed)
+        assertTrue(second.first.recoverStaleQqSending(second.second, now + 1_000L) is HerStateCommitResult.Committed)
+        val afterScan = snapshot(second.first)
+        assertEquals(HER_QQ_OUTBOX_STATUS_SENT, afterScan.qqOutbox.single().status)
+        assertEquals(HER_ACTION_STATUS_COMPLETED, afterScan.behavior.intents.getValue("act-race").status)
+    }
+
+    @Test
+    fun `r2-07 signing authority is file-private and business code only has verification facade`() {
+        val root = java.io.File(System.getProperty("user.dir") ?: ".").resolve(
+            "app/src/main/java/com/dsh/unzip/ui/her"
+        )
+        val adapterFile = java.io.File(root, "PrologueHerTrustedReceiptAuthority.kt")
+        val source = adapterFile.readText()
+        assertTrue(source.contains("private object PrologueHerTrustedReceiptAuthority"))
+        assertTrue(source.contains("private fun sign("))
+        assertTrue(source.contains("internal fun verifyTrustedReceiptEvidence"))
+        val forbiddenSigning = listOf("issueQqReceipt", "issueLocalHostReceipt")
+        val otherMain = root.listFiles().orEmpty()
+            .filter { it.name != adapterFile.name && it.extension == "kt" }
+            .associate { it.name to it.readText() }
+        assertTrue(otherMain.isNotEmpty())
+        for ((name, text) in otherMain) {
+            assertFalse("$name must not reference private authority", text.contains("PrologueHerTrustedReceiptAuthority"))
+            for (sign in forbiddenSigning) {
+                assertFalse("$name must not call signing API $sign", text.contains(sign))
+            }
+        }
+        assertTrue(otherMain["PrologueHerMotivationEngine.kt"].orEmpty().contains("verifyTrustedReceiptEvidence"))
+        assertTrue(source.contains("PrologueHerQqReceiptAdapter"))
+        assertTrue(source.contains("PrologueHerLocalHostReceiptAdapter"))
     }
 
     private class FakeStorage(private val initial: HerState) : HerStateStorage {

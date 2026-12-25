@@ -382,18 +382,19 @@ class PrologueHerBehaviorCoordinatorTest {
         var access = localAccess(coordinator)
         assertTrue(coordinator.replace(access, "seed-trusted", seeded) is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
-        val evidence = PrologueHerTrustedReceiptAuthority.issueLocalHostReceipt(
-            externalMessageId = "local-host-1",
-            evidenceRef = "receipt-1",
-            observedAt = base,
-            actionIntentId = action.id,
-            localMessageId = "msg-unknown-trusted",
-            targetId = "local-target",
-            sessionRef = "test-session",
-            now = base + 1_000L
-        )!!
-        val result = coordinator.completeUnknownReview(
-            access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, evidence, base + 1_000L
+        val result = PrologueHerLocalHostReceiptAdapter.handleReceipt(
+            coordinator, access,
+            HerLocalHostReceipt(
+                actionIntentId = action.id,
+                localMessageId = "msg-unknown-trusted",
+                targetId = "local-target",
+                evidenceRef = "receipt-1",
+                externalMessageId = "local-host-1",
+                observedAt = base,
+                sessionRef = "test-session",
+                outcome = HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED
+            ),
+            base + 1_000L
         )
         assertTrue("review failed: $result", result is HerStateCommitResult.Committed)
         val state = (coordinator.snapshot() as HerStateReadResult.Success).state
