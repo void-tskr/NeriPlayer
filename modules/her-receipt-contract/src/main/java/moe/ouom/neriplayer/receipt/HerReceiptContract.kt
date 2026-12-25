@@ -63,3 +63,8 @@ interface HerTrustedReceiptRuntime : HerReceiptVerifier {
     /** Trust module performs the real LocalHost notification call internally after redeeming the ticket. */
     suspend fun dispatchLocal(ticket: HerDispatchTicket, port: HerTicketRedeemPort): Boolean
 }
+
+/** Loaded only at runtime so the app compiles against contracts, never trust internals. */
+interface HerTrustedReceiptRuntimeFactory {
+    fun create(notificationSink: (HerDispatchBinding) -> Boolean): HerTrustedReceiptRuntime
+}

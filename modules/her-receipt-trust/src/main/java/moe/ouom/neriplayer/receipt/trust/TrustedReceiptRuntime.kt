@@ -13,6 +13,7 @@ import moe.ouom.neriplayer.receipt.HerReceiptEvidence
 import moe.ouom.neriplayer.receipt.HerReceiptOutcome
 import moe.ouom.neriplayer.receipt.HerTicketRedeemPort
 import moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime
+import moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -187,4 +188,10 @@ class TrustedReceiptRuntime internal constructor(
         fun createProduction(notificationSink: (HerDispatchBinding) -> Boolean): HerTrustedReceiptRuntime =
             TrustedReceiptRuntime(notificationSink = notificationSink)
     }
+}
+
+/** Creates a fresh runtime/key per call; a business-created runtime can never verify under the Service runtime key. */
+class TrustedReceiptRuntimeFactoryProvider : HerTrustedReceiptRuntimeFactory {
+    override fun create(notificationSink: (HerDispatchBinding) -> Boolean): HerTrustedReceiptRuntime =
+        TrustedReceiptRuntime(notificationSink = notificationSink)
 }
