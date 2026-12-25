@@ -211,7 +211,7 @@ class PrologueHerService : Service() {
             qqClients.replace {
                 PrologueQQClient(
                     appId = qq.appId,
-                    appSecret = secrets.qqAppSecret.ifBlank { client?.appSecretForReceipt.orEmpty() },
+                    appSecret = secrets.qqAppSecret,
                     scope = scope,
                     initialSession = state.qqGatewaySession,
                     onMessage = { message -> acceptIncoming(message) },
@@ -986,7 +986,7 @@ class PrologueHerService : Service() {
             outboxId = id,
             now = System.currentTimeMillis(),
             appId = state?.settings?.qq?.appId.orEmpty(),
-            appSecret = secrets.qqAppSecret,
+            appSecret = secrets.qqAppSecret.ifBlank { client?.appSecretForReceipt.orEmpty() },
             apiBaseUrl = client?.apiBaseUrlForReceipt ?: "https://api.bot.qq.com",
             accessToken = token
         )
