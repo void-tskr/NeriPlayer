@@ -36,8 +36,9 @@ class TrustedReceiptRuntime internal constructor(
 
     override fun verify(evidence: HerReceiptEvidence?, now: Long): Boolean {
         if (evidence == null) return false
-        if (evidence.receiptAdapterId !in activeAdapters) return false
-        if (evidence.trustedSource !in allowedSources.getValue(evidence.receiptAdapterId)) return false
+        val adapterId = evidence.receiptAdapterId ?: return false
+        if (adapterId !in activeAdapters) return false
+        if (evidence.trustedSource !in allowedSources.getValue(adapterId)) return false
         if (evidence.evidenceRef.isBlank() || evidence.relatedActionIntentId.isNullOrBlank()) return false
         if (evidence.relatedTargetId.isNullOrBlank()) return false
         if (!validTime(evidence.observedAt, now)) return false
