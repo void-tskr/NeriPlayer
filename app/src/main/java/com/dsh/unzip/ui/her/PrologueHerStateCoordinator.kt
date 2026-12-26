@@ -4053,7 +4053,8 @@ internal class PrologueHerStateCoordinator(
         reason: String,
         newState: HerState,
         expectedRevision: Long? = null,
-        backupPrefix: String? = "restore"
+        backupPrefix: String? = "restore",
+        force: Boolean = false
     ): HerStateCommitResult = mutex.withLock {
         if (!restoreGateOpen || restoreMarkerPresent) {
             return@withLock HerStateCommitResult.PermissionDenied("restore_fence_closed")
@@ -4086,8 +4087,28 @@ internal class PrologueHerStateCoordinator(
             newState.behavior.intents.values.any {
                 it.status == HER_ACTION_STATUS_PROCESSING || it.status == HER_ACTION_STATUS_UNKNOWN
             }
-        if (hasUnresolved) {
+        if (hasUnresolved && !force) {
             return@withLock abortBeforeMarker(HerStateCommitResult.PermissionDenied("restore_requires_recovery"))
+        }
+        if (hasUnresolved && force) {
+            // Forced Restore never assumes old transport stopped. First durably downgrade
+            // every unresolved current attempt to UNKNOWN; failure keeps the gate closed.
+            val dispositionNow = System.currentTimeMillis()
+            val disposition = forcedDispositionState(current, dispositionNow)
+            val dispositionNext = PrologueHerMotivationNormalize.normalize(disposition)
+                .copy(stateRevision = current.stateRevision + 1)
+            val persisted = withContext(NonCancellable) { storage.save(dispositionNext) }
+            if (persisted.isFailure) {
+                restoreGateOpen = false
+                restoreMarkerPresent = true
+                return@withLock HerStateCommitResult.PersistFailed(
+                    persisted.exceptionOrNull() ?: IllegalStateException("forced restore disposition failed")
+                )
+            }
+            state = dispositionNext
+            loadResult = HerStateReadResult.Success(dispositionNext)
+            ticketStore.clearForRestore()
+            rotateProductionRuntime()
         }
         if (backupPrefix != null) {
             val backedUp = withContext(NonCancellable) { storage.backup(backupPrefix) }
@@ -4109,7 +4130,7 @@ internal class PrologueHerStateCoordinator(
         val now = System.currentTimeMillis()
         val sanitized = sanitizeRestoreState(scopedNewState, now)
         val next = sanitized.copy(
-            stateRevision = current.stateRevision + 1,
+            stateRevision = (state?.stateRevision ?: current.stateRevision) + 1,
             identity = sanitized.identity.copy(globalEpoch = nextEpoch)
         )
         val marker = HerRestoreFenceMarker(
@@ -4150,6 +4171,55 @@ internal class PrologueHerStateCoordinator(
         restoreGateOpen = true
         ticketStore.openAfterRestore()
         HerStateCommitResult.Committed(next, next.stateRevision)
+    }
+
+    private fun forcedDispositionState(input: HerState, now: Long): HerState {
+        val unresolvedStatuses = setOf(
+            HER_QQ_OUTBOX_STATUS_PENDING, HER_QQ_OUTBOX_STATUS_SENDING, HER_QQ_OUTBOX_STATUS_RETRYABLE
+        )
+        val downgradedOutbox = input.qqOutbox.map { record ->
+            if (record.status in unresolvedStatuses) record.copy(
+                status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
+                externalMessageId = null,
+                sentAt = null,
+                nextAttemptAt = null,
+                error = "restore_forced_disposition",
+                updatedAt = now
+            ) else record
+        }
+        val downgradedIntents = input.behavior.intents.mapValues { (_, action) ->
+            if (action.status == HER_ACTION_STATUS_PROCESSING) action.copy(
+                status = HER_ACTION_STATUS_UNKNOWN,
+                deliveryState = HER_DELIVERY_UNKNOWN,
+                outcomeState = HER_OUTCOME_NOT_APPLICABLE,
+                outcome = HerActionOutcome(
+                    state = HER_OUTCOME_NOT_APPLICABLE,
+                    settledAt = now,
+                    reasonCode = "restore_forced_disposition"
+                ),
+                errorCode = "restore_forced_disposition",
+                updatedAt = now,
+                revision = action.revision + 1
+            ) else action
+        }
+        val downgradedMessages = input.messages.map { message ->
+            if (message.deliveryStatus in setOf(
+                    HerChatMessageDeliveryStatus.PENDING_SEND,
+                    HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED,
+                    HerChatMessageDeliveryStatus.UNKNOWN
+                )
+            ) message.copy(
+                deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN,
+                externalMessageId = null,
+                deliveryUpdatedAt = now,
+                deliveryDetailCode = "restore_forced_disposition"
+            ) else message
+        }
+        return input.copy(
+            qqOutbox = downgradedOutbox,
+            behavior = input.behavior.copy(intents = downgradedIntents),
+            messages = downgradedMessages
+        )
     }
 
     private fun sanitizeRestoreState(input: HerState, now: Long): HerState {

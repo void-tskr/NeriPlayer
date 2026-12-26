@@ -211,6 +211,75 @@ class PrologueHerRestoreFenceTest {
         assertEquals(1, storage.savedStates.size)
     }
 
+
+    @Test
+    fun `forced restore first persists unresolved current attempts as unknown then commits sanitized state`() = runTest {
+        val initial = bootstrap()
+        val storage = FenceStorage(initial)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val unresolved = state0.copy(
+            qqOutbox = listOf(
+                HerQqOutboxRecord(
+                    idempotencyKey = "forced", targetKind = "private", targetId = "target",
+                    content = "maybe sent", status = HER_QQ_OUTBOX_STATUS_SENDING
+                )
+            )
+        )
+        // Seed current unresolved attempt without using a Ticket (simulates unresolved State at restart).
+        assertTrue(coordinator.replace(access, "seed-unresolved", unresolved) is HerStateCommitResult.Committed)
+        storage.savedStates.clear()
+        val access2 = localAccess(coordinator)
+        val restored = (coordinator.snapshot() as HerStateReadResult.Success).state.copy(
+            persona = state0.persona.copy(name = "forced-restored")
+        )
+        val result = coordinator.restoreWithFence(
+            access = access2,
+            reason = "forced-restore",
+            newState = restored,
+            backupPrefix = null,
+            force = true
+        )
+        assertTrue(result is HerStateCommitResult.Committed)
+        // First persisted disposition must be UNKNOWN, never a synthetic SENT/FAILED.
+        val disposition = storage.savedStates.first()
+        assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, disposition.qqOutbox.single().status)
+        assertEquals("restore_forced_disposition", disposition.qqOutbox.single().error)
+        val committed = (result as HerStateCommitResult.Committed).state
+        assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, committed.qqOutbox.single().status)
+        assertEquals("forced-restored", committed.persona.name)
+        assertEquals(state0.identity.globalEpoch + 1L, committed.identity.globalEpoch)
+        assertNull(storage.marker)
+    }
+
+    @Test
+    fun `default restore still refuses unresolved current attempts without force`() = runTest {
+        val initial = bootstrap()
+        val storage = FenceStorage(initial)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val unresolved = state0.copy(
+            qqOutbox = listOf(
+                HerQqOutboxRecord(
+                    idempotencyKey = "default-refuse", targetKind = "private", targetId = "target",
+                    content = "maybe sent", status = HER_QQ_OUTBOX_STATUS_SENDING
+                )
+            )
+        )
+        val seeded = coordinator.replace(access, "seed-current", unresolved)
+        assertTrue(seeded is HerStateCommitResult.Committed)
+        val access2 = localAccess(coordinator)
+        val result = coordinator.restoreWithFence(
+            access = access2, reason = "no-force",
+            newState = (coordinator.snapshot() as HerStateReadResult.Success).state,
+            backupPrefix = null
+        )
+        assertTrue(result is HerStateCommitResult.PermissionDenied)
+        assertEquals("restore_requires_recovery", (result as HerStateCommitResult.PermissionDenied).reason)
+    }
+
     @Test
     fun `ticket store restore admission is atomic and blocks old ticket redemption`() = runTest {
         val store = moe.ouom.neriplayer.receipt.HerDispatchTicketStore()
