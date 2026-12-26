@@ -3,6 +3,7 @@ package moe.ouom.neriplayer.receipt.trust
 import android.app.NotificationManager
 import android.content.Context
 import android.content.ContextWrapper
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
@@ -13,8 +14,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import moe.ouom.neriplayer.receipt.HerDispatchBinding
 import moe.ouom.neriplayer.receipt.HerDispatchTicket
 import moe.ouom.neriplayer.receipt.HerQqTokenSource
@@ -170,8 +173,15 @@ class TrustedReceiptRuntimeTest {
 
     @Test fun `qq timeout network error and cancellation never complete with SENT`() = runBlocking {
         val server = newServer()
+        val cancelServer = newServer()
+        val releaseCancel = CountDownLatch(1)
         try {
-            server.enqueue(MockResponse.Builder().code(200).headersDelay(2, TimeUnit.SECONDS).body("""{"id":"late"}""").build())
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    Thread.sleep(500)
+                    return MockResponse.Builder().code(200).body("""{"id":"late"}""").build()
+                }
+            }
             val timeoutPort = Port(qqBinding(server.url("/").toString().trimEnd('/')))
             val shortClient = OkHttpClient.Builder().connectTimeout(100, TimeUnit.MILLISECONDS)
                 .readTimeout(100, TimeUnit.MILLISECONDS).build()
@@ -179,14 +189,24 @@ class TrustedReceiptRuntimeTest {
             assertEquals(HerReceiptOutcome.UNKNOWN, timeoutPort.outcome)
             assertNull(timeoutPort.completed)
 
-            val cancelledPort = Port(qqBinding(server.url("/").toString().trimEnd('/')))
+            cancelServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    releaseCancel.await(5, TimeUnit.SECONDS)
+                    return MockResponse.Builder().code(200).body("""{"id":"cancelled"}""").build()
+                }
+            }
+            val cancelledPort = Port(qqBinding(cancelServer.url("/").toString().trimEnd('/')))
             val longClient = OkHttpClient.Builder().readTimeout(5, TimeUnit.SECONDS).build()
             val runtime = TrustedReceiptRuntime(http = longClient, port = cancelledPort)
             val job = launch(Dispatchers.Default) { runtime.dispatchQq(ticket) }
             delay(100)
             job.cancelAndJoin()
             assertEquals(0, cancelledPort.completeCalls)
-        } finally { server.close() }
+        } finally {
+            releaseCancel.countDown()
+            server.close()
+            cancelServer.close()
+        }
 
         val offlinePort = Port(qqBinding("http://127.0.0.1:1").copy())
         val quick = OkHttpClient.Builder().connectTimeout(200, TimeUnit.MILLISECONDS)
