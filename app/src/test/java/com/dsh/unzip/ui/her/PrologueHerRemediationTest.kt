@@ -1244,6 +1244,7 @@ class PrologueHerRemediationTest {
                 access, outboxId, now, "app", "secret", baseUrl, tokenSource
             )
             assertNotNull(ticket)
+            val validTicket = ticket!!
             // Forged capability object cannot redeem.
             val forged = object : moe.ouom.neriplayer.receipt.HerDispatchTicket {
                 override val issuer: Any? = coordinator
@@ -1253,7 +1254,7 @@ class PrologueHerRemediationTest {
             assertNull(coordinator.authorizeQqReceiptTicket(
                 access, outboxId, now, "app", "secret", baseUrl, tokenSource
             ))
-            val dispatch = async(Dispatchers.Default) { coordinator.dispatchTrustedQq(ticket!!) }
+            val dispatch = async(Dispatchers.Default) { coordinator.dispatchTrustedQq(validTicket) }
             started.await()
             // In-flight transport has redeemed the ticket; stale recovery switches action to UNKNOWN.
             assertTrue(coordinator.recoverStaleQqSending(access, now) is HerStateCommitResult.Committed)
@@ -1270,7 +1271,7 @@ class PrologueHerRemediationTest {
             assertEquals(HerChatMessageDeliveryStatus.SENT, state.messages.single { it.id == messageId }.deliveryStatus)
             assertEquals(1, state.behavior.intents.size)
             // Replay of the consumed ticket is rejected and does not resend or create records.
-            assertFalse(coordinator.dispatchTrustedQq(ticket))
+            assertFalse(coordinator.dispatchTrustedQq(validTicket))
             assertEquals(1, state.messages.count { it.id == messageId })
             assertEquals(1, state.behavior.intents.size)
             // State change between issue and redeem invalidates pending ticket before any transport.

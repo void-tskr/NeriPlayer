@@ -342,16 +342,11 @@ class PrologueHerBehaviorCoordinatorTest {
     fun `unknown forged receipt cannot complete unknown action or message`() = runTest {
         val base = System.currentTimeMillis()
         val initial = HerState()
-        val scope = HerScope(
-            id = "scope-unknown-trusted", type = HER_SCOPE_TYPE_PRIVATE,
-            characterInstanceId = initial.characterInstanceId,
-            createdAt = base - 100_000L, updatedAt = base - 100_000L
-        )
         val action = HerActionIntent(
             id = "act-unknown-trusted", sourceIntentionId = "intent-unknown-trusted",
-            targetChannel = HER_CHANNEL_LOCAL, summary = "可信确认",
-            topicKey = "trusted", createdAt = base, updatedAt = base, revision = 2L,
-            status = HER_ACTION_STATUS_UNKNOWN,
+            targetChannel = HER_CHANNEL_LOCAL, scopeId = "scope-unknown-trusted",
+            summary = "可信确认", topicKey = "trusted", createdAt = base,
+            updatedAt = base, revision = 2L, status = HER_ACTION_STATUS_UNKNOWN,
             delivery = HerActionDeliveryRef(localMessageId = "msg-unknown-trusted"),
             unknownGovernance = HerUnknownGovernance(
                 since = base, retentionDeadlineAt = base + HER_UNKNOWN_RETENTION_MS,
@@ -360,10 +355,11 @@ class PrologueHerBehaviorCoordinatorTest {
         )
         val message = HerChatMessage(
             id = "msg-unknown-trusted", role = "assistant", content = "可信确认",
-            scopeId = scope.id, deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN, createdAt = base
+            scopeId = "scope-unknown-trusted",
+            deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN, createdAt = base
         )
         val seeded = initial.copy(
-            behavior = initial.behavior.copy(scopes = mapOf(scope.id to scope), intents = mapOf(action.id to action)),
+            behavior = initial.behavior.copy(intents = mapOf(action.id to action)),
             messages = listOf(message)
         )
         val coordinator = PrologueHerStateCoordinator(FakeStorage(initial))
