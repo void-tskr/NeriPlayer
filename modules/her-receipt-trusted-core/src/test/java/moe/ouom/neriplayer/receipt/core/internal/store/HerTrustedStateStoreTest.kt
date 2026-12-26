@@ -80,7 +80,7 @@ class HerTrustedStateStoreTest {
     }
 
     @Test
-    fun `rename applied then dir fsync failure is readback committed; rename failure after visible is indeterminate`() = runTest {
+    fun `rename applied then dir fsync failure is readback committed and visible rename failure uses readback`() = runTest {
         val fs = FakeFs(initial)
         val store = HerTrustedStateStore(fs)
         fs.failOn = "fsyncDir"
@@ -99,7 +99,7 @@ class HerTrustedStateStoreTest {
         val fs = FakeFs(initial)
         val store = HerTrustedStateStore(fs)
         // Simulate crash after journal intent before rename: journal contains intent, state is still base.
-        fs.appendJournal("COMMIT_INTENT|tx-1|baseHash=${b64(sha("state-v1"))},nextHash=${b64(sha("state-v2"))},revision=${b64("1")}\n")
+        fs.appendJournal("COMMIT_INTENT|tx-1|baseHash=${b64(sha("state-v1"))},nextHash=${b64(sha("state-v2"))},revision=${b64("1".toByteArray())}\n")
         assertEquals(HerCommitState.NOT_COMMITTED, store.recover().state)
         fs.state = next
         assertEquals(HerCommitState.COMMITTED, store.recover().state)
@@ -117,7 +117,7 @@ class HerTrustedStateStoreTest {
         val early = store.reconcileRestore("r1")
         assertTrue(early.requiresRecovery)
         assertFalse(early.stateCommitted)
-        val nextHash = sha("state-v2")
+        val nextHash = sha("state-v2").joinToString("") { "%02x".format(it) }
         assertTrue(store.appendRestoreStage("r1", HerRestoreStage.STATE_COMMIT, mapOf("nextHash" to nextHash)))
         fs.state = next
         val committed = store.reconcileRestore("r1")
