@@ -99,7 +99,9 @@ class HerTrustedStateStoreTest {
         val fs = FakeFs(initial)
         val store = HerTrustedStateStore(fs)
         // Simulate crash after journal intent before rename: journal contains intent, state is still base.
-        fs.appendJournal("COMMIT_INTENT|tx-1|baseHash=${b64(sha("state-v1"))},nextHash=${b64(sha("state-v2"))},revision=${b64("1".toByteArray())}\n")
+        val baseHex = sha("state-v1").joinToString("") { "%02x".format(it) }
+        val nextHex = sha("state-v2").joinToString("") { "%02x".format(it) }
+        fs.appendJournal("COMMIT_INTENT|tx-1|baseHash=${b64(baseHex.toByteArray())},nextHash=${b64(nextHex.toByteArray())},revision=${b64("1".toByteArray())}\n")
         assertEquals(HerCommitState.NOT_COMMITTED, store.recover().state)
         fs.state = next
         assertEquals(HerCommitState.COMMITTED, store.recover().state)
