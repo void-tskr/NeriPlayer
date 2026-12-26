@@ -1386,65 +1386,30 @@ class PrologueHerRemediationTest {
     }
 
     @Test
-    fun `r2-07 production verifier rejects isolated runtime evidence and forged capability`() = runTest {
-        val binding = moe.ouom.neriplayer.receipt.HerDispatchBinding(
-            actionIntentId = "act-signed", localMessageId = "msg-signed",
-            targetId = "local-host", scopeId = "scope", dispatchRevision = 1L,
-            content = "x", targetKind = "local"
-        )
-        var captured: moe.ouom.neriplayer.receipt.HerReceiptEvidence? = null
-        var redeemed = false
-        val isolatedRuntime = java.util.ServiceLoader.load(
-            moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory::class.java
-        ).first().createProduction(object : moe.ouom.neriplayer.receipt.HerTicketRedeemPort {
-            override suspend fun redeemDispatch(ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket): moe.ouom.neriplayer.receipt.HerDispatchBinding? {
-                if (redeemed) return null
-                redeemed = true
-                return binding
-            }
-            override suspend fun completeDispatch(
-                ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket,
-                outcome: moe.ouom.neriplayer.receipt.HerReceiptOutcome,
-                evidence: moe.ouom.neriplayer.receipt.HerReceiptEvidence?,
-                externalMessageId: String?, error: String?, retryAfterMs: Long?
-            ): Boolean { captured = evidence; return evidence != null }
-        })
-        val forgedTicket = object : moe.ouom.neriplayer.receipt.HerDispatchTicket {
-            override val issuer: Any? = null
-        }
-        assertFalse(isolatedRuntime.dispatchLocal(forgedTicket))
-        // Even an isolated runtime with a cooperative fake port cannot mint evidence accepted by the fixed production verifier.
-        val app = RuntimeEnvironment.getApplication()
-        val capturedBinding = binding.copy(hostContext = app)
-        // Re-run with the bound context through LocalHost sink-free path is impossible for isolated runtime without context;
-        // use QQ path against no server to demonstrate it cannot mint on a fake port.
-        assertFalse(isolatedRuntime.dispatchQq(forgedTicket))
-        assertFalse(PrologueHerReceiptBridge.verifyTrusted(
-            HerUnknownEvidence(
-                trustedSource = "local_notification_host", evidenceRef = "x", observedAt = base,
-                relatedActionIntentId = "act-signed", relatedLocalMessageId = "msg-signed",
-                relatedTargetId = "local-host", receiptAdapterId = "local_host_adapter",
-                receiptHandle = "forged-handle"
-            ), base + 1_000L
-        ))
-        assertFalse(PrologueHerMotivationEngine.isTrustedEvidence(
-            HerUnknownEvidence(
-                trustedSource = "local_notification_host", evidenceRef = "x", observedAt = base,
-                relatedActionIntentId = "act-signed", relatedLocalMessageId = "msg-signed",
-                relatedTargetId = "local-host", receiptAdapterId = "local_host_adapter",
-                receiptHandle = null
-            ), base + 1_000L
-        ))
-        val tree = PrologueHerReceiptBridge::class.java.declaredMethods.map { it.name }
-        assertFalse(tree.any { it == "install" || it == "reset" || it == "create" })
-        val coordinatorTree = PrologueHerStateCoordinator::class.java.declaredMethods.map { it.name }
-        assertFalse(coordinatorTree.any { it.contains("installReceiptVerifier") || it.contains("receiptVerifier") })
-        // Ticket issuance still cannot be bypassed with an unauthorised access.
+    fun `r2-07 production verifier rejects forged evidence and verifier cannot be replaced`() = runTest {
         val (coordinator, legitimateAccess) = readyCoordinator()
+        val forged = HerUnknownEvidence(
+            trustedSource = "local_notification_host", evidenceRef = "local-host-submitted:msg-signed",
+            observedAt = base, relatedActionIntentId = "act-signed",
+            relatedLocalMessageId = "msg-signed", relatedTargetId = "local-host",
+            receiptAdapterId = "local_host_adapter", receiptHandle = "forged-handle"
+        )
+        assertFalse(verifyTrustedReceiptEvidence(forged, base + 1_000L))
+        assertFalse(PrologueHerMotivationEngine.isTrustedEvidence(forged.copy(receiptHandle = null), base + 1_000L))
+        assertFalse(PrologueHerReceiptBridge::class.java.declaredMethods.any {
+            it.name in setOf("install", "reset", "replaceVerifier")
+        })
+        assertFalse(PrologueHerStateCoordinator::class.java.declaredMethods.any {
+            it.name.contains("installReceiptVerifier") || it.name.contains("receiptVerifier")
+        })
         assertNull(coordinator.authorizeQqReceiptTicket(
             legitimateAccess, "missing", base, "a", "b", "http://127.0.0.1", null
         ))
-        assertNull(coordinator.authorizeLocalReceiptTicket(legitimateAccess, "missing", base, app))
+        assertNull(coordinator.authorizeLocalReceiptTicket(legitimateAccess, "missing", base, null))
+        val denied = coordinator.completeUnknownReview(
+            legitimateAccess, "missing", HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, forged, base + 2_000L
+        )
+        assertTrue(denied is HerStateCommitResult.PermissionDenied)
     }
 
     @Test

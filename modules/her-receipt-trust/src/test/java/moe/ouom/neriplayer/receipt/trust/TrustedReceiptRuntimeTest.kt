@@ -277,6 +277,23 @@ class TrustedReceiptRuntimeTest {
         assertFalse(runtime.verify(forged, System.currentTimeMillis()))
     }
 
+    @Test fun `separate runtimes use isolated keys and reject each other evidence`() = runTest {
+        val server = newServer()
+        try {
+            server.enqueue(MockResponse.Builder().code(200).body("""{"id":"key-a"}""").build())
+            val binding = qqBinding(server.url("/").toString().trimEnd('/'))
+            val portA = Port(binding)
+            val runtimeA = TrustedReceiptRuntime(port = portA)
+            assertTrue(runtimeA.dispatchQq(ticket))
+            val evidenceA = portA.completed!!
+            assertTrue(runtimeA.verify(evidenceA, System.currentTimeMillis()))
+            val runtimeB = TrustedReceiptRuntime(port = Port(binding))
+            assertFalse(runtimeB.verify(evidenceA, System.currentTimeMillis()))
+            assertFalse(runtimeA.verify(evidenceA.copy(relatedTargetId = "other"), System.currentTimeMillis()))
+            assertFalse(runtimeA.verify(evidenceA.copy(receiptHandle = "forged"), System.currentTimeMillis()))
+        } finally { server.close() }
+    }
+
     @Test fun `local host cancellation propagates without completion`() = runBlocking {
         val port = object : Port(localBinding()) {
             override suspend fun redeemDispatch(ticket: HerDispatchTicket): HerDispatchBinding? {

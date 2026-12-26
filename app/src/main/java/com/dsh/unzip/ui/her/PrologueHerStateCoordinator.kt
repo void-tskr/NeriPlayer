@@ -143,6 +143,7 @@ internal class PrologueHerStateCoordinator(
             notificationText = action.generatedContent,
             hostContext = hostContext
         )
+        if (!validateBindingAgainstState(current, binding, "local")) return@withLock null
         ticketStore.issue(binding, TicketPayload(access, "local"), issuer = this)
     }
 
@@ -186,6 +187,7 @@ internal class PrologueHerStateCoordinator(
             apiBaseUrl = apiBaseUrl,
             tokenSource = tokenSource
         )
+        if (!validateBindingAgainstState(current, binding, "qq")) return@withLock null
         ticketStore.issue(binding, TicketPayload(access, "qq"), issuer = this)
     }
 
