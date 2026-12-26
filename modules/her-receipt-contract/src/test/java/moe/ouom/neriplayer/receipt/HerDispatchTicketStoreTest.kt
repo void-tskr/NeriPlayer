@@ -18,15 +18,15 @@ class HerDispatchTicketStoreTest {
         val n = AtomicInteger()
         val r = store.redeem(t) { _, p -> assertEquals("payload", p); n.incrementAndGet() > 0 }
         assertNotNull(r); assertEquals("act-1", r!!.binding.actionIntentId)
-        assertNull(store.redeem(t) { true }); assertEquals(1, n.get())
-        assertNotNull(store.takeConsumed(t)); assertNull(store.takeConsumed(t)); assertNull(store.redeem(t) { true })
+        assertNull(store.redeem(t) { _, _ -> true }); assertEquals(1, n.get())
+        assertNotNull(store.takeConsumed(t)); assertNull(store.takeConsumed(t)); assertNull(store.redeem(t) { _, _ -> true })
     }
 
     @Test fun `failed validation revokes and forged implementations reject`() {
         val store = HerDispatchTicketStore(); val t = store.issue(b())
         val forged = object : HerDispatchTicket { override val issuer: Any? = t.issuer }
-        assertNull(store.redeem(null) { true }); assertNull(store.redeem(forged) { true })
-        assertNull(store.takeConsumed(forged)); assertNull(store.redeem(t) { false }); assertNull(store.redeem(t) { true })
+        assertNull(store.redeem(null) { _, _ -> true }); assertNull(store.redeem(forged) { _, _ -> true })
+        assertNull(store.takeConsumed(forged)); assertNull(store.redeem(t) { _, _ -> false }); assertNull(store.redeem(t) { _, _ -> true })
         assertEquals(0, store.pendingCountForTest())
     }
 
@@ -35,15 +35,15 @@ class HerDispatchTicketStoreTest {
         val pending = store.issue(b("act-p")); val consumed = store.issue(b("act-c"))
         assertNotNull(store.redeem(consumed) { true }); assertEquals(1, store.consumedCountForTest())
         now = 1101L
-        assertNull(store.redeem(pending) { true }); assertNull(store.takeConsumed(consumed))
+        assertNull(store.redeem(pending) { _, _ -> true }); assertNull(store.takeConsumed(consumed))
         assertEquals(0, store.pendingCountForTest()); assertEquals(0, store.consumedCountForTest())
     }
 
     @Test fun `capacity eviction and revocation`() {
         val store = HerDispatchTicketStore(maxPending = 2)
         val a = store.issue(b("a", "o1")); val c = store.issue(b("c", "o2")); val d = store.issue(b("d", "o3"))
-        assertNull(store.redeem(a) { true }); assertEquals(1, store.revokePending { it.outboxId == "o2" })
-        assertNull(store.redeem(c) { true }); assertNotNull(store.redeem(d) { true })
+        assertNull(store.redeem(a) { _, _ -> true }); assertEquals(1, store.revokePending { it.outboxId == "o2" })
+        assertNull(store.redeem(c) { _, _ -> true }); assertNotNull(store.redeem(d) { _, _ -> true })
     }
 
     @Test fun `concurrent redeem has one winner`() {
@@ -61,8 +61,8 @@ class HerDispatchTicketStoreTest {
     @Test fun `restart store cannot replay old ticket and outstanding spans consumed`() {
         val first = HerDispatchTicketStore(); val t = first.issue(b())
         assertTrue(first.hasOutstanding { it.actionIntentId == "act-1" })
-        assertNull(HerDispatchTicketStore().redeem(t) { true })
-        assertNotNull(first.redeem(t) { true }); assertTrue(first.hasOutstanding { it.actionIntentId == "act-1" })
+        assertNull(HerDispatchTicketStore().redeem(t) { _, _ -> true })
+        assertNotNull(first.redeem(t) { _, _ -> true }); assertTrue(first.hasOutstanding { it.actionIntentId == "act-1" })
         assertNotNull(first.takeConsumed(t)); assertFalse(first.hasOutstanding { it.actionIntentId == "act-1" })
     }
 }
