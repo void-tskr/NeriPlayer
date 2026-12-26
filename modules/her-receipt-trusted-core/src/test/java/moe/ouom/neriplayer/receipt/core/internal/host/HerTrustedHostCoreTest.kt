@@ -1,0 +1,161 @@
+package moe.ouom.neriplayer.receipt.core.internal.host
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.test.runTest
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceOperation
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceOutcome
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceTargetKind
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HerTrustedHostCoreTest {
+    private var now = 1_000_000L
+    private val journal = HerInMemoryHostJournal()
+    private val registry = HerHostTicketRegistry(journal, clock = { now })
+
+    private fun binding(attemptSuffix: String = "A".repeat(43)) = HerHostDispatchBinding(
+        dispatchAttemptId = "attempt:$attemptSuffix",
+        operation = HerEvidenceOperation.QQ_PRIVATE,
+        actionIntentId = "act-1", outboxId = "out-1", localMessageId = null,
+        targetKind = HerEvidenceTargetKind.QQ_PRIVATE, targetId = "target-1",
+        bindingId = "bind-1", scopeId = "scope-1", authorizedRevision = 3L,
+        requestFingerprint = ByteArray(32) { 5 }
+    )
+
+    private fun observation(attemptSuffix: String = "A".repeat(43), id: String = "m1") = HerTransportObservationV2(
+        observationId = "obs-1", operation = HerEvidenceOperation.QQ_PRIVATE,
+        dispatchAttemptId = "attempt:$attemptSuffix",
+        requestFingerprint = ByteArray(32) { 5 }, observedAt = now + 100L,
+        outcome = HerEvidenceOutcome.SENT, platformResponse = true,
+        resultCode = 200, externalPlatformMessageId = id,
+        resultDigest = ByteArray(32) { 6 }, responseClass = 1,
+        tokenRefreshCount = 0, requestAttemptCount = 1
+    )
+
+    private suspend fun issuedAndRedeemed(): Pair<HerHostTicket, HerExecutionCapability> {
+        val issued = (registry.issue(binding()) as HerHostIssueResult.Issued).ticket
+        val redeemed = (registry.redeem(issued.ticketId) as HerHostRedeemResult.Redeemed).capability
+        return issued to redeemed
+    }
+
+    @Test
+    fun `ticket lifecycle issue redeem attach observation ready lease complete`() = runTest {
+        val (ticket, capability) = issuedAndRedeemed()
+        now += 100L
+        assertEquals(HerHostTicketState.IN_FLIGHT, registry.stateOf(ticket.ticketId))
+        assertTrue(registry.attachObservation(capability, observation()) is HerHostAttachResult.Attached)
+        assertEquals(HerHostTicketState.OBSERVATION_READY, registry.stateOf(ticket.ticketId))
+        assertEquals(1, journal.observations.size)
+        val lease = (registry.beginCompleting(ticket.ticketId) as HerHostBeginResult.LeaseCreated).lease
+        assertEquals(ticket.ticketId, lease.ticketId)
+        assertEquals(HerHostTicketState.COMPLETING, registry.stateOf(ticket.ticketId))
+        assertTrue(registry.applyCoordinatorResult(lease, committed = true) is HerHostSettlementResult.Completed)
+        assertEquals(HerHostTicketState.COMPLETED, registry.stateOf(ticket.ticketId))
+        assertFalse(registry.revokePending(ticket.ticketId, "late"))
+    }
+
+    @Test
+    fun `forged observation or capability cannot attach`() = runTest {
+        val (ticket, capability) = issuedAndRedeemed()
+        val forgedCapability = HerExecutionCapability(
+            capabilityId = "forged", ticketId = ticket.ticketId, executionId = "x",
+            dispatchAttemptId = binding().dispatchAttemptId, operation = HerEvidenceOperation.QQ_PRIVATE,
+            targetId = "target-1", bindingId = "bind-1", scopeId = "scope-1", outboxId = "out-1",
+            localMessageId = null, requestFingerprint = ByteArray(32) { 5 },
+            createdAt = now, expiresAt = now + 120_000L
+        )
+        assertEquals("inactive_or_forged_capability",
+            (registry.attachObservation(forgedCapability, observation()) as HerHostAttachResult.Rejected).reason)
+        val mismatched = observation().copy(dispatchAttemptId = "attempt:${"B".repeat(43)}")
+        assertTrue(registry.attachObservation(capability, mismatched) is HerHostAttachResult.Rejected)
+        assertEquals(HerHostTicketState.IN_FLIGHT, registry.stateOf(ticket.ticketId))
+        assertTrue(journal.observations.isEmpty())
+    }
+
+    @Test
+    fun `journal fsync failure keeps ticket active and no state change; retry same observation succeeds`() = runTest {
+        val (ticket, capability) = issuedAndRedeemed()
+        now += 100L
+        journal.failNextObservation = true
+        assertTrue(registry.attachObservation(capability, observation()) is HerHostAttachResult.JournalFailed)
+        assertEquals(HerHostTicketState.IN_FLIGHT, registry.stateOf(ticket.ticketId))
+        assertTrue(journal.observations.isEmpty())
+        // Active ticket cannot be cleaned by expired deadline.
+        now += 500_000L
+        registry.cleanupExpired()
+        assertEquals(HerHostTicketState.IN_FLIGHT, registry.stateOf(ticket.ticketId))
+        now = 1_000_100L
+        assertTrue(registry.attachObservation(capability, observation()) is HerHostAttachResult.Attached)
+        assertEquals(1, journal.observations.size)
+    }
+
+    @Test
+    fun `same digest is idempotent and conflicting digest persists recovery ledger fail closed`() = runTest {
+        val (ticket, capability) = issuedAndRedeemed()
+        now += 100L
+        assertTrue(registry.attachObservation(capability, observation(id = "m1")) is HerHostAttachResult.Attached)
+        assertTrue(registry.attachObservation(capability, observation(id = "m1")) is HerHostAttachResult.Idempotent)
+        assertEquals(1, journal.observations.size)
+        val conflict = registry.attachObservation(capability, observation(id = "m2"))
+        assertTrue(conflict is HerHostAttachResult.ConflictRecovery && conflict.ledgerPersisted)
+        assertEquals(HerHostTicketState.RECOVERY_REQUIRED, registry.stateOf(ticket.ticketId))
+        assertEquals(1, journal.recoveries.size)
+        // Recovery ticket is never auto-cleaned.
+        now += 500_000L
+        registry.cleanupExpired()
+        assertEquals(HerHostTicketState.RECOVERY_REQUIRED, registry.stateOf(ticket.ticketId))
+    }
+
+    @Test
+    fun `beginCompleting only accepts ticket id and concurrent calls create one lease`() = runTest {
+        val (ticket, capability) = issuedAndRedeemed()
+        now += 100L
+        registry.attachObservation(capability, observation())
+        val results = (1..8).map { async { registry.beginCompleting(ticket.ticketId) } }.awaitAll()
+        assertEquals(1, results.count { it is HerHostBeginResult.LeaseCreated })
+        assertEquals(7, results.count { it is HerHostBeginResult.Rejected })
+        val lease = results.filterIsInstance<HerHostBeginResult.LeaseCreated>().single().lease
+        assertTrue(lease.leaseId.length > 30)
+        assertTrue(lease.settlementTxId.length > 30)
+        assertTrue(registry.beginCompleting(ticket.ticketId) is HerHostBeginResult.Rejected)
+    }
+
+    @Test
+    fun `not committed after start marker never becomes failed or sent and requires recovery ledger`() = runTest {
+        val (ticket, capability) = issuedAndRedeemed()
+        now += 100L
+        registry.attachObservation(capability, observation())
+        val lease = (registry.beginCompleting(ticket.ticketId) as HerHostBeginResult.LeaseCreated).lease
+        journal.failNextRecovery = true
+        assertTrue(registry.applyCoordinatorResult(lease, committed = false) is HerHostSettlementResult.LedgerFailed)
+        assertEquals(HerHostTicketState.COMPLETING, registry.stateOf(ticket.ticketId))
+        assertTrue(registry.applyCoordinatorResult(lease, committed = false) is HerHostSettlementResult.RecoveryRequired)
+        assertEquals(HerHostTicketState.RECOVERY_REQUIRED, registry.stateOf(ticket.ticketId))
+        // Expired lease cannot be used for a second completion.
+        now += 60_000L
+        assertTrue(registry.applyCoordinatorResult(lease, committed = true) is HerHostSettlementResult.Rejected)
+        assertEquals(HerHostTicketState.RECOVERY_REQUIRED, registry.stateOf(ticket.ticketId))
+    }
+
+    @Test
+    fun `capacity full rejects new ticket without eviction and cleanup never removes observation ready`() = runTest {
+        val small = HerHostTicketRegistry(journal, clock = { now }, maxActive = 2)
+        assertTrue(small.issue(binding("A".repeat(43))) is HerHostIssueResult.Issued)
+        assertTrue(small.issue(binding("B".repeat(43))) is HerHostIssueResult.Issued)
+        val rejected = small.issue(binding("C".repeat(43)))
+        assertTrue(rejected is HerHostIssueResult.Rejected && rejected.reason == "capacity_full")
+        assertEquals(2, small.activeCount())
+        val id = small.activeTicketIds().first()
+        val cap = (small.redeem(id) as HerHostRedeemResult.Redeemed).capability
+        now += 100L
+        val obs = observation().copy(dispatchAttemptId = cap.dispatchAttemptId)
+        assertTrue(small.attachObservation(cap, obs) is HerHostAttachResult.Attached)
+        now += 1_000_000L
+        small.cleanupExpired()
+        assertEquals(HerHostTicketState.OBSERVATION_READY, small.stateOf(id))
+        assertEquals(2, small.activeCount())
+    }
+}
