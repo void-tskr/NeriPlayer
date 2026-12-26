@@ -473,10 +473,9 @@ internal class PrologueHerStateCoordinator(
                         now = now
                     ) is HerStateCommitResult.Committed
                 }
-                return completeQqOutbox(
+                return completeQqOutboxTrustedSent(
                     access = payload.access,
                     id = outboxId,
-                    status = HER_QQ_OUTBOX_STATUS_SENT,
                     externalMessageId = id,
                     error = error
                 ) is HerStateCommitResult.Committed
@@ -1334,6 +1333,11 @@ internal class PrologueHerStateCoordinator(
         )
     }
 
+    /**
+     * Public/legacy path may only record conservative non-success outcomes.
+     * A trusted SENT can only be written by completePrivate after Ticket/Observation/
+     * Evidence verification; business code calling this method with SENT is rejected.
+     */
     suspend fun completeQqOutbox(
         access: HerAccessContext,
         id: String,
@@ -1341,6 +1345,32 @@ internal class PrologueHerStateCoordinator(
         externalMessageId: String? = null,
         error: String? = null,
         retryAfterMs: Long? = null
+    ): HerStateCommitResult {
+        if (status == HER_QQ_OUTBOX_STATUS_SENT) {
+            return HerStateCommitResult.PermissionDenied("direct_sent_completion_forbidden")
+        }
+        return completeQqOutboxInternal(
+            access, id, status, externalMessageId, error, retryAfterMs, allowTrustedSent = false
+        )
+    }
+
+    private suspend fun completeQqOutboxTrustedSent(
+        access: HerAccessContext,
+        id: String,
+        externalMessageId: String?,
+        error: String?
+    ): HerStateCommitResult = completeQqOutboxInternal(
+        access, id, HER_QQ_OUTBOX_STATUS_SENT, externalMessageId, error, null, allowTrustedSent = true
+    )
+
+    private suspend fun completeQqOutboxInternal(
+        access: HerAccessContext,
+        id: String,
+        status: String,
+        externalMessageId: String? = null,
+        error: String? = null,
+        retryAfterMs: Long? = null,
+        allowTrustedSent: Boolean
     ): HerStateCommitResult = updateInternal(
         access = access,
         reason = "qq.outbox.result",
@@ -1350,6 +1380,7 @@ internal class PrologueHerStateCoordinator(
         val record = state.qqOutbox.firstOrNull { it.id == id }
             ?: return@updateInternal state
         if (record.status != HER_QQ_OUTBOX_STATUS_SENDING) return@updateInternal state
+        if (status == HER_QQ_OUTBOX_STATUS_SENT && !allowTrustedSent) return@updateInternal state
         if (status !in setOf(
                 HER_QQ_OUTBOX_STATUS_SENT,
                 HER_QQ_OUTBOX_STATUS_RETRYABLE,

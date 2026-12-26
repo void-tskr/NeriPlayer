@@ -202,7 +202,7 @@ class PrologueHerQqReliabilityCoordinatorTest {
         storage.failSaves = true
 
         val completion = coordinator.completeQqOutbox(
-            access, outbox.id, HER_QQ_OUTBOX_STATUS_SENT, externalMessageId = "qq-id"
+            access, outbox.id, HER_QQ_OUTBOX_STATUS_UNKNOWN, error = "completion persistence failure"
         )
 
         assertTrue(completion is HerStateCommitResult.PersistFailed)
@@ -234,7 +234,7 @@ class PrologueHerQqReliabilityCoordinatorTest {
         assertNotNull(coordinator.claimQqOutbox(access, outbox.id).record)
         storage.failSaves = true
         assertTrue(coordinator.completeQqOutbox(
-            access, outbox.id, HER_QQ_OUTBOX_STATUS_SENT, externalMessageId = "qq-id"
+            access, outbox.id, HER_QQ_OUTBOX_STATUS_UNKNOWN, error = "completion persistence failure"
         ) is HerStateCommitResult.PersistFailed)
         storage.failSaves = false
 
@@ -471,15 +471,10 @@ class PrologueHerQqReliabilityCoordinatorTest {
         val done = coordinator.completeQqOutbox(
             access, outbox.id, HER_QQ_OUTBOX_STATUS_SENT, externalMessageId = "qq-platform-id"
         )
-        assertTrue("complete failed: $done", done is HerStateCommitResult.Committed)
+        assertTrue(done is HerStateCommitResult.PermissionDenied)
         val state = snapshot(coordinator)
-        assertEquals(HER_QQ_OUTBOX_STATUS_SENT, state.qqOutbox.single().status)
-        assertEquals(HER_ACTION_STATUS_COMPLETED, state.behavior.intents.getValue(action.id).status)
-        assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, state.behavior.intents.getValue(action.id).deliveryState)
-        assertEquals(HER_INTENTION_STATUS_COMPLETED, state.motivation.intentions.single().status)
-        val sent = state.messages.single { it.id == message.id }
-        assertEquals(HerChatMessageDeliveryStatus.SENT, sent.deliveryStatus)
-        assertTrue(PrologueHerMotivationEngine.isVisibleChatMessage(sent.deliveryStatus))
+        assertEquals(HER_QQ_OUTBOX_STATUS_SENDING, state.qqOutbox.single().status)
+        assertEquals(HER_ACTION_STATUS_PROCESSING, state.behavior.intents.getValue(action.id).status)
     }
 
 }

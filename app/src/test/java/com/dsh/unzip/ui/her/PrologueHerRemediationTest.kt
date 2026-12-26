@@ -781,8 +781,15 @@ class PrologueHerRemediationTest {
         )
         assertTrue(coordinator.replace(access, "erase-qq", erased) is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
-        assertTrue(coordinator.completeQqOutbox(access, outbox.id, HER_QQ_OUTBOX_STATUS_SENT, "ext-1", null, null)
-            is HerStateCommitResult.Committed)
+        // Direct business SENT is forbidden; conservative completion after erasure
+        // must still not resurrect erased content or references.
+        val directSent = coordinator.completeQqOutbox(
+            access, outbox.id, HER_QQ_OUTBOX_STATUS_SENT, "ext-1", null, null
+        )
+        assertTrue(directSent is HerStateCommitResult.PermissionDenied)
+        assertTrue(coordinator.completeQqOutbox(
+            access, outbox.id, HER_QQ_OUTBOX_STATUS_UNKNOWN, error = "erased_completion_unverified"
+        ) is HerStateCommitResult.Committed)
         val state = snapshot(coordinator)
         val after = state.messages.single { it.id == "msg-qq-erase" }
         assertEquals(HerChatMessageDeliveryStatus.ERASED, after.deliveryStatus)
@@ -790,7 +797,7 @@ class PrologueHerRemediationTest {
         assertNull(after.sourceActionIntentId)
         assertNull(after.outboxId)
         assertEquals("", state.qqOutbox.single().content)
-        assertEquals(HER_ACTION_STATUS_COMPLETED, state.behavior.intents.getValue(action.id).status)
+        assertTrue(state.behavior.intents.getValue(action.id).status != HER_ACTION_STATUS_COMPLETED)
         assertNotNull(state.behavior.intents.getValue(action.id).erasureAt)
     }
 
