@@ -578,11 +578,18 @@ dependencies {
 }
 
 // R2-07 fifth-round module boundary gate: inspect resolved compile/runtime
-// classpaths for debug/release/test and prove the trust signing implementation
-// cannot be imported by app compile or test-compile source.
+// dependency graphs for debug/release/test and prove the trust signing
+// implementation cannot be imported by app compile or test-compile source.
 val verifyReceiptSigningBoundary by tasks.registering {
     doLast {
         val artifactType = org.gradle.api.attributes.Attribute.of("artifactType", String::class.java)
+        fun projectComponents(configName: String): List<String> {
+            val cfg = configurations.findByName(configName)
+                ?: throw GradleException("Missing configuration $configName")
+            return cfg.incoming.resolutionResult.allComponents.mapNotNull { component ->
+                (component.id as? org.gradle.api.artifacts.component.ProjectComponentIdentifier)?.projectPath
+            }.distinct()
+        }
         fun resolvedFiles(configName: String): List<File> {
             val cfg = configurations.findByName(configName)
                 ?: throw GradleException("Missing configuration $configName")
@@ -590,7 +597,6 @@ val verifyReceiptSigningBoundary by tasks.registering {
                 attributes { attribute(artifactType, "android-classes-jar") }
             }.files.files.toList()
         }
-        fun paths(files: List<File>) = files.map { it.invariantSeparatorsPath }
         val compileConfigs = listOf("debugCompileClasspath", "releaseCompileClasspath")
         val testCompileConfigs = listOf(
             "debugUnitTestCompileClasspath", "releaseUnitTestCompileClasspath"
@@ -599,27 +605,27 @@ val verifyReceiptSigningBoundary by tasks.registering {
         val testRuntimeConfigs = listOf(
             "debugUnitTestRuntimeClasspath", "releaseUnitTestRuntimeClasspath"
         )
-        val resolved = LinkedHashMap<String, List<String>>()
+        val resolvedComponents = LinkedHashMap<String, List<String>>()
         for (name in compileConfigs + testCompileConfigs + runtimeConfigs + testRuntimeConfigs) {
             if (configurations.findByName(name) == null) continue
-            val p = paths(resolvedFiles(name))
-            resolved[name] = p
-            val hasTrust = p.any { it.contains("her-receipt-trust") }
-            val hasContract = p.any { it.contains("her-receipt-contract") }
+            val projects = projectComponents(name)
+            resolvedComponents[name] = projects
+            val hasTrust = projects.any { it.endsWith(":her-receipt-trust") }
+            val hasContract = projects.any { it.endsWith(":her-receipt-contract") }
             when (name) {
                 in compileConfigs -> {
-                    check(hasContract) { "$name missing receipt contract" }
-                    check(!hasTrust) { "$name must not contain signing module: ${p.filter { it.contains("her-receipt-trust") }}" }
+                    check(hasContract) { "$name missing receipt contract: $projects" }
+                    check(!hasTrust) { "$name must not contain signing module: $projects" }
                 }
                 in testCompileConfigs -> {
-                    check(hasContract) { "$name missing receipt contract" }
-                    check(!hasTrust) { "$name must not contain signing/test-signing implementation" }
+                    check(hasContract) { "$name missing receipt contract: $projects" }
+                    check(!hasTrust) { "$name must not contain signing/test-signing implementation: $projects" }
                 }
-                in runtimeConfigs -> check(hasTrust) { "$name missing receipt trust runtime" }
-                in testRuntimeConfigs -> check(hasTrust) { "$name missing receipt trust runtime" }
+                in runtimeConfigs -> check(hasTrust) { "$name missing receipt trust runtime: $projects" }
+                in testRuntimeConfigs -> check(hasTrust) { "$name missing receipt trust runtime: $projects" }
             }
         }
-        fun negativeCompileProbe(configName: String, classpath: List<String>) {
+        fun negativeCompileProbe(configName: String, classpathFiles: List<File>) {
             val dir = layout.buildDirectory.dir("receipt-boundary-probe/$configName").get().asFile
             dir.mkdirs()
             val src = File(dir, "ReceiptBoundaryProbe.java")
@@ -630,18 +636,23 @@ val verifyReceiptSigningBoundary by tasks.registering {
             )
             val compiler = ToolProvider.getSystemJavaCompiler()
                 ?: throw GradleException("JDK compiler unavailable for receipt negative probe")
+            val classpath = classpathFiles.joinToString(File.pathSeparator) { it.absolutePath }
             val rc = compiler.run(
                 null, null, null,
-                "-classpath", classpath.joinToString(File.pathSeparator),
+                "-classpath", classpath,
                 "-d", out.absolutePath, src.absolutePath
             )
             // javac must reject importing the runtime-only trust implementation.
             check(rc != 0) { "$configName unexpectedly made trust implementation importable" }
         }
-        negativeCompileProbe("debugCompileClasspath", resolved.getValue("debugCompileClasspath"))
-        negativeCompileProbe("releaseCompileClasspath", resolved.getValue("releaseCompileClasspath"))
-        for (name in testCompileConfigs) {
-            resolved[name]?.let { negativeCompileProbe(name, it) }
+        // Resolve artifacts only for compile/test-compile configs; the gate task
+        // depends on their project build dependencies (configured below).
+        for (name in compileConfigs + testCompileConfigs) {
+            val files = resolvedFiles(name)
+            check(files.none { it.invariantSeparatorsPath.contains("her-receipt-trust") }) {
+                "$name resolved artifact path exposed trust implementation"
+            }
+            negativeCompileProbe(name, files)
         }
         // Source-level negative boundary: no production or test source may import the trust module.
         val sourceRoots = listOf("src/main", "src/debug", "src/release", "src/test")
@@ -656,12 +667,20 @@ val verifyReceiptSigningBoundary by tasks.registering {
             }
         }
         layout.buildDirectory.file("receipt-boundary-report.txt").get().asFile.writeText(
-            resolved.entries.joinToString("\n") { (name, files) ->
-                "$name: contract=${files.any { it.contains("her-receipt-contract") }} " +
-                    "trust=${files.any { it.contains("her-receipt-trust") }} files=${files.size}"
-            } + "\nnegative compile probes: debug/release/testCompile = rejected\n"
+            resolvedComponents.entries.joinToString("\n") { (name, projects) ->
+                "$name: contract=${projects.any { it.endsWith(":her-receipt-contract") }} " +
+                    "trust=${projects.any { it.endsWith(":her-receipt-trust") }} projects=$projects"
+            } + "\nnegative compile probes: debug/release/testCompile/releaseTestCompile = rejected\n"
         )
-        println("Receipt boundary verified from resolved classpaths and negative compile probes")
+        println("Receipt boundary verified from resolved graphs/classpaths and negative compile probes")
+    }
+}
+for (name in listOf(
+    "debugCompileClasspath", "releaseCompileClasspath",
+    "debugUnitTestCompileClasspath", "releaseUnitTestCompileClasspath"
+)) {
+    configurations.findByName(name)?.let { cfg ->
+        verifyReceiptSigningBoundary.configure { dependsOn(cfg.buildDependencies) }
     }
 }
 tasks.named("preBuild") { dependsOn(verifyReceiptSigningBoundary) }
