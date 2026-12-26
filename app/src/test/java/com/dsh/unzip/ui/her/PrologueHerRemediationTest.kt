@@ -1193,8 +1193,8 @@ class PrologueHerRemediationTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     if (request.url.encodedPath.endsWith("/messages")) {
                         if (delayFirst && delayFirst.also { delayFirst = false }) {
-                            runBlocking { started.await() }
-                            kotlinx.coroutines.runBlocking { release.await() }
+                            started.complete(Unit)
+                            runBlocking { release.await() }
                         }
                         return MockResponse.Builder().code(200).body("""{"id":"gw-real-1"}""").build()
                     }
