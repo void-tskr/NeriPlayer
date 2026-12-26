@@ -1394,7 +1394,7 @@ class PrologueHerRemediationTest {
             relatedLocalMessageId = "msg-signed", relatedTargetId = "local-host",
             receiptAdapterId = "local_host_adapter", receiptHandle = "forged-handle"
         )
-        assertFalse(verifyTrustedReceiptEvidence(forged, base + 1_000L))
+        assertFalse(PrologueHerReceiptBridge.verifyTrusted(forged, base + 1_000L))
         assertFalse(PrologueHerMotivationEngine.isTrustedEvidence(forged.copy(receiptHandle = null), base + 1_000L))
         assertFalse(PrologueHerReceiptBridge::class.java.declaredMethods.any {
             it.name in setOf("install", "reset", "replaceVerifier")
