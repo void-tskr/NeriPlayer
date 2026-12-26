@@ -628,7 +628,9 @@ val verifyReceiptSigningBoundary by tasks.registering {
                 }
             }
         }
-        layout.buildDirectory.file("receipt-boundary-report.txt").get().asFile.writeText(
+        val reportFile = layout.buildDirectory.file("receipt-boundary-report.txt").get().asFile
+        reportFile.parentFile.mkdirs()
+        reportFile.writeText(
             resolvedComponents.entries.joinToString("\n") { (name, projects) ->
                 "$name: contract=${projects.any { it.endsWith(":her-receipt-contract") }} " +
                     "trust=${projects.any { it.endsWith(":her-receipt-trust") }} projects=$projects"
@@ -675,7 +677,9 @@ fun registerReceiptNegativeCompile(taskName: String, compileTaskNames: List<Stri
                 check(rc != 0) { "$name unexpectedly made trust implementation importable" }
                 report.appendLine("$name: trust=${files.any { it.invariantSeparatorsPath.contains("her-receipt-trust") }} negativeCompile=rejected files=${files.size}")
             }
-            layout.buildDirectory.file(reportName).get().asFile.writeText(report.toString())
+            val reportFile = layout.buildDirectory.file(reportName).get().asFile
+            reportFile.parentFile.mkdirs()
+            reportFile.writeText(report.toString())
             println("Receipt negative compile probes rejected trust imports for $compileTaskNames")
         }
     }

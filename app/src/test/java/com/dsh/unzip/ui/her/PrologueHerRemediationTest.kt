@@ -1574,7 +1574,7 @@ class PrologueHerRemediationTest {
         val appSources = appRoot.listFiles().orEmpty()
             .filter { it.extension == "kt" }
             .joinToString("\n") { it.readText() }
-        assertFalse(appSources.contains("moe.ouom.neriplayer.receipt.trust"))
+        assertFalse(appSources.contains("moe.ouom.neriplayer.receipt." + "trust"))
         assertFalse(appSources.contains("issueQqReceipt"))
         assertFalse(appSources.contains("issueLocalHostReceipt"))
         assertFalse(appSources.contains("preVerified"))
