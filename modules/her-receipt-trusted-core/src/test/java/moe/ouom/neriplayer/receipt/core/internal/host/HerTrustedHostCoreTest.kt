@@ -148,14 +148,18 @@ class HerTrustedHostCoreTest {
         val rejected = small.issue(binding("C".repeat(43)))
         assertTrue(rejected is HerHostIssueResult.Rejected && rejected.reason == "capacity_full")
         assertEquals(2, small.activeCount())
-        val id = small.activeTicketIds().first()
-        val cap = (small.redeem(id) as HerHostRedeemResult.Redeemed).capability
+        val ids = small.activeTicketIds().toList()
+        val cap1 = (small.redeem(ids[0]) as HerHostRedeemResult.Redeemed).capability
+        val cap2 = (small.redeem(ids[1]) as HerHostRedeemResult.Redeemed).capability
         now += 100L
-        val obs = observation().copy(dispatchAttemptId = cap.dispatchAttemptId)
-        assertTrue(small.attachObservation(cap, obs) is HerHostAttachResult.Attached)
+        val obs1 = observation().copy(dispatchAttemptId = cap1.dispatchAttemptId)
+        val obs2 = observation(id = "m2").copy(dispatchAttemptId = cap2.dispatchAttemptId)
+        assertTrue(small.attachObservation(cap1, obs1) is HerHostAttachResult.Attached)
+        assertTrue(small.attachObservation(cap2, obs2) is HerHostAttachResult.Attached)
         now += 1_000_000L
         small.cleanupExpired()
-        assertEquals(HerHostTicketState.OBSERVATION_READY, small.stateOf(id))
+        assertEquals(HerHostTicketState.OBSERVATION_READY, small.stateOf(ids[0]))
+        assertEquals(HerHostTicketState.OBSERVATION_READY, small.stateOf(ids[1]))
         assertEquals(2, small.activeCount())
     }
 }
