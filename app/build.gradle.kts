@@ -641,47 +641,57 @@ tasks.named("preBuild") { dependsOn(verifyReceiptSigningBoundary) }
 
 // 2) After compilation, prove a real javac probe against the actual compiled
 // compile classpaths cannot import the runtime-only signing implementation.
-val verifyReceiptNegativeCompile by tasks.registering {
-    val compileTaskNames = listOf(
-        "compileDebugKotlin", "compileReleaseKotlin", "compileDebugUnitTestKotlin"
-    )
-    dependsOn(compileTaskNames)
-    doLast {
-        fun classpathFromCompileTask(taskName: String): List<File> {
-            val t = tasks.getByName(taskName)
-            val getter = t.javaClass.methods.firstOrNull { it.name == "getLibraries" }
-                ?: throw GradleException("No libraries classpath on $taskName")
-            return (getter.invoke(t) as org.gradle.api.file.FileCollection).files.toList()
-        }
-        val report = StringBuilder()
-        for (taskName in compileTaskNames) {
-            if (tasks.findByName(taskName) == null) continue
-            val files = classpathFromCompileTask(taskName)
-            check(files.none { it.invariantSeparatorsPath.contains("her-receipt-trust") }) {
-                "$taskName compile libraries exposed her-receipt-trust"
+fun registerReceiptNegativeCompile(taskName: String, compileTaskNames: List<String>, reportName: String) =
+    tasks.register(taskName) {
+        dependsOn(compileTaskNames)
+        doLast {
+            fun classpathFromCompileTask(name: String): List<File> {
+                val t = tasks.getByName(name)
+                val getter = t.javaClass.methods.firstOrNull { it.name == "getLibraries" }
+                    ?: throw GradleException("No libraries classpath on $name")
+                return (getter.invoke(t) as org.gradle.api.file.FileCollection).files.toList()
             }
-            val dir = layout.buildDirectory.dir("receipt-boundary-probe/$taskName").get().asFile
-            dir.mkdirs()
-            val src = File(dir, "ReceiptBoundaryProbe.java")
-            val out = File(dir, "out").also { it.mkdirs() }
-            src.writeText(
-                "import moe.ouom.neriplayer.receipt.trust.TrustedReceiptRuntime;\n" +
-                    "public class ReceiptBoundaryProbe { TrustedReceiptRuntime value; }\n"
-            )
-            val compiler = ToolProvider.getSystemJavaCompiler()
-                ?: throw GradleException("JDK compiler unavailable for receipt negative probe")
-            val classpath = files.joinToString(File.pathSeparator) { it.absolutePath }
-            val rc = compiler.run(
-                null, null, null, "-classpath", classpath,
-                "-d", out.absolutePath, src.absolutePath
-            )
-            check(rc != 0) { "$taskName unexpectedly made trust implementation importable" }
-            report.appendLine("$taskName: trust=${files.any { it.invariantSeparatorsPath.contains("her-receipt-trust") }} negativeCompile=rejected files=${files.size}")
+            val report = StringBuilder()
+            for (name in compileTaskNames) {
+                val files = classpathFromCompileTask(name)
+                check(files.none { it.invariantSeparatorsPath.contains("her-receipt-trust") }) {
+                    "$name compile libraries exposed her-receipt-trust"
+                }
+                val dir = layout.buildDirectory.dir("receipt-boundary-probe/$name").get().asFile
+                dir.mkdirs()
+                val src = File(dir, "ReceiptBoundaryProbe.java")
+                val out = File(dir, "out").also { it.mkdirs() }
+                src.writeText(
+                    "import moe.ouom.neriplayer.receipt.trust.TrustedReceiptRuntime;\n" +
+                        "public class ReceiptBoundaryProbe { TrustedReceiptRuntime value; }\n"
+                )
+                val compiler = ToolProvider.getSystemJavaCompiler()
+                    ?: throw GradleException("JDK compiler unavailable for receipt negative probe")
+                val classpath = files.joinToString(File.pathSeparator) { it.absolutePath }
+                val rc = compiler.run(
+                    null, null, null, "-classpath", classpath,
+                    "-d", out.absolutePath, src.absolutePath
+                )
+                check(rc != 0) { "$name unexpectedly made trust implementation importable" }
+                report.appendLine("$name: trust=${files.any { it.invariantSeparatorsPath.contains("her-receipt-trust") }} negativeCompile=rejected files=${files.size}")
+            }
+            layout.buildDirectory.file(reportName).get().asFile.writeText(report.toString())
+            println("Receipt negative compile probes rejected trust imports for $compileTaskNames")
         }
-        layout.buildDirectory.file("receipt-boundary-negative-compile.txt").get().asFile.writeText(report.toString())
-        println("Receipt negative compile probes rejected trust imports on all app compile classpaths")
     }
-}
+val verifyReceiptNegativeCompile = registerReceiptNegativeCompile(
+    "verifyReceiptNegativeCompile",
+    listOf("compileDebugKotlin", "compileDebugUnitTestKotlin"),
+    "receipt-boundary-negative-compile.txt"
+)
+val verifyReceiptNegativeCompileRelease = registerReceiptNegativeCompile(
+    "verifyReceiptNegativeCompileRelease",
+    listOf("compileReleaseKotlin"),
+    "receipt-boundary-negative-compile-release.txt"
+)
 tasks.matching {
-    it.name in setOf("testDebugUnitTest", "assembleDebug", "assembleRelease")
+    it.name in setOf("testDebugUnitTest", "assembleDebug")
 }.configureEach { dependsOn(verifyReceiptNegativeCompile) }
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    dependsOn(verifyReceiptNegativeCompileRelease)
+}
