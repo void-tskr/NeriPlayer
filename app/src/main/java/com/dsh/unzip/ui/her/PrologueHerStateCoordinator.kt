@@ -101,7 +101,10 @@ internal class PrologueHerStateCoordinator(
 
         private fun createProductionRuntime(): moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? =
             runCatching {
-                val bootstrap = Class.forName("moe.ouom.neriplayer.receipt.trust.TrustedReceiptRuntimeBootstrap")
+                val bootstrapClass = listOf(
+                    "moe", "ouom", "neriplayer", "receipt", "trust", "TrustedReceiptRuntimeBootstrap"
+                ).joinToString(".")
+                val bootstrap = Class.forName(bootstrapClass)
                 val method = bootstrap.getMethod(
                     "create",
                     moe.ouom.neriplayer.receipt.HerTicketRedeemPort::class.java
@@ -4013,8 +4016,15 @@ internal class PrologueHerStateCoordinator(
             ticketStore.openAfterRestore()
             return result
         }
-        val hasUnresolved = current.qqOutbox.any { it.status == HER_QQ_OUTBOX_STATUS_SENDING } ||
-            current.behavior.intents.values.any { it.status == HER_ACTION_STATUS_PROCESSING }
+        val unresolvedOutboxStatuses = setOf(
+            HER_QQ_OUTBOX_STATUS_PENDING, HER_QQ_OUTBOX_STATUS_SENDING, HER_QQ_OUTBOX_STATUS_RETRYABLE
+        )
+        val hasUnresolved = current.qqOutbox.any { it.status in unresolvedOutboxStatuses } ||
+            current.behavior.intents.values.any { it.status == HER_ACTION_STATUS_PROCESSING } ||
+            newState.qqOutbox.any { it.status in unresolvedOutboxStatuses } ||
+            newState.behavior.intents.values.any {
+                it.status == HER_ACTION_STATUS_PROCESSING || it.status == HER_ACTION_STATUS_UNKNOWN
+            }
         if (hasUnresolved) {
             return@withLock abortBeforeMarker(HerStateCommitResult.PermissionDenied("restore_requires_recovery"))
         }

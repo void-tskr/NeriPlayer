@@ -185,7 +185,7 @@ class PrologueHerRestoreFenceTest {
         // A local owner mutation succeeds after reconciliation.
         val access = localAccess(coordinator)
         val updated = coordinator.updateWithAccess(access, reason = "recovered") { state, _ ->
-            state.copy(persona = state.persona.copy(name = "after-recovery"))
+            state.copy(memories = state.memories + HerMemory(content = "after-recovery"))
         }
         assertTrue(updated is HerStateCommitResult.Committed)
     }
