@@ -83,11 +83,6 @@ interface HerTrustedReceiptRuntime : HerReceiptVerifier {
     suspend fun dispatchLocal(ticket: HerDispatchTicket): Boolean
 }
 
-/** Created only inside the app's fixed production bridge; each call has an isolated key. */
-interface HerTrustedReceiptRuntimeFactory {
-    fun createProduction(port: HerTicketRedeemPort): HerTrustedReceiptRuntime
-}
-
 /** Result of atomically redeeming a ticket. */
 class HerRedeemedDispatch internal constructor(
     val binding: HerDispatchBinding,
@@ -124,6 +119,7 @@ class HerDispatchTicketStore(
         issuer: Any? = null
     ): HerDispatchTicket {
         synchronized(lock) {
+            check(!restoreBlocked) { "restore_fence_closed" }
             val now = clock()
             cleanupLocked(now)
             while (pending.size >= maxPending) {
@@ -147,6 +143,7 @@ class HerDispatchTicketStore(
     ): HerRedeemedDispatch? {
         if (ticket !is TokenTicket) return null
         synchronized(lock) {
+            if (restoreBlocked) return null
             val now = clock()
             cleanupLocked(now)
             val record = pending[ticket.token] ?: return null
@@ -168,6 +165,7 @@ class HerDispatchTicketStore(
     fun takeConsumed(ticket: HerDispatchTicket?): HerRedeemedDispatch? {
         if (ticket !is TokenTicket) return null
         synchronized(lock) {
+            if (restoreBlocked) return null
             val record = consumed.remove(ticket.token) ?: return null
             return HerRedeemedDispatch(record.binding, record.payload)
         }
@@ -189,6 +187,30 @@ class HerDispatchTicketStore(
     }
 
     /** True while an unconsumed or in-flight (redeemed but not completed) ticket matches. */
+    private var restoreBlocked: Boolean = false
+
+    /** Atomically admits Restore only when no Ticket is pending/consumed and blocks new issue/redeem/complete. */
+    fun tryBeginRestore(): Boolean = synchronized(lock) {
+        if (restoreBlocked) return false
+        if (pending.isNotEmpty() || consumed.isNotEmpty()) return false
+        restoreBlocked = true
+        true
+    }
+
+    /** Keep ticket paths blocked while Restore marker/State commit is incomplete or undecided. */
+    fun blockForRestore() { synchronized(lock) { restoreBlocked = true } }
+
+    /** Reopen ticket paths only after Restore commit is durable or before marker persisted/aborted. */
+    fun openAfterRestore() { synchronized(lock) { restoreBlocked = false } }
+
+    /** Restore fence: invalidate all pending/consumed tickets in one critical section. */
+    fun clearForRestore(): Int = synchronized(lock) {
+        val removed = pending.size + consumed.size
+        pending.clear()
+        consumed.clear()
+        removed
+    }
+
     fun hasOutstanding(predicate: (HerDispatchBinding) -> Boolean): Boolean = synchronized(lock) {
         cleanupLocked(clock())
         pending.values.any { predicate(it.binding) } || consumed.values.any { predicate(it.binding) }

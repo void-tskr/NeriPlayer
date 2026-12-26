@@ -1752,7 +1752,7 @@ internal class PrologueHerController(context: Context) {
                 onDone(false, message)
                 return@launch
             }
-            val result = coordinator.replace(
+            val result = coordinator.restoreWithFence(
                 access = access,
                 reason = "importFromUri",
                 newState = imported,
@@ -1822,7 +1822,7 @@ internal class PrologueHerController(context: Context) {
                 onDone(false, message)
                 return@launch
             }
-            val result = coordinator.replace(
+            val result = coordinator.restoreWithFence(
                 access = access,
                 reason = "importZip",
                 newState = imported,

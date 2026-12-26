@@ -1,11 +1,9 @@
 package com.dsh.unzip.ui.her
 
-import java.util.ServiceLoader
 import kotlinx.coroutines.test.runTest
 import moe.ouom.neriplayer.receipt.HerDispatchTicket
 import moe.ouom.neriplayer.receipt.HerReceiptEvidence
 import moe.ouom.neriplayer.receipt.HerTicketRedeemPort
-import moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -26,12 +24,15 @@ class PrologueHerReceiptBoundaryTest {
         ) = false
     }
 
-    private fun factory(): HerTrustedReceiptRuntimeFactory =
-        ServiceLoader.load(HerTrustedReceiptRuntimeFactory::class.java).single()
+    private fun runtime(): moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime {
+        val bootstrap = Class.forName("moe.ouom.neriplayer.receipt.trust.TrustedReceiptRuntimeBootstrap")
+        val method = bootstrap.getMethod("create", HerTicketRedeemPort::class.java)
+        return method.invoke(null, denyingPort) as moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime
+    }
 
     @Test
     fun `app obtains isolated runtime only and production verifier rejects forged evidence`() = runTest {
-        val isolated = factory().createProduction(denyingPort)
+        val isolated = runtime()
         val forgedTicket = object : HerDispatchTicket { override val issuer: Any? = null }
         assertFalse(isolated.dispatchLocal(forgedTicket))
         assertFalse(isolated.dispatchQq(forgedTicket))

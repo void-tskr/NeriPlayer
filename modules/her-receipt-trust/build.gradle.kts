@@ -4,6 +4,9 @@ plugins {
 
 android {
     namespace = "moe.ouom.neriplayer.receipt.trust"
+    defaultConfig {
+        consumerProguardFiles("consumer-rules.pro")
+    }
     testOptions {
         unitTests.isIncludeAndroidResources = true
     }

@@ -21,7 +21,6 @@ import moe.ouom.neriplayer.receipt.HerReceiptEvidence
 import moe.ouom.neriplayer.receipt.HerReceiptOutcome
 import moe.ouom.neriplayer.receipt.HerTicketRedeemPort
 import moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime
-import moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -347,8 +346,15 @@ class TrustedReceiptRuntime internal constructor(
     }
 }
 
-/** Each factory call creates an isolated runtime/key; only the app's fixed bridge holds the production instance. */
-class TrustedReceiptRuntimeFactoryProvider : HerTrustedReceiptRuntimeFactory {
-    override fun createProduction(port: HerTicketRedeemPort): HerTrustedReceiptRuntime =
-        TrustedReceiptRuntime(port = port)
+/**
+ * Fixed production bootstrap. There is no ServiceLoader/provider lookup and no
+ * caller-supplied Factory: the app obtains one runtime through this exact class.
+ * R8 keep rules preserve this class and the create(Context-free port) method.
+ */
+class TrustedReceiptRuntimeBootstrap private constructor() {
+    companion object {
+        @JvmStatic
+        fun create(port: HerTicketRedeemPort): HerTrustedReceiptRuntime =
+            TrustedReceiptRuntime(port = port)
+    }
 }

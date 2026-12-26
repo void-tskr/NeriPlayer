@@ -7,6 +7,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal data class HerRestoreFenceMarker(
+    val restoreId: String = "",
+    val phase: String = "INTENT",
+    val stateEpoch: Long = 0L,
+    val startedAt: Long = 0L,
+    val sourceDigest: String = ""
+)
+
 internal interface HerStateStorage {
     suspend fun load(): HerStateReadResult
     suspend fun save(state: HerState): Result<Unit>
@@ -23,6 +31,11 @@ internal interface HerStateStorage {
         tombstone: HerMemoryErasureTombstone,
         committedState: HerState
     ): Result<Unit> = Result.success(Unit)
+
+    /** Durable Restore admission/fence marker. Default in-memory storages may opt in. */
+    suspend fun writeRestoreFence(marker: HerRestoreFenceMarker): Result<Unit> = Result.success(Unit)
+    suspend fun readRestoreFence(): Result<HerRestoreFenceMarker?> = Result.success(null)
+    suspend fun clearRestoreFence(): Result<Unit> = Result.success(Unit)
 }
 
 internal sealed interface HerStateCommitResult {
@@ -79,36 +92,54 @@ internal class PrologueHerStateCoordinator(
             }
         }
 
-        /** Fixed production verifier/dispatcher; initialized once, never installed or replaced by business code. */
-        private val productionRuntime: moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? by lazy(
-            LazyThreadSafetyMode.SYNCHRONIZED
-        ) {
+        /**
+         * Fixed production verifier/dispatcher. No ServiceLoader/public Factory:
+         * the exact bootstrap class is reflection-loaded from the runtimeOnly trust
+         * artifact. Restore rotates the runtime, replacing its in-memory key/epoch.
+         */
+        @Volatile private var productionRuntime: moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? = null
+
+        private fun createProductionRuntime(): moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? =
             runCatching {
-                java.util.ServiceLoader.load(
-                    moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory::class.java
-                ).first().createProduction(productionPort)
+                val bootstrap = Class.forName("moe.ouom.neriplayer.receipt.trust.TrustedReceiptRuntimeBootstrap")
+                val method = bootstrap.getMethod(
+                    "create",
+                    moe.ouom.neriplayer.receipt.HerTicketRedeemPort::class.java
+                )
+                method.invoke(null, productionPort) as? moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime
             }.getOrNull()
+
+        @Synchronized
+        internal fun rotateProductionRuntime() {
+            productionRuntime = createProductionRuntime()
+        }
+
+        private fun currentProductionRuntime(): moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? {
+            productionRuntime?.let { return it }
+            return synchronized(this) {
+                productionRuntime ?: createProductionRuntime().also { productionRuntime = it }
+            }
         }
 
         internal fun verifyProductionReceiptEvidence(
             evidence: moe.ouom.neriplayer.receipt.HerReceiptEvidence?,
             now: Long
         ): Boolean {
-            val runtime = productionRuntime ?: return false
+            val runtime = currentProductionRuntime() ?: return false
             return runCatching { runtime.verify(evidence, now) }.getOrDefault(false)
         }
 
         internal suspend fun dispatchProductionQq(
             ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
         ): Boolean {
-            val runtime = productionRuntime ?: return false
+            val runtime = currentProductionRuntime() ?: return false
             return runCatching { runtime.dispatchQq(ticket) }.getOrDefault(false)
         }
 
         internal suspend fun dispatchProductionLocal(
             ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
         ): Boolean {
-            val runtime = productionRuntime ?: return false
+            val runtime = currentProductionRuntime() ?: return false
             return runCatching { runtime.dispatchLocal(ticket) }.getOrDefault(false)
         }
     }
@@ -119,6 +150,7 @@ internal class PrologueHerStateCoordinator(
         now: Long,
         hostContext: Context? = null
     ): moe.ouom.neriplayer.receipt.HerDispatchTicket? = mutex.withLock {
+        if (!restoreGateOpen || restoreMarkerPresent) return@withLock null
         ticketStore.cleanupExpired()
         val current = state ?: return@withLock null
         managementAccessFailure(current, access, setOf(HER_ADMIN_MANAGE))?.let { return@withLock null }
@@ -156,6 +188,7 @@ internal class PrologueHerStateCoordinator(
         apiBaseUrl: String,
         tokenSource: moe.ouom.neriplayer.receipt.HerQqTokenSource?
     ): moe.ouom.neriplayer.receipt.HerDispatchTicket? = mutex.withLock {
+        if (!restoreGateOpen || restoreMarkerPresent) return@withLock null
         ticketStore.cleanupExpired()
         val current = state ?: return@withLock null
         managementAccessFailure(current, access, setOf(HER_ADMIN_MANAGE))?.let { return@withLock null }
@@ -193,11 +226,17 @@ internal class PrologueHerStateCoordinator(
 
     internal suspend fun dispatchTrustedQq(
         ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
-    ): Boolean = dispatchProductionQq(ticket)
+    ): Boolean {
+        if (!restoreGateOpen || restoreMarkerPresent) return false
+        return dispatchProductionQq(ticket)
+    }
 
     internal suspend fun dispatchTrustedLocal(
         ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
-    ): Boolean = dispatchProductionLocal(ticket)
+    ): Boolean {
+        if (!restoreGateOpen || restoreMarkerPresent) return false
+        return dispatchProductionLocal(ticket)
+    }
 
     /** High-level production dispatch: authorize, trust transport, fixed-port settlement. */
     internal suspend fun dispatchLocalNotification(
@@ -327,6 +366,7 @@ internal class PrologueHerStateCoordinator(
         error: String?,
         retryAfterMs: Long?
     ): Boolean {
+        if (!restoreGateOpen || restoreMarkerPresent) return false
         val redeemed = ticketStore.takeConsumed(ticket) ?: return false
         val payload = redeemed.payload as? TicketPayload ?: return false
         val binding = redeemed.binding
@@ -443,6 +483,8 @@ internal class PrologueHerStateCoordinator(
     @Volatile private var state: HerState? = null
     @Volatile private var loadResult: HerStateReadResult? = null
     @Volatile private var loaded = false
+    @Volatile private var restoreGateOpen: Boolean = true
+    @Volatile private var restoreMarkerPresent: Boolean = false
 
     suspend fun load(): HerStateReadResult = mutex.withLock {
         loadLocked()
@@ -472,6 +514,9 @@ internal class PrologueHerStateCoordinator(
         requiredAdminCapabilities: Set<String> = emptySet(),
         transform: (HerState) -> HerState
     ): HerStateCommitResult = mutex.withLock {
+        if (!restoreGateOpen || restoreMarkerPresent) {
+            return@withLock HerStateCommitResult.PermissionDenied("restore_fence_closed")
+        }
         val read = loadLocked()
         val current = state
         if (current == null) {
@@ -511,6 +556,9 @@ internal class PrologueHerStateCoordinator(
         requiredAdminCapabilities: Set<String> = emptySet(),
         transform: (HerState) -> Pair<HerState, HerStateCommitResult?>
     ): HerStateCommitResult = mutex.withLock {
+        if (!restoreGateOpen || restoreMarkerPresent) {
+            return@withLock HerStateCommitResult.PermissionDenied("restore_fence_closed")
+        }
         val read = loadLocked()
         val current = state
         if (current == null) return@withLock HerStateCommitResult.Unavailable(read)
@@ -540,6 +588,9 @@ internal class PrologueHerStateCoordinator(
         requiredAdminCapabilities: Set<String> = emptySet(),
         transform: (HerState) -> Pair<HerState, T>
     ): Pair<HerStateCommitResult, T?> = mutex.withLock {
+        if (!restoreGateOpen || restoreMarkerPresent) {
+            return@withLock HerStateCommitResult.PermissionDenied("restore_fence_closed") to null
+        }
         val read = loadLocked()
         val current = state
         if (current == null) {
@@ -629,6 +680,7 @@ internal class PrologueHerStateCoordinator(
         failure: (String) -> T,
         transform: (HerState) -> Pair<HerState, T>
     ): T = mutex.withLock {
+        if (!restoreGateOpen || restoreMarkerPresent) return@withLock failure("restore_fence_closed")
         val read = loadLocked()
         val current = state ?: return@withLock failure("state_unavailable")
         managementAccessFailure(current, access, setOf(HER_ADMIN_MANAGE))?.let { result ->
@@ -697,6 +749,7 @@ internal class PrologueHerStateCoordinator(
         bindingId: String,
         now: Long = System.currentTimeMillis()
     ): HerStateCommitResult = mutex.withLock {
+        if (!restoreGateOpen || restoreMarkerPresent) return@withLock HerStateCommitResult.PermissionDenied("restore_fence_closed")
         val read = loadLocked()
         val current = state ?: return@withLock HerStateCommitResult.Unavailable(read)
         managementAccessFailure(current, access, setOf(HER_ADMIN_MANAGE))?.let { return@withLock it }
@@ -1626,6 +1679,7 @@ internal class PrologueHerStateCoordinator(
         access: HerAccessContext,
         sampleId: String
     ): HerStateCommitResult = mutex.withLock {
+        if (!restoreGateOpen || restoreMarkerPresent) return@withLock HerStateCommitResult.PermissionDenied("restore_fence_closed")
         val read = loadLocked()
         val current = state ?: return@withLock HerStateCommitResult.Unavailable(read)
         when (val validation = validateAccessInState(current, access)) {
@@ -2673,6 +2727,9 @@ internal class PrologueHerStateCoordinator(
         governance: Boolean,
         allowQqReliability: Boolean
     ): HerStateCommitResult = mutex.withLock {
+        if (!restoreGateOpen || restoreMarkerPresent) {
+            return@withLock HerStateCommitResult.PermissionDenied("restore_fence_closed")
+        }
         val read = loadLocked()
         val current = state
         if (current == null) {
@@ -3920,7 +3977,231 @@ internal class PrologueHerStateCoordinator(
         HerStateCommitResult.Committed(next, next.stateRevision)
     }
 
+    /**
+     * Restore admission gate + epoch fencing + sanitizer.
+     * Default behavior refuses Restore while any Ticket/IN_FLIGHT/START_MARKER work is unresolved.
+     * While the marker is being persisted and State is committed, the gate is closed to every
+     * mutation/dispatch/settlement path. Epoch invalidation clears Tickets and rotates the fixed
+     * Trust runtime key, so old Evidence/Observation/Ticket/attempts cannot settle.
+     */
+    suspend fun restoreWithFence(
+        access: HerAccessContext,
+        reason: String,
+        newState: HerState,
+        expectedRevision: Long? = null,
+        backupPrefix: String? = "restore"
+    ): HerStateCommitResult = mutex.withLock {
+        if (!restoreGateOpen || restoreMarkerPresent) {
+            return@withLock HerStateCommitResult.PermissionDenied("restore_fence_closed")
+        }
+        val read = loadLocked()
+        val current = state ?: return@withLock HerStateCommitResult.Unavailable(read)
+        managementAccessFailure(current, access)?.let { return@withLock it }
+        if (newState.characterInstanceId != current.characterInstanceId) {
+            return@withLock HerStateCommitResult.PermissionDenied("restore character instance mismatch")
+        }
+        if (expectedRevision != null && expectedRevision != current.stateRevision) {
+            return@withLock HerStateCommitResult.Conflict(current.stateRevision)
+        }
+        if (!ticketStore.tryBeginRestore()) {
+            return@withLock HerStateCommitResult.PermissionDenied("restore_requires_recovery")
+        }
+        restoreGateOpen = false
+        fun abortBeforeMarker(result: HerStateCommitResult): HerStateCommitResult {
+            restoreGateOpen = true
+            restoreMarkerPresent = false
+            ticketStore.openAfterRestore()
+            return result
+        }
+        val hasUnresolved = current.qqOutbox.any { it.status == HER_QQ_OUTBOX_STATUS_SENDING } ||
+            current.behavior.intents.values.any { it.status == HER_ACTION_STATUS_PROCESSING }
+        if (hasUnresolved) {
+            return@withLock abortBeforeMarker(HerStateCommitResult.PermissionDenied("restore_requires_recovery"))
+        }
+        if (backupPrefix != null) {
+            val backedUp = withContext(NonCancellable) { storage.backup(backupPrefix) }
+            if (backedUp.isFailure) {
+                return@withLock abortBeforeMarker(
+                    HerStateCommitResult.BackupFailed(
+                        backedUp.exceptionOrNull() ?: IllegalStateException("backup failed")
+                    )
+                )
+            }
+        }
+        val nextEpoch = maxOf(newState.identity.globalEpoch, current.identity.globalEpoch + 1L)
+        val scopedNewState = PrologueHerMotivationNormalize.normalize(newState.isolateUnresolvedScopes())
+        scopedNewState.scopeIntegrityFailure()?.let { failure ->
+            return@withLock abortBeforeMarker(
+                HerStateCommitResult.PermissionDenied("scope integrity failed: $failure")
+            )
+        }
+        val now = System.currentTimeMillis()
+        val sanitized = sanitizeRestoreState(scopedNewState, now)
+        val next = sanitized.copy(
+            stateRevision = current.stateRevision + 1,
+            identity = sanitized.identity.copy(globalEpoch = nextEpoch)
+        )
+        val marker = HerRestoreFenceMarker(
+            restoreId = java.util.UUID.randomUUID().toString(),
+            phase = "STATE_COMMIT_INTENT",
+            stateEpoch = nextEpoch,
+            startedAt = now,
+            sourceDigest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("${reason}:${next.stateRevision}:${next.identity.globalEpoch}".toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        )
+        val markerSaved = withContext(NonCancellable) { storage.writeRestoreFence(marker) }
+        if (markerSaved.isFailure) {
+            return@withLock abortBeforeMarker(
+                HerStateCommitResult.PersistFailed(
+                    markerSaved.exceptionOrNull() ?: IllegalStateException("restore fence marker failed")
+                )
+            )
+        }
+        restoreMarkerPresent = true
+        // Epoch invalidation: any Tickets and old runtime key all become invalid.
+        ticketStore.clearForRestore()
+        rotateProductionRuntime()
+        val saved = withContext(NonCancellable) { storage.save(next) }
+        if (saved.isFailure) {
+            // Marker remains durable, gate stays closed (fail-closed) until restart/reconciliation.
+            return@withLock HerStateCommitResult.PersistFailed(
+                saved.exceptionOrNull() ?: IllegalStateException("restore state commit failed")
+            )
+        }
+        state = next
+        loadResult = HerStateReadResult.Success(next)
+        withContext(NonCancellable) {
+            storage.writeRestoreFence(marker.copy(phase = "COMPLETED"))
+            storage.clearRestoreFence()
+        }
+        restoreMarkerPresent = false
+        restoreGateOpen = true
+        ticketStore.openAfterRestore()
+        HerStateCommitResult.Committed(next, next.stateRevision)
+    }
+
+    private fun sanitizeRestoreState(input: HerState, now: Long): HerState {
+        val safeOutbox = input.qqOutbox.map { record ->
+            record.copy(
+                status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
+                externalMessageId = null,
+                sentAt = null,
+                lastAttemptAt = null,
+                nextAttemptAt = null,
+                attempts = 0,
+                error = "import_sanitized",
+                dispatchStartedAt = null,
+                transportEligibleAt = null
+            )
+        }
+        val terminalStatuses = setOf(
+            HER_ACTION_STATUS_PROCESSING, HER_ACTION_STATUS_COMPLETED,
+            HER_ACTION_STATUS_FAILED, HER_ACTION_STATUS_UNKNOWN,
+            HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
+        )
+        val activeDeliveryStates = setOf(
+            HER_DELIVERY_SENDING, HER_DELIVERY_PLATFORM_ACCEPTED,
+            HER_DELIVERY_LOCAL_POSTED, HER_DELIVERY_UNKNOWN, HER_DELIVERY_FAILED
+        )
+        val safeIntents = input.behavior.intents.mapValues { (_, action) ->
+            val wasDispatch = action.status in terminalStatuses ||
+                action.deliveryState in activeDeliveryStates ||
+                action.delivery.externalMessageId != null ||
+                action.delivery.dispatchStartedAt != null ||
+                action.outcomeState != HER_OUTCOME_NONE
+            val base = if (wasDispatch) action.copy(
+                status = HER_ACTION_STATUS_UNKNOWN,
+                deliveryState = HER_DELIVERY_UNKNOWN,
+                outcomeState = HER_OUTCOME_NOT_APPLICABLE,
+                outcome = HerActionOutcome(
+                    state = HER_OUTCOME_NOT_APPLICABLE,
+                    settledAt = now,
+                    reasonCode = "import_unverified"
+                ),
+                errorCode = "import_sanitized",
+                updatedAt = now,
+                revision = action.revision + 1
+            ) else action
+            base.copy(
+                delivery = base.delivery.copy(externalMessageId = null),
+                unknownGovernance = base.unknownGovernance?.copy(
+                    reviewState = HER_UNKNOWN_REVIEW_UNRESOLVED,
+                    reviewReasonCode = "import_unverified"
+                )
+            )
+        }
+        val outboundStatuses = setOf(
+            HerChatMessageDeliveryStatus.PENDING_SEND,
+            HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED,
+            HerChatMessageDeliveryStatus.UNKNOWN,
+            HerChatMessageDeliveryStatus.SENT,
+            HerChatMessageDeliveryStatus.FAILED,
+            HerChatMessageDeliveryStatus.CANCELLED
+        )
+        val safeMessages = input.messages.map { message ->
+            val outbound = message.role == "assistant" || message.proactive ||
+                message.sourceActionIntentId != null || message.outboxId != null
+            if (outbound && message.deliveryStatus in outboundStatuses) {
+                message.copy(
+                    deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN,
+                    externalMessageId = null,
+                    sourceActionIntentId = null,
+                    outboxId = null,
+                    deliveryUpdatedAt = now,
+                    deliveryDetailCode = "import_unverified"
+                )
+            } else message
+        }
+        return input.copy(
+            qqOutbox = safeOutbox,
+            behavior = input.behavior.copy(intents = safeIntents),
+            messages = safeMessages,
+            sampleEvidence = emptyList()
+        )
+    }
+
     fun currentRevision(): Long? = state?.stateRevision
+
+    private suspend fun reconcileRestoreFenceLocked(current: HerState) {
+        val markerRead = runCatching { storage.readRestoreFence() }.getOrElse {
+            restoreGateOpen = false
+            restoreMarkerPresent = true
+            ticketStore.blockForRestore()
+            return
+        }
+        if (markerRead.isFailure) {
+            restoreGateOpen = false
+            restoreMarkerPresent = true
+            ticketStore.blockForRestore()
+            return
+        }
+        val marker = markerRead.getOrNull() ?: run {
+            restoreGateOpen = true
+            restoreMarkerPresent = false
+            return
+        }
+        if (marker.phase == "COMPLETED" || current.identity.globalEpoch >= marker.stateEpoch) {
+            // State commit and epoch fencing are durable: clear incomplete marker after verifying State carries the new epoch.
+            if (current.identity.globalEpoch >= marker.stateEpoch) {
+                ticketStore.clearForRestore()
+                ticketStore.openAfterRestore()
+                rotateProductionRuntime()
+                runCatching { storage.clearRestoreFence() }
+                restoreGateOpen = true
+                restoreMarkerPresent = false
+            } else {
+                restoreGateOpen = false
+                restoreMarkerPresent = true
+                ticketStore.blockForRestore()
+            }
+        } else {
+            // Epoch marker persisted, State commit incomplete/ambiguous: fail closed.
+            restoreGateOpen = false
+            restoreMarkerPresent = true
+            ticketStore.blockForRestore()
+        }
+    }
 
     private suspend fun loadLocked(): HerStateReadResult {
         if (loaded) return loadResult ?: HerStateReadResult.NotFound
@@ -3929,6 +4210,7 @@ internal class PrologueHerStateCoordinator(
             is HerStateReadResult.Success -> {
                 val normalized = PrologueHerMotivationNormalize.normalize(result.state)
                 state = normalized
+                reconcileRestoreFenceLocked(normalized)
                 if (normalized == result.state) result else result.copy(state = normalized)
             }
             HerStateReadResult.NotFound -> {
@@ -5119,6 +5401,46 @@ internal class PrologueHerStoreStateStorage(
         tombstone: HerMemoryErasureTombstone,
         committedState: HerState
     ): Result<Unit> = PrologueHerMemoryErasure.cleanup(context, tombstone, committedState)
+
+    private fun fenceFile() = java.io.File(context.filesDir, "her_restore_fence.json")
+
+    override suspend fun writeRestoreFence(marker: HerRestoreFenceMarker): Result<Unit> =
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val gson = com.google.gson.Gson()
+                val dir = context.filesDir
+                val tmp = java.io.File(dir, "her_restore_fence.json.tmp")
+                val target = fenceFile()
+                java.io.FileOutputStream(tmp).use { out ->
+                    out.write(gson.toJson(marker).toByteArray(Charsets.UTF_8))
+                    out.flush()
+                    out.fd.sync()
+                }
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            }
+        }
+
+    override suspend fun readRestoreFence(): Result<HerRestoreFenceMarker?> =
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val file = fenceFile()
+                if (!file.isFile) null
+                else com.google.gson.Gson().fromJson(
+                    file.readText(Charsets.UTF_8), HerRestoreFenceMarker::class.java
+                )
+            }
+        }
+
+    override suspend fun clearRestoreFence(): Result<Unit> =
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val file = fenceFile()
+                if (file.exists() && !file.delete()) error("restore fence marker delete failed")
+            }
+        }
 }
 
 internal object PrologueHerRuntime {

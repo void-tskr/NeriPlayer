@@ -1,0 +1,272 @@
+package com.dsh.unzip.ui.her
+
+import java.io.IOException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PrologueHerRestoreFenceTest {
+    @Test
+    fun `restore fences epoch sanitizes trusted delivery fields and preserves non delivery state`() = runTest {
+        val initial = bootstrap()
+        val storage = FenceStorage(initial)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val oldEpoch = state0.identity.globalEpoch
+        val restored = state0.copy(
+            persona = state0.persona.copy(name = "restored-persona"),
+            qqOutbox = listOf(
+                HerQqOutboxRecord(
+                    idempotencyKey = "import-outbox",
+                    targetKind = "private",
+                    targetId = "target-1",
+                    content = "hello",
+                    status = HER_QQ_OUTBOX_STATUS_SENT,
+                    externalMessageId = "platform-message-1",
+                    sentAt = 123L,
+                    sourceActionIntentId = "act-1"
+                )
+            ),
+            messages = listOf(
+                HerChatMessage(
+                    id = "assistant-message",
+                    role = "assistant",
+                    content = "hello",
+                    deliveryStatus = HerChatMessageDeliveryStatus.SENT,
+                    externalMessageId = "platform-message-1",
+                    sourceActionIntentId = "act-1"
+                ),
+                HerChatMessage(id = "inbound", role = "user", content = "preserved", source = "qq")
+            )
+        )
+        val result = coordinator.restoreWithFence(
+            access = access,
+            reason = "test-restore",
+            newState = restored,
+            expectedRevision = state0.stateRevision,
+            backupPrefix = null
+        )
+        assertTrue(result is HerStateCommitResult.Committed)
+        val committed = (result as HerStateCommitResult.Committed).state
+        assertEquals(oldEpoch + 1L, committed.identity.globalEpoch)
+        assertEquals("restored-persona", committed.persona.name)
+        assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, committed.qqOutbox.single().status)
+        assertNull(committed.qqOutbox.single().externalMessageId)
+        assertNull(committed.qqOutbox.single().sentAt)
+        val assistant = committed.messages.first { it.id == "assistant-message" }
+        assertEquals(HerChatMessageDeliveryStatus.UNKNOWN, assistant.deliveryStatus)
+        assertNull(assistant.externalMessageId)
+        assertNull(assistant.sourceActionIntentId)
+        val inbound = committed.messages.first { it.id == "inbound" }
+        assertEquals("preserved", inbound.content)
+        assertNull(storage.marker)
+    }
+
+    @Test
+    fun `restore refuses unresolved in flight state without closing the gate`() = runTest {
+        val initial = bootstrap()
+        val storage = FenceStorage(initial)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val unresolved = state0.copy(
+            qqOutbox = listOf(
+                HerQqOutboxRecord(
+                    idempotencyKey = "inflight",
+                    targetKind = "private",
+                    targetId = "target-1",
+                    content = "hello",
+                    status = HER_QQ_OUTBOX_STATUS_SENDING
+                )
+            )
+        )
+        val result = coordinator.restoreWithFence(
+            access = access,
+            reason = "must-refuse",
+            newState = unresolved,
+            backupPrefix = null
+        )
+        assertTrue(result is HerStateCommitResult.PermissionDenied)
+        assertEquals("restore_requires_recovery", (result as HerStateCommitResult.PermissionDenied).reason)
+        assertTrue(storage.savedStates.isEmpty())
+        // Gate is re-opened after a pre-marker refusal: a subsequent valid restore succeeds.
+        val retry = coordinator.restoreWithFence(
+            access = access,
+            reason = "retry",
+            newState = state0.copy(persona = state0.persona.copy(name = "retry")),
+            backupPrefix = null
+        )
+        assertTrue(retry is HerStateCommitResult.Committed)
+    }
+
+    @Test
+    fun `marker write failure aborts before epoch and reopens admission gate`() = runTest {
+        val initial = bootstrap()
+        val storage = FenceStorage(initial)
+        storage.failMarker = true
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val result = coordinator.restoreWithFence(
+            access = access,
+            reason = "marker-fail",
+            newState = state0.copy(persona = state0.persona.copy(name = "no-commit")),
+            backupPrefix = null
+        )
+        assertTrue(result is HerStateCommitResult.PersistFailed)
+        assertNull(storage.marker)
+        val after = (coordinator.snapshot() as HerStateReadResult.Success).state
+        assertEquals(state0.identity.globalEpoch, after.identity.globalEpoch)
+        storage.failMarker = false
+        val retry = coordinator.restoreWithFence(
+            access = access,
+            reason = "marker-fixed",
+            newState = state0.copy(persona = state0.persona.copy(name = "committed")),
+            backupPrefix = null
+        )
+        assertTrue(retry is HerStateCommitResult.Committed)
+    }
+
+    @Test
+    fun `state commit failure after marker keeps gate closed and restart fails closed`() = runTest {
+        val initial = bootstrap()
+        val storage = FenceStorage(initial)
+        storage.failSave = true
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val failed = coordinator.restoreWithFence(
+            access = access,
+            reason = "save-fail",
+            newState = state0.copy(persona = state0.persona.copy(name = "not-committed")),
+            backupPrefix = null
+        )
+        assertTrue(failed is HerStateCommitResult.PersistFailed)
+        assertNotNull(storage.marker)
+        assertTrue(storage.marker!!.stateEpoch > state0.identity.globalEpoch)
+        val second = coordinator.restoreWithFence(
+            access = access,
+            reason = "blocked",
+            newState = state0,
+            backupPrefix = null
+        )
+        assertTrue(second is HerStateCommitResult.PermissionDenied)
+        assertFalse(coordinator.ticketStore.tryBeginRestore())
+        // Restart: marker exists while loaded State epoch is still old -> fail closed.
+        val restarted = PrologueHerStateCoordinator(storage)
+        val loaded = restarted.snapshot() as HerStateReadResult.Success
+        assertEquals(state0.identity.globalEpoch, loaded.state.identity.globalEpoch)
+        assertTrue(storage.marker != null)
+        assertTrue(restarted.ticketStore.hasOutstanding { true }.not())
+        assertFalse(restarted.ticketStore.tryBeginRestore())
+    }
+
+    @Test
+    fun `loaded State carrying marker epoch reconciles committed restore and reopens gate`() = runTest {
+        val initial = bootstrap()
+        val targetEpoch = initial.identity.globalEpoch + 1L
+        val storage = FenceStorage(initial.copy(identity = initial.identity.copy(globalEpoch = targetEpoch)))
+        storage.marker = HerRestoreFenceMarker(
+            restoreId = "r1",
+            phase = "STATE_COMMIT_INTENT",
+            stateEpoch = targetEpoch,
+            startedAt = 1L
+        )
+        val coordinator = PrologueHerStateCoordinator(storage)
+        coordinator.load()
+        assertNull(storage.marker)
+        // A local owner mutation succeeds after reconciliation.
+        val access = localAccess(coordinator)
+        val updated = coordinator.updateWithAccess(access, reason = "recovered") { state, _ ->
+            state.copy(persona = state.persona.copy(name = "after-recovery"))
+        }
+        assertTrue(updated is HerStateCommitResult.Committed)
+    }
+
+    @Test
+    fun `concurrent restores linearize to one epoch commit`() = runTest {
+        val initial = bootstrap()
+        val storage = FenceStorage(initial)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val results = (1..8).map { index ->
+            async {
+                coordinator.restoreWithFence(
+                    access = access,
+                    reason = "concurrent-$index",
+                    newState = state0.copy(persona = state0.persona.copy(name = "p-$index")),
+                    backupPrefix = null
+                )
+            }
+        }.awaitAll()
+        assertEquals(1, results.count { it is HerStateCommitResult.Committed })
+        assertEquals(1, storage.savedStates.size)
+    }
+
+    @Test
+    fun `ticket store restore admission is atomic and blocks old ticket redemption`() = runTest {
+        val store = moe.ouom.neriplayer.receipt.HerDispatchTicketStore()
+        assertTrue(store.tryBeginRestore())
+        // Blocked store rejects redemption/completion and new issuance.
+        assertFalse(store.tryBeginRestore())
+        store.openAfterRestore()
+        assertTrue(store.tryBeginRestore())
+        assertEquals(0, store.clearForRestore())
+        store.openAfterRestore()
+        assertTrue(store.tryBeginRestore())
+    }
+
+    private fun bootstrap(): HerState =
+        PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+
+    private suspend fun localAccess(coordinator: PrologueHerStateCoordinator): HerAccessContext {
+        val state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        return (PrologueHerScopeResolver(coordinator).resolve(
+            state.characterInstanceId,
+            HER_CHANNEL_LOCAL,
+            HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+    }
+
+    private class FenceStorage(initial: HerState) : HerStateStorage {
+        var state: HerState = initial
+        var loadResult: HerStateReadResult = HerStateReadResult.Success(initial)
+        var marker: HerRestoreFenceMarker? = null
+        var failSave: Boolean = false
+        var failMarker: Boolean = false
+        val savedStates = mutableListOf<HerState>()
+
+        override suspend fun load(): HerStateReadResult = loadResult
+
+        override suspend fun save(state: HerState): Result<Unit> {
+            if (failSave) return Result.failure(IOException("injected save failure"))
+            this.state = state
+            loadResult = HerStateReadResult.Success(state)
+            savedStates += state
+            return Result.success(Unit)
+        }
+
+        override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
+
+        override suspend fun writeRestoreFence(marker: HerRestoreFenceMarker): Result<Unit> {
+            if (failMarker) return Result.failure(IOException("injected marker failure"))
+            this.marker = marker
+            return Result.success(Unit)
+        }
+
+        override suspend fun readRestoreFence(): Result<HerRestoreFenceMarker?> = Result.success(marker)
+
+        override suspend fun clearRestoreFence(): Result<Unit> {
+            marker = null
+            return Result.success(Unit)
+        }
+    }
+}
