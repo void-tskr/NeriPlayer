@@ -481,8 +481,8 @@ dependencies {
             add(libraryCoverageExecution.name, project(mapOf("path" to module, "configuration" to "coverageExecutionElements")))
         }
     }
-    implementation(project(":her-receipt-contract"))
-    runtimeOnly(project(":her-receipt-trust"))
+    implementation(project(":her-receipt-app-api"))
+    runtimeOnly(project(":her-receipt-trusted-core"))
     implementation(project(":ksp-annotations"))
     implementation(libs.androidx.profileinstaller)
     baselineProfile(project(":baselineprofile"))
@@ -601,8 +601,8 @@ val verifyReceiptSigningBoundary by tasks.registering {
             if (configurations.findByName(name) == null) continue
             val projects = projectComponents(name)
             resolvedComponents[name] = projects
-            val hasTrust = projects.any { it.endsWith(":her-receipt-trust") }
-            val hasContract = projects.any { it.endsWith(":her-receipt-contract") }
+            val hasTrust = projects.any { it.endsWith(":her-receipt-trusted-core") }
+            val hasContract = projects.any { it.endsWith(":her-receipt-app-api") }
             when (name) {
                 in compileConfigs -> {
                     check(hasContract) { "$name missing receipt contract: $projects" }
@@ -632,8 +632,8 @@ val verifyReceiptSigningBoundary by tasks.registering {
         reportFile.parentFile.mkdirs()
         reportFile.writeText(
             resolvedComponents.entries.joinToString("\n") { (name, projects) ->
-                "$name: contract=${projects.any { it.endsWith(":her-receipt-contract") }} " +
-                    "trust=${projects.any { it.endsWith(":her-receipt-trust") }} projects=$projects"
+                "$name: contract=${projects.any { it.endsWith(":her-receipt-app-api") }} " +
+                    "trust=${projects.any { it.endsWith(":her-receipt-trusted-core") }} projects=$projects"
             } + "\n"
         )
         println("Receipt dependency graph boundary verified")
@@ -656,8 +656,8 @@ fun registerReceiptNegativeCompile(taskName: String, compileTaskNames: List<Stri
             val report = StringBuilder()
             for (name in compileTaskNames) {
                 val files = classpathFromCompileTask(name)
-                check(files.none { it.invariantSeparatorsPath.contains("her-receipt-trust") }) {
-                    "$name compile libraries exposed her-receipt-trust"
+                check(files.none { it.invariantSeparatorsPath.contains("her-receipt-trusted-core") }) {
+                    "$name compile libraries exposed her-receipt-trusted-core"
                 }
                 val dir = layout.buildDirectory.dir("receipt-boundary-probe/$name").get().asFile
                 dir.mkdirs()
@@ -675,7 +675,7 @@ fun registerReceiptNegativeCompile(taskName: String, compileTaskNames: List<Stri
                     "-d", out.absolutePath, src.absolutePath
                 )
                 check(rc != 0) { "$name unexpectedly made trust implementation importable" }
-                report.appendLine("$name: trust=${files.any { it.invariantSeparatorsPath.contains("her-receipt-trust") }} negativeCompile=rejected files=${files.size}")
+                report.appendLine("$name: trust=${files.any { it.invariantSeparatorsPath.contains("her-receipt-trusted-core") }} negativeCompile=rejected files=${files.size}")
             }
             val reportFile = layout.buildDirectory.file(reportName).get().asFile
             reportFile.parentFile.mkdirs()

@@ -1585,7 +1585,7 @@ class PrologueHerRemediationTest {
             "src/test/java/com/dsh/unzip/ui/her/PrologueHerTestReceiptAdapters.kt"
         ).exists())
         val trustFile = java.io.File(
-            "../modules/her-receipt-trust/src/main/java/moe/ouom/neriplayer/receipt/trust/TrustedReceiptRuntime.kt"
+            "../modules/her-receipt-trusted-core/src/main/java/moe/ouom/neriplayer/receipt/trust/TrustedReceiptRuntime.kt"
         )
         val trustSource = trustFile.readText()
         assertTrue(trustSource.contains("private fun sign("))
@@ -1593,7 +1593,7 @@ class PrologueHerRemediationTest {
         assertFalse(trustSource.contains("qq-receipt-"))
         assertFalse(Regex("(?m)^\\s*(internal|public)\\s+fun sign\\(").containsMatchIn(trustSource))
         val contractFile = java.io.File(
-            "../modules/her-receipt-contract/src/main/java/moe/ouom/neriplayer/receipt/HerReceiptContract.kt"
+            "../modules/her-receipt-app-api/src/main/java/moe/ouom/neriplayer/receipt/HerReceiptContract.kt"
         )
         val contractSource = contractFile.readText()
         assertFalse(contractSource.contains("HmacSHA256"))

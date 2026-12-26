@@ -13,7 +13,7 @@ android {
 }
 
 dependencies {
-    implementation(project(":her-receipt-contract"))
+    implementation(project(":her-receipt-app-api"))
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)

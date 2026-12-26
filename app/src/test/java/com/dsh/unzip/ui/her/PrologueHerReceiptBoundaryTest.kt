@@ -10,7 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * App test source compiles only against :her-receipt-contract and never obtains
+ * App test source compiles only against :her-receipt-app-api and never obtains
  * production-signed Evidence through a fake port. Production verification uses
  * the Coordinator's fixed runtime key.
  */
