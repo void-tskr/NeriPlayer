@@ -33,7 +33,7 @@ class HerDispatchTicketStoreTest {
     @Test fun `expiry rejects and cleans pending and consumed`() {
         var now = 1000L; val store = HerDispatchTicketStore(clock = { now }, ttlMs = 100L)
         val pending = store.issue(b("act-p")); val consumed = store.issue(b("act-c"))
-        assertNotNull(store.redeem(consumed) { true }); assertEquals(1, store.consumedCountForTest())
+        assertNotNull(store.redeem(consumed) { _, _ -> true }); assertEquals(1, store.consumedCountForTest())
         now = 1101L
         assertNull(store.redeem(pending) { _, _ -> true }); assertNull(store.takeConsumed(consumed))
         assertEquals(0, store.pendingCountForTest()); assertEquals(0, store.consumedCountForTest())
@@ -51,7 +51,7 @@ class HerDispatchTicketStoreTest {
         val validations = AtomicInteger(); val winners = AtomicInteger()
         val start = CountDownLatch(1); val done = CountDownLatch(16); val pool = Executors.newFixedThreadPool(16)
         repeat(16) { pool.execute {
-            try { start.await(); if (store.redeem(t) { validations.incrementAndGet(); true } != null) winners.incrementAndGet() }
+            try { start.await(); if (store.redeem(t) { _, _ -> validations.incrementAndGet(); true } != null) winners.incrementAndGet() }
             finally { done.countDown() }
         } }
         start.countDown(); assertTrue(done.await(10, TimeUnit.SECONDS)); pool.shutdownNow()
