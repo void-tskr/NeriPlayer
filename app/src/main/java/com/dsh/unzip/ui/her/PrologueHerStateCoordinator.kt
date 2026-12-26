@@ -98,6 +98,7 @@ internal class PrologueHerStateCoordinator(
          * artifact. Restore rotates the runtime, replacing its in-memory key/epoch.
          */
         @Volatile private var productionRuntime: moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? = null
+        @Volatile private var productionRuntimeInitialized: Boolean = false
 
         private fun createProductionRuntime(): moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? =
             runCatching {
@@ -114,13 +115,21 @@ internal class PrologueHerStateCoordinator(
 
         @Synchronized
         internal fun rotateProductionRuntime() {
+            // Explicit epoch rotation only (Restore); a failed creation stays Unavailable.
             productionRuntime = createProductionRuntime()
+            productionRuntimeInitialized = true
         }
 
         private fun currentProductionRuntime(): moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? {
             productionRuntime?.let { return it }
             return synchronized(this) {
-                productionRuntime ?: createProductionRuntime().also { productionRuntime = it }
+                productionRuntime?.let { return@synchronized it }
+                if (!productionRuntimeInitialized) {
+                    productionRuntime = createProductionRuntime()
+                    productionRuntimeInitialized = true
+                }
+                // Sticky fail-closed: no per-request retry/reload/fallback after first failure.
+                productionRuntime
             }
         }
 
