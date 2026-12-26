@@ -90,7 +90,7 @@ class PrologueHerTrustedDispatchLifecycleTest {
             qqOutbox = listOf(outbox), messages = paired.messages + message
         )
         assertTrue(coordinator.replace(local, "seed-life", seed) is HerStateCommitResult.Committed)
-        return Triple(coordinator, local, action to outbox)
+        return Triple(coordinator, localAccess(coordinator), action to outbox)
     }
 
     @Test fun `unauthorised access cannot obtain ticket or transport`() = runTest {

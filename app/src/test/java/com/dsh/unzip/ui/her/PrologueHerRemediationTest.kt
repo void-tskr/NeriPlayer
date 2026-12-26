@@ -1303,11 +1303,12 @@ class PrologueHerRemediationTest {
                     outboxId = out2.id, scopeId = secondQq.qqAccess.scopeId!!
                 )
             )) is HerStateCommitResult.Committed)
+            val freshA2 = localAccess(c2)
             val invalidated = c2.authorizeQqReceiptTicket(
-                a2, out2.id, now, "app", "secret", baseUrl, tokenSource
+                freshA2, out2.id, now, "app", "secret", baseUrl, tokenSource
             )
             assertNotNull(invalidated)
-            assertTrue(c2.completeQqOutbox(a2, out2.id, HER_QQ_OUTBOX_STATUS_UNKNOWN, error = "changed") is HerStateCommitResult.Committed)
+            assertTrue(c2.completeQqOutbox(freshA2, out2.id, HER_QQ_OUTBOX_STATUS_UNKNOWN, error = "changed") is HerStateCommitResult.Committed)
             assertFalse(c2.dispatchTrustedQq(invalidated!!))
         } finally {
             server.close()
