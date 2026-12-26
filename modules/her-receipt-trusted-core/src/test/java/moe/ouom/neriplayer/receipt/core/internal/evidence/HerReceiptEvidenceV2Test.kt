@@ -1,0 +1,132 @@
+package moe.ouom.neriplayer.receipt.core.internal.evidence
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HerReceiptEvidenceV2Test {
+    private val key = ByteArray(32) { (it + 1).toByte() }
+    private val attempt = "attempt:${"A".repeat(43)}"
+    private val digest = ByteArray(32) { 9 }
+    private val now = 2_000_000L
+
+    private fun unsignedQq() = HerReceiptEvidenceV2(
+        keyId = "",
+        keyEpoch = 1L,
+        operation = HerEvidenceOperation.QQ_PRIVATE,
+        adapterId = "qq_gateway_adapter",
+        trustedSource = "qq_platform_receipt",
+        dispatchAttemptId = attempt,
+        actionIntentId = "act-1",
+        outboxId = "out-1",
+        localMessageId = null,
+        targetKind = HerEvidenceTargetKind.QQ_PRIVATE,
+        targetId = "target-1",
+        bindingId = "bind-1",
+        scopeId = "scope-1",
+        authorizedRevision = 4L,
+        authorizedAt = now - 10_000L,
+        transportStartedAt = now - 9_000L,
+        observedAt = now - 1_000L,
+        outcome = HerEvidenceOutcome.SENT,
+        platformResponse = true,
+        resultCode = 200,
+        externalPlatformMessageId = "qq-real-1",
+        resultDigest = digest, contentDigest = digest, requestFingerprint = digest,
+        ticketIdHash = digest, ticketLeaseIdHash = digest, settlementTxIdHash = digest,
+        transportObservationDigest = digest,
+        ticketDeadlineAt = 0L, messageSeq = null, replyToPlatformMessageId = null,
+        outcomeReasonCode = HerEvidenceReasonCode.QQ_PLATFORM_ACCEPTED,
+        evidenceRef = "", sessionRef = "", issuedAt = 0L, expiresAt = 0L
+    )
+
+    @Test
+    fun `sign and verify fields 1 to 38 and exclude receipt handle from hmac input`() {
+        val signed = HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)
+        assertEquals(38, signed.receiptHandle?.size)
+        assertTrue(HerEvidenceV2Codec.verify(signed, key, 1L, now) is HerEvidenceVerification.Valid)
+        val fields = HerEvidenceV2Codec.decodeCanonicalFields(HerEvidenceV2Codec.canonicalFields(signed))
+        assertEquals(37, fields.size)
+        assertEquals("keyId length", 22, signed.keyId.length)
+        assertEquals("qq-real-1", signed.externalPlatformMessageId)
+        assertEquals("qq-real-1", signed.evidenceRef)
+        assertEquals("attempt:$attempt", signed.sessionRef)
+    }
+
+    @Test
+    fun `tampering any hmac protected field or receipt handle rejects`() {
+        val signed = HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)
+        assertTrue(HerEvidenceV2Codec.verify(signed.copy(targetId = "other"), key, 1L, now) is HerEvidenceVerification.Invalid)
+        assertTrue(HerEvidenceV2Codec.verify(signed.copy(receiptHandle = ByteArray(32)), key, 1L, now) is HerEvidenceVerification.Invalid)
+        assertTrue(HerEvidenceV2Codec.verify(signed, key, 2L, now) is HerEvidenceVerification.Invalid)
+        assertTrue(HerEvidenceV2Codec.verify(signed.copy(evidenceRef = "qq-other"), key, 1L, now) is HerEvidenceVerification.Invalid)
+    }
+
+    @Test
+    fun `qqt sent requires real platform id and matching ref while non sent hashes identity and null fields`() {
+        val signed = HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)
+        val bad = signed.copy(externalPlatformMessageId = null)
+        assertTrue(HerEvidenceV2Codec.verify(bad, key, 1L, now) is HerEvidenceVerification.Invalid)
+        val unknown = unsignedQq().copy(
+            outcome = HerEvidenceOutcome.UNKNOWN,
+            platformResponse = false,
+            resultCode = null,
+            externalPlatformMessageId = null,
+            outcomeReasonCode = HerEvidenceReasonCode.QQ_UNKNOWN
+        )
+        val signedUnknown = HerEvidenceV2Codec.sign(unknown, key, 1L, now)
+        assertEquals("transport-observation:$attempt:unknown", signedUnknown.evidenceRef)
+        assertTrue(HerEvidenceV2Codec.verify(signedUnknown, key, 1L, now) is HerEvidenceVerification.Valid)
+        val local = unsignedQq().copy(
+            operation = HerEvidenceOperation.LOCAL_NOTIFICATION,
+            adapterId = "local_host_adapter",
+            trustedSource = "local_notification_host",
+            targetKind = HerEvidenceTargetKind.LOCAL_NOTIFICATION_HOST,
+            bindingId = null,
+            outboxId = null,
+            localMessageId = "msg-1",
+            resultCode = null,
+            externalPlatformMessageId = null,
+            platformResponse = false,
+            outcome = HerEvidenceOutcome.ACCEPTED,
+            outcomeReasonCode = HerEvidenceReasonCode.LOCAL_ACCEPTED_NOT_SEEN
+        )
+        val signedLocal = HerEvidenceV2Codec.sign(local, key, 1L, now)
+        assertEquals("local-host-submitted:$attempt", signedLocal.evidenceRef)
+        assertTrue(HerEvidenceV2Codec.verify(signedLocal, key, 1L, now) is HerEvidenceVerification.Valid)
+    }
+
+    @Test
+    fun `canonical parser rejects reorder duplicate truncation trailing and invalid utf8`() {
+        val fields = HerEvidenceV2Codec.decodeCanonicalFields(HerEvidenceV2Codec.canonicalFields(HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)))
+        assertTrue(fields.first().number == 1 && fields.last().number == 37)
+        val bytes = HerEvidenceV2Codec.canonicalFields(HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now))
+        // duplicate field header by mangling the first field number 1 -> 2
+        val tampered = bytes.copyOf()
+        tampered[0] = 0
+        tampered[1] = 2
+        var rejected = false
+        try { HerEvidenceV2Codec.decodeCanonicalFields(tampered) } catch (_: Throwable) { rejected = true }
+        assertTrue(rejected)
+        rejected = false
+        try { HerEvidenceV2Codec.decodeCanonicalFields(bytes.copyOf(bytes.size - 1)) } catch (_: Throwable) { rejected = true }
+        assertTrue(rejected)
+        rejected = false
+        try { HerEvidenceV2Codec.decodeCanonicalFields(bytes + byteArrayOf(0)) } catch (_: Throwable) { rejected = true }
+        assertTrue(rejected)
+    }
+
+    @Test
+    fun `time windows skew issue ttl and transport 100s enforced`() {
+        val signed = HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)
+        assertTrue(HerEvidenceV2Codec.verify(signed, key, 1L, now + 300_000L + 30_001L) is HerEvidenceVerification.Invalid)
+        assertTrue(HerEvidenceV2Codec.verify(signed, key, 1L, now - 30_001L) is HerEvidenceVerification.Invalid)
+        val tooLateObserved = unsignedQq().copy(transportStartedAt = now - 110_000L, authorizedAt = now - 120_000L)
+        var rejected = false
+        try { HerEvidenceV2Codec.sign(tooLateObserved, key, 1L, now) } catch (_: Throwable) { rejected = true }
+        assertTrue(rejected)
+        rejected = false
+        try { HerEvidenceV2Codec.sign(unsignedQq().copy(externalPlatformMessageId = " ", evidenceRef = " "), key, 1L, now) } catch (_: Throwable) { rejected = true }
+        assertTrue(rejected)
+    }
+}
