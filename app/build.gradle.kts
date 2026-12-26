@@ -6,8 +6,8 @@ import com.android.build.api.variant.FilterConfiguration
 import com.android.build.api.artifact.ScopedArtifact
 import com.android.build.api.variant.ScopedArtifacts
 import org.gradle.api.tasks.testing.Test
-import File
-import ToolProvider
+import java.io.File
+import javax.tools.ToolProvider
 import org.gradle.testing.jacoco.tasks.JacocoReport
 import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import java.util.UUID
