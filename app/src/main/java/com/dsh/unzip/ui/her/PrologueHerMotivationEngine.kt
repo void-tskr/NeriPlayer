@@ -1834,8 +1834,7 @@ internal object PrologueHerMotivationEngine {
         evidence: HerUnknownEvidence?,
         now: Long,
         actor: String,
-        reason: String,
-        preVerified: Boolean = false
+        reason: String
     ): Pair<HerState, Boolean> {
         val action = state.behavior.intents[actionId] ?: return state to false
         if (action.status != HER_ACTION_STATUS_UNKNOWN) return state to false
@@ -1862,7 +1861,7 @@ internal object PrologueHerMotivationEngine {
                 intents = state.behavior.intents + (actionId to action.copy(unknownGovernance = nextGov, updatedAt = now, revision = action.revision + 1))
             )) to true
         }
-        if (!preVerified && !isTrustedEvidenceForAction(evidence, action, now)) return state to false
+        if (!isTrustedEvidenceForAction(evidence, action, now)) return state to false
         val targetActionStatus = when (outcome) {
             HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED -> HER_ACTION_STATUS_COMPLETED
             HER_UNKNOWN_REVIEW_OUTCOME_FAILED -> HER_ACTION_STATUS_FAILED

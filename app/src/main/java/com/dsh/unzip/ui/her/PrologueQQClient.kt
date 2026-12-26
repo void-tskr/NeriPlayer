@@ -82,8 +82,8 @@ internal class PrologueQQClient(
 
     internal val apiBaseUrlForReceipt: String get() = apiBaseUrl
     internal val appSecretForReceipt: String get() = appSecret
-    internal suspend fun acquireAccessTokenForReceipt(): String? =
-        runCatching { acquireToken() }.getOrNull()
+    internal fun receiptTokenSource(): moe.ouom.neriplayer.receipt.HerQqTokenSource =
+        moe.ouom.neriplayer.receipt.HerQqTokenSource { force -> acquireToken(force) }
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)

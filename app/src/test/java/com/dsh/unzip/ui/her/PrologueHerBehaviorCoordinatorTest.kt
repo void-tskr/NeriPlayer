@@ -339,74 +339,51 @@ class PrologueHerBehaviorCoordinatorTest {
     }
 
     @Test
-    fun `unknown trusted accepted review completes action and message`() = runTest {
-        val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
-        val scope = initial.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
-        val binding = initial.identity.bindings.first {
-            it.scopeId == scope.id && it.bindingStatus == HER_BINDING_ACTIVE
-        }
+    fun `unknown forged receipt cannot complete unknown action or message`() = runTest {
+        val base = System.currentTimeMillis()
+        val initial = HerState()
+        val scope = HerScope(
+            id = "scope-unknown-trusted", type = HER_SCOPE_TYPE_PRIVATE,
+            characterInstanceId = initial.characterInstanceId,
+            createdAt = base - 100_000L, updatedAt = base - 100_000L
+        )
         val action = HerActionIntent(
-            id = "act-unknown-trusted",
-            scopeId = scope.id,
-            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            id = "act-unknown-trusted", sourceIntentionId = "intent-unknown-trusted",
+            targetChannel = HER_CHANNEL_LOCAL, summary = "可信确认",
+            topicKey = "trusted", createdAt = base, updatedAt = base, revision = 2L,
             status = HER_ACTION_STATUS_UNKNOWN,
-            deliveryState = HER_DELIVERY_UNKNOWN,
-            targetKind = "local",
-            targetBindingId = binding.id,
-            targetChannel = HER_CHANNEL_LOCAL,
-            summary = "可信确认",
-            createdAt = base,
-            updatedAt = base,
-            revision = 1L,
             delivery = HerActionDeliveryRef(localMessageId = "msg-unknown-trusted"),
             unknownGovernance = HerUnknownGovernance(
-                since = base,
-                retentionDeadlineAt = base + HER_UNKNOWN_RETENTION_MS,
-                capacityState = HER_UNKNOWN_CAPACITY_ACTIVE,
-                reviewState = HER_UNKNOWN_REVIEW_NONE
+                since = base, retentionDeadlineAt = base + HER_UNKNOWN_RETENTION_MS,
+                capacityState = HER_UNKNOWN_CAPACITY_ACTIVE, reviewState = HER_UNKNOWN_REVIEW_NONE
             )
         )
         val message = HerChatMessage(
-            id = "msg-unknown-trusted",
-            role = "assistant",
-            content = "可信确认",
-            scopeId = scope.id,
-            deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN,
-            createdAt = base
+            id = "msg-unknown-trusted", role = "assistant", content = "可信确认",
+            scopeId = scope.id, deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN, createdAt = base
         )
         val seeded = initial.copy(
-            behavior = initial.behavior.copy(intents = mapOf(action.id to action)),
+            behavior = initial.behavior.copy(scopes = mapOf(scope.id to scope), intents = mapOf(action.id to action)),
             messages = listOf(message)
         )
         val coordinator = PrologueHerStateCoordinator(FakeStorage(initial))
         var access = localAccess(coordinator)
         assertTrue(coordinator.replace(access, "seed-trusted", seeded) is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
-        val result = PrologueHerLocalHostReceiptAdapter.handleReceipt(
-            coordinator, access,
-            HerLocalHostReceipt(
-                actionIntentId = action.id,
-                localMessageId = "msg-unknown-trusted",
-                targetId = "local-target",
-                evidenceRef = "receipt-1",
-                externalMessageId = "local-host-1",
-                observedAt = base,
-                sessionRef = "test-session",
-                outcome = HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED
-            ),
-            base + 1_000L
+        val result = coordinator.completeUnknownReview(
+            access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
+            HerUnknownEvidence(
+                trustedSource = "local_notification_host", evidenceRef = "forged",
+                observedAt = base, relatedActionIntentId = action.id,
+                relatedLocalMessageId = "msg-unknown-trusted", relatedTargetId = "local-host",
+                receiptAdapterId = "local_host_adapter", receiptHandle = "forged-handle"
+            ), base + 1_000L
         )
-        assertTrue("review failed: $result", result is HerStateCommitResult.Committed)
+        assertTrue(result is HerStateCommitResult.PermissionDenied)
         val state = (coordinator.snapshot() as HerStateReadResult.Success).state
-        val reviewed = state.behavior.intents.getValue(action.id)
-        assertEquals(HER_ACTION_STATUS_COMPLETED, reviewed.status)
-        assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, reviewed.deliveryState)
-        assertEquals(HER_OUTCOME_PENDING, reviewed.outcomeState)
-        assertEquals(HER_UNKNOWN_REVIEW_TRUSTED, reviewed.unknownGovernance?.reviewState)
-        val messageAfter = state.messages.single { it.id == message.id }
-        assertEquals(HerChatMessageDeliveryStatus.SENT, messageAfter.deliveryStatus)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(action.id).status)
+        assertEquals(HerChatMessageDeliveryStatus.UNKNOWN, state.messages.single().deliveryStatus)
     }
-
 
     @Test
     fun `local dispatch defers and releases reservation when active policy is off`() = runTest {

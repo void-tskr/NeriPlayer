@@ -46,29 +46,80 @@ internal sealed interface HerStateCommitResult {
  * snapshots and commit ordering.
  */
 internal class PrologueHerStateCoordinator(
-    private val storage: HerStateStorage
+    private val storage: HerStateStorage,
+    internal val ticketStore: moe.ouom.neriplayer.receipt.HerDispatchTicketStore =
+        moe.ouom.neriplayer.receipt.HerDispatchTicketStore()
 ) {
     private val mutex = Mutex()
     private val samplePolicy = PrologueHerSamplePolicy()
-    private data class ReceiptTicketRecord(
-        val binding: moe.ouom.neriplayer.receipt.HerDispatchBinding,
+    private data class TicketPayload(
         val access: HerAccessContext,
         val kind: String
     )
-    private val pendingReceiptTickets = java.util.concurrent.ConcurrentHashMap<String, ReceiptTicketRecord>()
-    private val consumedReceiptTickets = java.util.concurrent.ConcurrentHashMap<String, ReceiptTicketRecord>()
-    @Volatile private var receiptVerifier: moe.ouom.neriplayer.receipt.HerReceiptVerifier? = null
 
-    internal fun installReceiptVerifier(verifier: moe.ouom.neriplayer.receipt.HerReceiptVerifier) {
-        receiptVerifier = verifier
-        PrologueHerReceiptBridge.install(verifier)
+    companion object {
+        private val productionPort = object : moe.ouom.neriplayer.receipt.HerTicketRedeemPort {
+            override suspend fun redeemDispatch(
+                ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
+            ): moe.ouom.neriplayer.receipt.HerDispatchBinding? {
+                val owner = ticket.issuer as? PrologueHerStateCoordinator ?: return null
+                return owner.redeemPrivate(ticket)
+            }
+
+            override suspend fun completeDispatch(
+                ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket,
+                outcome: moe.ouom.neriplayer.receipt.HerReceiptOutcome,
+                evidence: moe.ouom.neriplayer.receipt.HerReceiptEvidence?,
+                externalMessageId: String?,
+                error: String?,
+                retryAfterMs: Long?
+            ): Boolean {
+                val owner = ticket.issuer as? PrologueHerStateCoordinator ?: return false
+                return owner.completePrivate(ticket, outcome, evidence, externalMessageId, error, retryAfterMs)
+            }
+        }
+
+        /** Fixed production verifier/dispatcher; initialized once, never installed or replaced by business code. */
+        private val productionRuntime: moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? by lazy(
+            LazyThreadSafetyMode.SYNCHRONIZED
+        ) {
+            runCatching {
+                java.util.ServiceLoader.load(
+                    moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory::class.java
+                ).first().createProduction(productionPort)
+            }.getOrNull()
+        }
+
+        internal fun verifyProductionReceiptEvidence(
+            evidence: moe.ouom.neriplayer.receipt.HerReceiptEvidence?,
+            now: Long
+        ): Boolean {
+            val runtime = productionRuntime ?: return false
+            return runCatching { runtime.verify(evidence, now) }.getOrDefault(false)
+        }
+
+        internal suspend fun dispatchProductionQq(
+            ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
+        ): Boolean {
+            val runtime = productionRuntime ?: return false
+            return runCatching { runtime.dispatchQq(ticket) }.getOrDefault(false)
+        }
+
+        internal suspend fun dispatchProductionLocal(
+            ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
+        ): Boolean {
+            val runtime = productionRuntime ?: return false
+            return runCatching { runtime.dispatchLocal(ticket) }.getOrDefault(false)
+        }
     }
 
     internal suspend fun authorizeLocalReceiptTicket(
         access: HerAccessContext,
         intentId: String,
-        now: Long
+        now: Long,
+        hostContext: Context? = null
     ): moe.ouom.neriplayer.receipt.HerDispatchTicket? = mutex.withLock {
+        ticketStore.cleanupExpired()
         val current = state ?: return@withLock null
         managementAccessFailure(current, access, setOf(HER_ADMIN_MANAGE))?.let { return@withLock null }
         val action = current.behavior.intents[intentId] ?: return@withLock null
@@ -76,6 +127,9 @@ internal class PrologueHerStateCoordinator(
             return@withLock null
         }
         val localMessageId = action.delivery.localMessageId ?: return@withLock null
+        if (ticketStore.hasOutstanding { it.actionIntentId == action.id && it.targetKind == "local" }) {
+            return@withLock null
+        }
         val binding = moe.ouom.neriplayer.receipt.HerDispatchBinding(
             actionIntentId = action.id,
             outboxId = action.delivery.outboxId,
@@ -86,12 +140,10 @@ internal class PrologueHerStateCoordinator(
             content = action.generatedContent,
             targetKind = "local",
             notificationTitle = "Prologue",
-            notificationText = action.generatedContent
+            notificationText = action.generatedContent,
+            hostContext = hostContext
         )
-        val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
-        val token = "dispatch:" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
-        pendingReceiptTickets[token] = ReceiptTicketRecord(binding, access, "local")
-        moe.ouom.neriplayer.receipt.HerDispatchTicket(token)
+        ticketStore.issue(binding, TicketPayload(access, "local"), issuer = this)
     }
 
     internal suspend fun authorizeQqReceiptTicket(
@@ -101,12 +153,14 @@ internal class PrologueHerStateCoordinator(
         appId: String,
         appSecret: String,
         apiBaseUrl: String,
-        accessToken: String?
+        tokenSource: moe.ouom.neriplayer.receipt.HerQqTokenSource?
     ): moe.ouom.neriplayer.receipt.HerDispatchTicket? = mutex.withLock {
+        ticketStore.cleanupExpired()
         val current = state ?: return@withLock null
         managementAccessFailure(current, access, setOf(HER_ADMIN_MANAGE))?.let { return@withLock null }
         val record = current.qqOutbox.firstOrNull { it.id == outboxId } ?: return@withLock null
         if (record.status != HER_QQ_OUTBOX_STATUS_SENDING) return@withLock null
+        if (ticketStore.hasOutstanding { it.outboxId == record.id }) return@withLock null
         val actionId = record.sourceActionIntentId
         val action = actionId?.let { current.behavior.intents[it] }
         if (action != null && action.status !in setOf(
@@ -130,62 +184,222 @@ internal class PrologueHerStateCoordinator(
             appId = appId,
             appSecret = appSecret,
             apiBaseUrl = apiBaseUrl,
-            accessToken = accessToken
+            tokenSource = tokenSource
         )
-        val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
-        val token = "dispatch:" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
-        pendingReceiptTickets[token] = ReceiptTicketRecord(binding, access, "qq")
-        moe.ouom.neriplayer.receipt.HerDispatchTicket(token)
+        ticketStore.issue(binding, TicketPayload(access, "qq"), issuer = this)
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    internal fun receiptTicketPort(context: android.content.Context? = null): moe.ouom.neriplayer.receipt.HerTicketRedeemPort =
-        object : moe.ouom.neriplayer.receipt.HerTicketRedeemPort {
-            override suspend fun redeemDispatch(
-                ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
-            ): moe.ouom.neriplayer.receipt.HerDispatchBinding? {
-                val record = pendingReceiptTickets.remove(ticket.value) ?: return null
-                consumedReceiptTickets[ticket.value] = record
-                return record.binding.copy(hostContext = context)
-            }
+    internal suspend fun dispatchTrustedQq(
+        ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
+    ): Boolean = dispatchProductionQq(ticket)
 
-            override suspend fun completeDispatch(
-                ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket,
-                outcome: moe.ouom.neriplayer.receipt.HerReceiptOutcome,
-                evidence: moe.ouom.neriplayer.receipt.HerReceiptEvidence?,
-                externalMessageId: String?,
-                error: String?
-            ): Boolean {
-                val record = consumedReceiptTickets.remove(ticket.value) ?: return false
-                val now = System.currentTimeMillis()
-                if (record.kind == "qq" && evidence == null &&
-                    outcome == moe.ouom.neriplayer.receipt.HerReceiptOutcome.UNKNOWN
-                ) {
-                    return completeQqOutbox(
-                        access = record.access,
-                        id = record.binding.outboxId ?: return false,
-                        status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
-                        error = error ?: "trusted_transport_unknown"
-                    ) is HerStateCommitResult.Committed
-                }
+    internal suspend fun dispatchTrustedLocal(
+        ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
+    ): Boolean = dispatchProductionLocal(ticket)
+
+    /** High-level production dispatch: authorize, trust transport, fixed-port settlement. */
+    internal suspend fun dispatchLocalNotification(
+        access: HerAccessContext,
+        intentId: String,
+        now: Long,
+        hostContext: Context?
+    ): Boolean {
+        val ticket = authorizeLocalReceiptTicket(access, intentId, now, hostContext) ?: return false
+        return dispatchTrustedLocal(ticket)
+    }
+
+    internal suspend fun dispatchQqOutbox(
+        access: HerAccessContext,
+        outboxId: String,
+        now: Long,
+        appId: String,
+        appSecret: String,
+        apiBaseUrl: String,
+        tokenSource: moe.ouom.neriplayer.receipt.HerQqTokenSource?
+    ): Boolean {
+        val ticket = authorizeQqReceiptTicket(
+            access, outboxId, now, appId, appSecret, apiBaseUrl, tokenSource
+        ) ?: return false
+        return dispatchTrustedQq(ticket)
+    }
+
+    private fun validateBindingAgainstState(
+        current: HerState,
+        binding: moe.ouom.neriplayer.receipt.HerDispatchBinding,
+        kind: String
+    ): Boolean {
+        if (binding.targetId.isBlank()) return false
+        if (kind == "local" && binding.scopeId.isBlank()) return false
+        if (kind == "local") {
+            val action = current.behavior.intents[binding.actionIntentId] ?: return false
+            if (action.targetChannel != HER_CHANNEL_LOCAL) return false
+            if (action.status != HER_ACTION_STATUS_PROCESSING) return false
+            if (action.scopeId != binding.scopeId || action.revision != binding.dispatchRevision) return false
+            if (action.generatedContent != binding.content) return false
+            if (action.delivery.outboxId != binding.outboxId) return false
+            if (action.delivery.localMessageId != binding.localMessageId) return false
+            val expectedTarget = action.targetBindingId.ifBlank { "local-host" }
+            if (expectedTarget != binding.targetId) return false
+            val message = current.messages.firstOrNull { it.id == binding.localMessageId } ?: return false
+            if (message.scopeId != binding.scopeId) return false
+            if (message.sourceActionIntentId != null && message.sourceActionIntentId != action.id) return false
+            return true
+        }
+        if (kind != "qq") return false
+        val record = current.qqOutbox.firstOrNull { it.id == binding.outboxId } ?: return false
+        if (record.status != HER_QQ_OUTBOX_STATUS_SENDING) return false
+        if (record.targetId != binding.targetId) return false
+        if (record.localMessageId != binding.localMessageId) return false
+        if (record.content != binding.content || binding.content.isBlank()) return false
+        if ((if (record.targetKind == HER_QQ_KIND_GROUP) "group" else "private") != binding.targetKind) return false
+        if (record.replyToMsgId != binding.replyToMsgId) return false
+        if (record.messageSeq != binding.messageSeq) return false
+        val actionId = record.sourceActionIntentId
+        if (actionId == null) {
+            if (binding.actionIntentId != "legacy:${record.id}") return false
+            if (binding.scopeId.isNotBlank()) return false
+            if (binding.dispatchRevision != record.attempts.toLong()) return false
+            return true
+        }
+        if (binding.actionIntentId != actionId) return false
+        val action = current.behavior.intents[actionId] ?: return false
+        if (action.status !in setOf(
+                HER_ACTION_STATUS_SUBMITTED, HER_ACTION_STATUS_QUEUED, HER_ACTION_STATUS_PROCESSING
+            )
+        ) return false
+        if (action.scopeId != binding.scopeId || action.revision != binding.dispatchRevision) return false
+        if (action.delivery.outboxId != record.id) return false
+        if (action.delivery.localMessageId != record.localMessageId) return false
+        val message = record.localMessageId?.let { id -> current.messages.firstOrNull { it.id == id } }
+        if (record.localMessageId != null) {
+            if (message == null) return false
+            if (message.scopeId != binding.scopeId) return false
+        }
+        return true
+    }
+
+    private fun pruneIneligibleTickets(current: HerState) {
+        ticketStore.revokePending { binding ->
+            val kind = when (binding.targetKind) {
+                "local" -> "local"
+                "private", "group" -> "qq"
+                else -> return@revokePending true
+            }
+            !validateBindingAgainstState(current, binding, kind)
+        }
+    }
+
+    private suspend fun redeemPrivate(
+        ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
+    ): moe.ouom.neriplayer.receipt.HerDispatchBinding? = mutex.withLock {
+        val current = state ?: return@withLock null
+        val redeemed = ticketStore.redeem(ticket) { binding, raw ->
+            val payload = raw as? TicketPayload ?: return@redeem false
+            managementAccessFailure(current, payload.access, setOf(HER_ADMIN_MANAGE)) == null &&
+                validateBindingAgainstState(current, binding, payload.kind)
+        } ?: return@withLock null
+        return@withLock redeemed.binding
+    }
+
+    private fun evidenceMatchesBinding(
+        evidence: moe.ouom.neriplayer.receipt.HerReceiptEvidence,
+        binding: moe.ouom.neriplayer.receipt.HerDispatchBinding,
+        expectedAdapter: String,
+        expectedSource: String
+    ): Boolean {
+        if (evidence.receiptAdapterId != expectedAdapter) return false
+        if (evidence.trustedSource != expectedSource) return false
+        if (evidence.relatedActionIntentId != binding.actionIntentId) return false
+        if (evidence.relatedTargetId != binding.targetId) return false
+        if (evidence.relatedOutboxId != binding.outboxId) return false
+        if (evidence.relatedLocalMessageId != binding.localMessageId) return false
+        if (evidence.sessionRef != "trusted:${binding.scopeId}:${binding.dispatchRevision}") return false
+        return true
+    }
+
+    private suspend fun completePrivate(
+        ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket,
+        outcome: moe.ouom.neriplayer.receipt.HerReceiptOutcome,
+        evidence: moe.ouom.neriplayer.receipt.HerReceiptEvidence?,
+        externalMessageId: String?,
+        error: String?,
+        retryAfterMs: Long?
+    ): Boolean {
+        val redeemed = ticketStore.takeConsumed(ticket) ?: return false
+        val payload = redeemed.payload as? TicketPayload ?: return false
+        val binding = redeemed.binding
+        val now = System.currentTimeMillis()
+        if (payload.kind == "local") {
+            if (outcome == moe.ouom.neriplayer.receipt.HerReceiptOutcome.REJECTED) {
+                return completeLocalMotivationNotification(
+                    access = payload.access,
+                    intentId = binding.actionIntentId,
+                    accepted = false,
+                    detail = "trusted_host_rejected",
+                    now = now
+                ) is HerStateCommitResult.Committed
+            }
+            if (outcome != moe.ouom.neriplayer.receipt.HerReceiptOutcome.ACCEPTED) return false
+            if (evidence == null) return false
+            if (!verifyProductionReceiptEvidence(evidence, now)) return false
+            if (!evidenceMatchesBinding(evidence, binding, "local_host_adapter", "local_notification_host")) {
+                return false
+            }
+            if (evidence.externalMessageId != null) return false
+            if (evidence.evidenceRef.isBlank()) return false
+            return completeLocalMotivationNotification(
+                access = payload.access,
+                intentId = binding.actionIntentId,
+                accepted = true,
+                detail = "trusted_host_accepted",
+                now = now
+            ) is HerStateCommitResult.Committed
+        }
+        if (payload.kind != "qq") return false
+        val outboxId = binding.outboxId ?: return false
+        when (outcome) {
+            moe.ouom.neriplayer.receipt.HerReceiptOutcome.UNKNOWN -> {
+                if (evidence != null) return false
+                return completeQqOutbox(
+                    access = payload.access,
+                    id = outboxId,
+                    status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
+                    error = error ?: "trusted_transport_unknown"
+                ) is HerStateCommitResult.Committed
+            }
+            moe.ouom.neriplayer.receipt.HerReceiptOutcome.RETRYABLE -> {
+                if (evidence != null) return false
+                return completeQqOutbox(
+                    access = payload.access,
+                    id = outboxId,
+                    status = HER_QQ_OUTBOX_STATUS_RETRYABLE,
+                    error = error ?: "trusted_transport_retryable",
+                    retryAfterMs = retryAfterMs
+                ) is HerStateCommitResult.Committed
+            }
+            moe.ouom.neriplayer.receipt.HerReceiptOutcome.FAILED -> {
+                if (evidence != null) return false
+                val current = snapshot().let { (it as? HerStateReadResult.Success)?.state }
+                    ?: return false
+                val action = binding.actionIntentId.takeUnless { it.startsWith("legacy:") }
+                    ?.let { current.behavior.intents[it] }
+                if (action?.status == HER_ACTION_STATUS_UNKNOWN) return false
+                return completeQqOutbox(
+                    access = payload.access,
+                    id = outboxId,
+                    status = HER_QQ_OUTBOX_STATUS_FAILED,
+                    error = error ?: "trusted_transport_failed"
+                ) is HerStateCommitResult.Committed
+            }
+            moe.ouom.neriplayer.receipt.HerReceiptOutcome.SENT -> {
                 if (evidence == null) return false
-                val verifier = receiptVerifier ?: return false
-                if (!verifier.verify(evidence, now)) return false
-                if (evidence.relatedActionIntentId != record.binding.actionIntentId ||
-                    evidence.relatedTargetId != record.binding.targetId
+                val id = externalMessageId?.takeIf { it.isNotBlank() } ?: return false
+                if (id != evidence.externalMessageId || id != evidence.evidenceRef) return false
+                if (!verifyProductionReceiptEvidence(evidence, now)) return false
+                if (!evidenceMatchesBinding(
+                        evidence, binding, "qq_gateway_adapter", "qq_platform_receipt"
+                    )
                 ) return false
-                if (record.kind == "local") {
-                    if (outcome != moe.ouom.neriplayer.receipt.HerReceiptOutcome.ACCEPTED) return false
-                    if (evidence.relatedLocalMessageId != record.binding.localMessageId) return false
-                    return completeLocalMotivationNotification(
-                        access = record.access,
-                        intentId = record.binding.actionIntentId,
-                        accepted = true,
-                        detail = "trusted_host_accepted",
-                        now = now
-                    ) is HerStateCommitResult.Committed
-                }
-                if (evidence.relatedOutboxId != record.binding.outboxId) return false
                 val mapped = HerUnknownEvidence(
                     trustedSource = evidence.trustedSource,
                     externalMessageId = evidence.externalMessageId,
@@ -199,34 +413,31 @@ internal class PrologueHerStateCoordinator(
                     receiptAdapterId = evidence.receiptAdapterId,
                     receiptHandle = evidence.receiptHandle
                 )
-                val outboxStatus = if (outcome == moe.ouom.neriplayer.receipt.HerReceiptOutcome.SENT) {
-                    HER_QQ_OUTBOX_STATUS_SENT
-                } else {
-                    HER_QQ_OUTBOX_STATUS_FAILED
-                }
-                val currentAction = snapshot().let { (it as? HerStateReadResult.Success)?.state }
-                    ?.behavior?.intents?.get(record.binding.actionIntentId)
-                return if (currentAction?.status == HER_ACTION_STATUS_UNKNOWN) {
-                    completeUnknownReview(
-                        access = record.access,
-                        intentId = record.binding.actionIntentId,
-                        outcome = if (outcome == moe.ouom.neriplayer.receipt.HerReceiptOutcome.SENT)
-                            HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED else HER_UNKNOWN_REVIEW_OUTCOME_FAILED,
+                val current = snapshot().let { (it as? HerStateReadResult.Success)?.state }
+                    ?: return false
+                val action = binding.actionIntentId.takeUnless { it.startsWith("legacy:") }
+                    ?.let { current.behavior.intents[it] }
+                if (action?.status == HER_ACTION_STATUS_UNKNOWN) {
+                    return completeUnknownReview(
+                        access = payload.access,
+                        intentId = action.id,
+                        outcome = HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
                         evidence = mapped,
-                        now = now,
-                        preVerified = true
-                    ) is HerStateCommitResult.Committed
-                } else {
-                    completeQqOutbox(
-                        access = record.access,
-                        id = record.binding.outboxId ?: return false,
-                        status = outboxStatus,
-                        externalMessageId = externalMessageId,
-                        error = error
+                        now = now
                     ) is HerStateCommitResult.Committed
                 }
+                return completeQqOutbox(
+                    access = payload.access,
+                    id = outboxId,
+                    status = HER_QQ_OUTBOX_STATUS_SENT,
+                    externalMessageId = id,
+                    error = error
+                ) is HerStateCommitResult.Committed
             }
+            else -> return false
         }
+    }
+
     @Volatile private var state: HerState? = null
     @Volatile private var loadResult: HerStateReadResult? = null
     @Volatile private var loaded = false
@@ -283,6 +494,7 @@ internal class PrologueHerStateCoordinator(
         }
         state = next
         loadResult = HerStateReadResult.Success(next)
+        pruneIneligibleTickets(next)
         HerStateCommitResult.Committed(next, next.stateRevision)
     }
 
@@ -3382,8 +3594,7 @@ internal class PrologueHerStateCoordinator(
         intentId: String,
         outcome: String,
         evidence: HerUnknownEvidence?,
-        now: Long,
-        preVerified: Boolean = false
+        now: Long
     ): HerStateCommitResult = updateInternalDecision(
         access = access,
         reason = "unknown.review.complete",
@@ -3421,7 +3632,7 @@ internal class PrologueHerStateCoordinator(
             )) to HerStateCommitResult.PermissionDenied("unknown_receipt_rejected_archived")
         } else if (action.status != HER_ACTION_STATUS_UNKNOWN) {
             state to HerStateCommitResult.PermissionDenied("unknown_action_not_unknown")
-        } else if (!preVerified && outcome != HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED &&
+        } else if (outcome != HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED &&
             !PrologueHerMotivationEngine.isTrustedEvidenceForAction(evidence, action, now)
         ) {
             val gov = action.unknownGovernance
@@ -3454,8 +3665,7 @@ internal class PrologueHerStateCoordinator(
                 evidence = evidence,
                 now = now,
                 actor = actor,
-                reason = outcome.lowercase(),
-                preVerified = preVerified
+                reason = outcome.lowercase()
             )
             if (!changed) {
                 state to HerStateCommitResult.PermissionDenied("unknown_review_rejected")

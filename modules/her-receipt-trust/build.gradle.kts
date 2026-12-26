@@ -1,9 +1,14 @@
 plugins {
     id("build-logic.android.feature-library")
 }
+
 android {
     namespace = "moe.ouom.neriplayer.receipt.trust"
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
+
 dependencies {
     implementation(project(":her-receipt-contract"))
     implementation(libs.okhttp)
@@ -11,4 +16,5 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.mockwebserver)
+    testImplementation(libs.robolectric)
 }

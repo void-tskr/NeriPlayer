@@ -13,10 +13,8 @@ internal object PrologueHerMotivationRuntime {
         access: HerAccessContext,
         aiConfigured: Boolean,
         generate: suspend (HerState, HerActionIntent) -> String,
-        publishLocal: (String, String) -> Boolean,
         clock: () -> Long = { System.currentTimeMillis() },
-        receiptRuntime: moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? = null,
-        receiptPort: moe.ouom.neriplayer.receipt.HerTicketRedeemPort? = null
+        localHostContext: android.content.Context? = null
     ) {
         // Real Service Runtime entry: recover local PROCESSING from a previous process before
         // any model generation or local dispatch is attempted.
@@ -110,12 +108,12 @@ internal object PrologueHerMotivationRuntime {
         if (local != null) {
             when (coordinator.beginLocalMotivationDispatch(access, local.id, clock())) {
                 HerBehaviorDispatchGate.Started -> {
-                    val runtime = receiptRuntime
-                    val port = receiptPort
-                    if (runtime != null && port != null) {
-                        val ticket = coordinator.authorizeLocalReceiptTicket(access, local.id, clock())
-                        if (ticket != null) runtime.dispatchLocal(ticket, port)
-                    }
+                    coordinator.dispatchLocalNotification(
+                        access = access,
+                        intentId = local.id,
+                        now = clock(),
+                        hostContext = localHostContext
+                    )
                 }
                 else -> Unit
             }

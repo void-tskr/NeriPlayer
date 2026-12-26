@@ -1,12 +1,20 @@
 package moe.ouom.neriplayer.receipt.trust
 
+import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-import kotlinx.coroutines.Dispatchers
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import moe.ouom.neriplayer.receipt.HerDispatchBinding
 import moe.ouom.neriplayer.receipt.HerDispatchTicket
 import moe.ouom.neriplayer.receipt.HerReceiptEvidence
@@ -14,25 +22,34 @@ import moe.ouom.neriplayer.receipt.HerReceiptOutcome
 import moe.ouom.neriplayer.receipt.HerTicketRedeemPort
 import moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime
 import moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 /**
  * Trust-module implementation. The HMAC key, signing function, HTTP/notification
  * transport calls and Evidence construction are private to this module. App code
- * can only request a dispatch with a Coordinator ticket; it cannot submit a
- * receipt/result object and have it signed.
+ * only requests dispatch with a Coordinator ticket; the port is fixed at creation
+ * by the app's production bridge, never supplied by a caller per operation.
  */
 class TrustedReceiptRuntime internal constructor(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build(),
-    private val notificationSink: (HerDispatchBinding) -> Boolean = { false }
+    private val port: HerTicketRedeemPort,
+    private val notificationSink: ((HerDispatchBinding) -> Boolean)? = null
 ) : HerTrustedReceiptRuntime {
     private val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
+    private data class QqResult(
+        val outcome: HerReceiptOutcome,
+        val externalId: String? = null,
+        val detail: String? = null,
+        val retryAfterMs: Long? = null
+    )
 
     override fun verify(evidence: HerReceiptEvidence?, now: Long): Boolean {
         if (evidence == null) return false
@@ -43,38 +60,52 @@ class TrustedReceiptRuntime internal constructor(
         if (evidence.relatedTargetId.isNullOrBlank()) return false
         if (!validTime(evidence.observedAt, now)) return false
         val handle = evidence.receiptHandle ?: return false
-        val expected = sign(evidence)
-        return MessageDigest.isEqual(handle.toByteArray(), expected.toByteArray())
+        return MessageDigest.isEqual(handle.toByteArray(), sign(evidence).toByteArray())
     }
 
-    override suspend fun dispatchQq(ticket: HerDispatchTicket, port: HerTicketRedeemPort): Boolean {
+    override suspend fun dispatchQq(ticket: HerDispatchTicket): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
         val result = sendQq(binding)
-        val success = result.first in setOf("SENT", "FAILED")
-        if (!success) {
-            port.completeDispatch(ticket, HerReceiptOutcome.UNKNOWN, null, result.second, result.third)
-            return false
+        if (result.outcome == HerReceiptOutcome.SENT) {
+            val id = result.externalId?.takeIf { it.isNotBlank() } ?: return false
+            val evidence = issue(
+                adapterId = QQ_ADAPTER,
+                trustedSource = "qq_platform_receipt",
+                externalMessageId = id,
+                evidenceRef = id,
+                observedAt = System.currentTimeMillis(),
+                binding = binding,
+                now = System.currentTimeMillis()
+            ) ?: return false
+            return port.completeDispatch(
+                ticket, result.outcome, evidence, id, result.detail, result.retryAfterMs
+            )
         }
-        val evidence = issue(
-            adapterId = QQ_ADAPTER,
-            trustedSource = "qq_platform_receipt",
-            externalMessageId = result.second,
-            evidenceRef = result.second ?: "qq-receipt-${ticket.value.take(12)}",
-            observedAt = System.currentTimeMillis(),
-            binding = binding,
-            now = System.currentTimeMillis()
+        return port.completeDispatch(
+            ticket, result.outcome, null, result.externalId, result.detail, result.retryAfterMs
         )
-        val outcome = if (result.first == "SENT") HerReceiptOutcome.SENT else HerReceiptOutcome.FAILED
-        return port.completeDispatch(ticket, outcome, evidence, result.second, result.third)
     }
 
-    override suspend fun dispatchLocal(ticket: HerDispatchTicket, port: HerTicketRedeemPort): Boolean {
+    override suspend fun dispatchLocal(ticket: HerDispatchTicket): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
-        val accepted = runCatching {
-            val context = binding.hostContext
-            if (context != null) {
+        currentCoroutineContext().ensureActive()
+        val rejected: String?
+        val submitted: Boolean
+        try {
+            submitted = if (notificationSink != null) {
+                notificationSink.invoke(binding)
+            } else {
+                val context = binding.hostContext ?: return false.also {
+                    port.completeDispatch(
+                        ticket, HerReceiptOutcome.UNKNOWN, null, null, "local_host_context_missing"
+                    )
+                }
                 val manager = context.getSystemService(android.app.NotificationManager::class.java)
-                    ?: return@runCatching false
+                    ?: return false.also {
+                        port.completeDispatch(
+                            ticket, HerReceiptOutcome.UNKNOWN, null, null, "local_host_manager_missing"
+                        )
+                    }
                 val channelId = "prologue_her_messages"
                 manager.createNotificationChannel(
                     android.app.NotificationChannel(
@@ -88,19 +119,32 @@ class TrustedReceiptRuntime internal constructor(
                     .build()
                 manager.notify((binding.localMessageId ?: binding.actionIntentId).hashCode(), notification)
                 true
-            } else {
-                notificationSink(binding)
             }
-        }.getOrDefault(false)
-        if (!accepted) {
-            port.completeDispatch(ticket, HerReceiptOutcome.UNKNOWN, null, null, "local_host_not_accepted")
+            rejected = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SecurityException) {
+            port.completeDispatch(
+                ticket, HerReceiptOutcome.REJECTED, null, null,
+                e.message ?: "local_host_permission_denied"
+            )
+            return false
+        } catch (e: Throwable) {
+            port.completeDispatch(
+                ticket, HerReceiptOutcome.UNKNOWN, null, null,
+                e.message ?: "local_host_exception"
+            )
+            return false
+        }
+        if (!submitted) {
+            port.completeDispatch(ticket, HerReceiptOutcome.REJECTED, null, null, "local_host_not_accepted")
             return false
         }
         val evidence = issue(
             adapterId = LOCAL_ADAPTER,
             trustedSource = "local_notification_host",
             externalMessageId = null,
-            evidenceRef = "local-host:${binding.localMessageId ?: binding.actionIntentId}",
+            evidenceRef = "local-host-submitted:${binding.localMessageId ?: binding.actionIntentId}",
             observedAt = System.currentTimeMillis(),
             binding = binding,
             now = System.currentTimeMillis()
@@ -108,54 +152,140 @@ class TrustedReceiptRuntime internal constructor(
         return port.completeDispatch(ticket, HerReceiptOutcome.ACCEPTED, evidence, null, null)
     }
 
-    private suspend fun sendQq(binding: HerDispatchBinding): Triple<String, String?, String?> =
-        withContext(Dispatchers.IO) {
-            if (binding.appId.isBlank() || binding.targetId.isBlank() ||
-                (binding.accessToken.isNullOrBlank() && binding.appSecret.isBlank())
-            ) {
-                return@withContext Triple("FAILED", null, "missing QQ credentials or target")
-            }
-            val token = binding.accessToken?.takeIf { it.isNotBlank() } ?: fetchToken(binding)
-                ?: return@withContext Triple("UNKNOWN", null, "token unavailable")
-            val path = if (binding.targetKind == "group") "/v2/groups/${binding.targetId}/messages"
-            else "/v2/users/${binding.targetId}/messages"
-            val body = JSONObject()
-                .put("content", binding.content)
-                .put("msg_type", 0)
-                .put("msg_seq", binding.messageSeq)
-                .apply { binding.replyToMsgId?.takeIf { it.isNotBlank() }?.let { put("msg_id", it) } }
-                .toString()
-            val request = Request.Builder()
-                .url(binding.apiBaseUrl.trimEnd('/') + path)
-                .header("Authorization", "QQBot $token")
-                .post(body.toRequestBody("application/json".toMediaType()))
-                .build()
-            val response = runCatching { http.newCall(request).execute() }.getOrNull()
-                ?: return@withContext Triple("UNKNOWN", null, "transport exception")
-            response.use {
-                val text = it.body?.string().orEmpty()
-                if (!it.isSuccessful) {
-                    return@withContext Triple("FAILED", null, "http ${it.code}: ${text.take(200)}")
-                }
-                val id = runCatching { JSONObject(text).optString("id") }.getOrNull()?.takeIf { v -> v.isNotBlank() }
-                return@withContext Triple("SENT", id, null)
+    private suspend fun sendQq(binding: HerDispatchBinding): QqResult {
+        if (binding.appId.isBlank() || binding.targetId.isBlank() ||
+            (binding.appSecret.isBlank() && binding.tokenSource == null)
+        ) {
+            return QqResult(HerReceiptOutcome.FAILED, detail = "missing QQ credentials or target")
+        }
+        if (binding.content.isBlank()) {
+            return QqResult(HerReceiptOutcome.FAILED, detail = "invalid QQ message")
+        }
+        val token = acquireToken(binding, force = false)
+            ?: return QqResult(HerReceiptOutcome.RETRYABLE, detail = "token unavailable")
+        var first: Response = try {
+            execute(buildSendRequest(binding, token))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            return QqResult(HerReceiptOutcome.UNKNOWN, detail = e.message ?: "transport exception")
+        } catch (e: Throwable) {
+            currentCoroutineContext().ensureActive()
+            return QqResult(HerReceiptOutcome.UNKNOWN, detail = e.message ?: "transport exception")
+        }
+        var response = first
+        if (response.code == 401) {
+            response.close()
+            val refreshed = acquireToken(binding, force = true)
+                ?: return QqResult(HerReceiptOutcome.RETRYABLE, detail = "token refresh failed")
+            response = try {
+                execute(buildSendRequest(binding, refreshed))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                return QqResult(HerReceiptOutcome.UNKNOWN, detail = e.message ?: "retry transport exception")
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
+                return QqResult(HerReceiptOutcome.UNKNOWN, detail = e.message ?: "retry transport exception")
             }
         }
+        response.use { res ->
+            currentCoroutineContext().ensureActive()
+            val code = res.code
+            val text = runCatching { withContext(Dispatchers.IO) { res.body?.string().orEmpty() } }
+                .getOrDefault("")
+            if (code in 200..299) {
+                val id = runCatching { JSONObject(text).optString("id") }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return QqResult(HerReceiptOutcome.UNKNOWN, detail = "response missing id")
+                return QqResult(HerReceiptOutcome.SENT, externalId = id)
+            }
+            if (code == 429 || code >= 500) {
+                val retryAfter = res.header("Retry-After")?.trim()?.toLongOrNull()
+                    ?.coerceAtLeast(0L)?.times(1000L)
+                return QqResult(
+                    HerReceiptOutcome.RETRYABLE,
+                    detail = "http $code: ${text.take(160)}",
+                    retryAfterMs = retryAfter
+                )
+            }
+            if (code == 401) {
+                return QqResult(HerReceiptOutcome.FAILED, detail = "unauthorized after token refresh")
+            }
+            return QqResult(HerReceiptOutcome.FAILED, detail = "http $code: ${text.take(160)}")
+        }
+    }
 
-    private fun fetchToken(binding: HerDispatchBinding): String? = runCatching {
+    private fun buildSendRequest(binding: HerDispatchBinding, token: String): Request {
+        val path = if (binding.targetKind == "group") "/v2/groups/${binding.targetId}/messages"
+        else "/v2/users/${binding.targetId}/messages"
+        val body = JSONObject()
+            .put("content", binding.content)
+            .put("msg_type", 0)
+            .put("msg_seq", binding.messageSeq)
+            .apply { binding.replyToMsgId?.takeIf { it.isNotBlank() }?.let { put("msg_id", it) } }
+            .toString()
+        return Request.Builder()
+            .url(binding.apiBaseUrl.trimEnd('/') + path)
+            .header("Authorization", "QQBot $token")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+    }
+
+    private suspend fun acquireToken(binding: HerDispatchBinding, force: Boolean): String? {
+        currentCoroutineContext().ensureActive()
+        binding.tokenSource?.let { source ->
+            val value = try {
+                source.token(force)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (!value.isNullOrBlank()) return value
+        }
+        return fetchToken(binding, force)
+    }
+
+    private suspend fun fetchToken(binding: HerDispatchBinding, force: Boolean): String? {
         val body = JSONObject()
             .put("appId", binding.appId)
             .put("clientSecret", binding.appSecret)
             .toString()
         val request = Request.Builder()
-            .url("https://bots.qq.com/app/getAppAccessToken")
+            .url(binding.apiBaseUrl.trimEnd('/') + "/app/getAppAccessToken")
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
-            JSONObject(response.body?.string().orEmpty()).optString("access_token").takeIf { it.isNotBlank() }
+        return try {
+            val response = execute(request)
+            response.use { res ->
+                if (!res.isSuccessful) return null
+                val json = JSONObject(res.body?.string().orEmpty())
+                if (json.optInt("code", 0) != 0) return null
+                json.optString("access_token").takeIf { it.isNotBlank() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            currentCoroutineContext().ensureActive()
+            null
         }
-    }.getOrNull()
+    }
+
+    private suspend fun execute(request: Request): Response =
+        suspendCancellableCoroutine { continuation ->
+            val call = http.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    if (continuation.isActive) continuation.resume(response)
+                    else response.close()
+                }
+            })
+        }
 
     private fun issue(
         adapterId: String,
@@ -168,6 +298,10 @@ class TrustedReceiptRuntime internal constructor(
     ): HerReceiptEvidence? {
         if (adapterId !in activeAdapters) return null
         if (!validTime(observedAt, now)) return null
+        if (evidenceRef.isBlank()) return null
+        if (adapterId == QQ_ADAPTER && (externalMessageId.isNullOrBlank() || evidenceRef != externalMessageId)) {
+            return null
+        }
         val unsigned = HerReceiptEvidence(
             trustedSource = trustedSource,
             externalMessageId = externalMessageId,
@@ -205,18 +339,16 @@ class TrustedReceiptRuntime internal constructor(
         internal const val LOCAL_ADAPTER = "local_host_adapter"
         private val activeAdapters = mutableSetOf(QQ_ADAPTER, LOCAL_ADAPTER)
         private val allowedSources = mapOf(
-            QQ_ADAPTER to setOf("qq_platform", "qq_platform_receipt"),
-            LOCAL_ADAPTER to setOf("local_notification_host", "controlled_adapter")
+            QQ_ADAPTER to setOf("qq_platform_receipt"),
+            LOCAL_ADAPTER to setOf("local_notification_host")
         )
         internal fun revoke(adapterId: String) { activeAdapters.remove(adapterId) }
         internal fun restore(adapterId: String) { activeAdapters.add(adapterId) }
-        fun createProduction(notificationSink: (HerDispatchBinding) -> Boolean): HerTrustedReceiptRuntime =
-            TrustedReceiptRuntime(notificationSink = notificationSink)
     }
 }
 
-/** Creates a fresh runtime/key per call; a business-created runtime can never verify under the Service runtime key. */
+/** Each factory call creates an isolated runtime/key; only the app's fixed bridge holds the production instance. */
 class TrustedReceiptRuntimeFactoryProvider : HerTrustedReceiptRuntimeFactory {
-    override fun create(notificationSink: (HerDispatchBinding) -> Boolean): HerTrustedReceiptRuntime =
-        TrustedReceiptRuntime(notificationSink = notificationSink)
+    override fun createProduction(port: HerTicketRedeemPort): HerTrustedReceiptRuntime =
+        TrustedReceiptRuntime(port = port)
 }

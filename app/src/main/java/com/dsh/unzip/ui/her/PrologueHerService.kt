@@ -39,13 +39,6 @@ import java.util.concurrent.ConcurrentHashMap
 class PrologueHerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val coordinator by lazy { PrologueHerRuntime.coordinator(this) }
-    private val trustedReceiptRuntime by lazy {
-        val runtime = java.util.ServiceLoader.load(
-            moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory::class.java
-        ).first().create { false }
-        coordinator.installReceiptVerifier(runtime)
-        runtime
-    }
     private val scopeResolver by lazy { PrologueHerScopeResolver(coordinator) }
     private val memoryManager by lazy { PrologueHerRuntime.memoryManager(this) }
     private val qqClients = PrologueHerQqClientManager<PrologueQQClient>()
@@ -980,34 +973,39 @@ class PrologueHerService : Service() {
         val client = qqClients.current
         val secrets = PrologueHerStore.loadSecrets(this)
         val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
-        val token = client?.acquireAccessTokenForReceipt()
-        val ticket = coordinator.authorizeQqReceiptTicket(
+        val dispatched = coordinator.dispatchQqOutbox(
             access = access,
             outboxId = id,
             now = System.currentTimeMillis(),
             appId = state?.settings?.qq?.appId.orEmpty(),
             appSecret = secrets.qqAppSecret.ifBlank { client?.appSecretForReceipt.orEmpty() },
             apiBaseUrl = client?.apiBaseUrlForReceipt ?: "https://api.bot.qq.com",
-            accessToken = token
+            tokenSource = client?.receiptTokenSource()
         )
-        val completed = if (ticket == null) {
-            HerStateCommitResult.PermissionDenied("qq_dispatch_ticket_denied")
+        val finalState = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+        val outbox = finalState?.qqOutbox?.firstOrNull { it.id == id }
+        val completed = if (dispatched) {
+            HerStateCommitResult.Committed(finalState!!, finalState.stateRevision)
         } else {
-            val ok = trustedReceiptRuntime.dispatchQq(ticket, coordinator.receiptTicketPort(applicationContext))
-            val finalStatus = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
-                ?.qqOutbox?.firstOrNull { it.id == id }?.status
-            if (ok) HerStateCommitResult.Committed(
-                (coordinator.snapshot() as HerStateReadResult.Success).state,
-                (coordinator.snapshot() as HerStateReadResult.Success).state.stateRevision
-            ) else HerStateCommitResult.PermissionDenied("qq_dispatch_result:${finalStatus ?: "unknown"}")
+            HerStateCommitResult.PermissionDenied("qq_dispatch_result:${outbox?.status ?: "unknown"}")
         }
-        val status = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
-            ?.qqOutbox?.firstOrNull { it.id == id }?.status ?: HER_QQ_OUTBOX_STATUS_UNKNOWN
+        val status = outbox?.status ?: HER_QQ_OUTBOX_STATUS_UNKNOWN
+        val now = System.currentTimeMillis()
         val result = when (status) {
-            HER_QQ_OUTBOX_STATUS_SENT -> QqSendResult(QqSendOutcome.SENT, messageId = (coordinator.snapshot() as HerStateReadResult.Success).state.qqOutbox.first { it.id == id }.externalMessageId)
-            HER_QQ_OUTBOX_STATUS_RETRYABLE -> QqSendResult(QqSendOutcome.RETRYABLE)
-            HER_QQ_OUTBOX_STATUS_FAILED -> QqSendResult(QqSendOutcome.PERMANENT)
-            else -> QqSendResult(QqSendOutcome.UNKNOWN)
+            HER_QQ_OUTBOX_STATUS_SENT -> QqSendResult(
+                QqSendOutcome.SENT,
+                messageId = outbox?.externalMessageId
+            )
+            HER_QQ_OUTBOX_STATUS_RETRYABLE -> QqSendResult(
+                QqSendOutcome.RETRYABLE,
+                detail = outbox?.error,
+                retryAfterMs = outbox?.nextAttemptAt?.minus(now)?.coerceAtLeast(0L)
+            )
+            HER_QQ_OUTBOX_STATUS_FAILED -> QqSendResult(
+                QqSendOutcome.PERMANENT,
+                detail = outbox?.error
+            )
+            else -> QqSendResult(QqSendOutcome.UNKNOWN, detail = outbox?.error)
         }
         if (completed !is HerStateCommitResult.Committed) {
             // The send may already have reached QQ. Persist the conservative
@@ -1650,9 +1648,7 @@ class PrologueHerService : Service() {
                     maxTokens = 220
                 )
             },
-            publishLocal = { title, text -> postMessageNotification(title, text) },
-            receiptRuntime = trustedReceiptRuntime,
-            receiptPort = coordinator.receiptTicketPort(applicationContext)
+            localHostContext = applicationContext
         )
     }
 

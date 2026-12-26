@@ -1,6 +1,8 @@
 package moe.ouom.neriplayer.receipt
 
 import android.content.Context
+import java.security.SecureRandom
+import java.util.Base64
 
 /** Read-only signed evidence contract; business code may hold/verify, never mint it. */
 data class HerReceiptEvidence(
@@ -17,11 +19,22 @@ data class HerReceiptEvidence(
     val receiptHandle: String? = null
 )
 
-/** Opaque one-time Coordinator-authorized dispatch capability. Fabricating a value cannot redeem it. */
-@JvmInline
-value class HerDispatchTicket(val value: String)
+/**
+ * Opaque one-time Coordinator capability. Only HerDispatchTicketStore can
+ * construct a value that the store accepts; external implementations can never
+ * redeem against the production store.
+ */
+interface HerDispatchTicket {
+    /** Opaque routing reference supplied by the issuing store; implementations cannot redeem without store possession. */
+    val issuer: Any?
+}
 
-enum class HerReceiptOutcome { SENT, FAILED, ACCEPTED, REJECTED, UNKNOWN }
+enum class HerReceiptOutcome { SENT, FAILED, RETRYABLE, ACCEPTED, REJECTED, UNKNOWN }
+
+/** Supplies a QQ access token; forceRefresh is used after HTTP 401. */
+fun interface HerQqTokenSource {
+    suspend fun token(forceRefresh: Boolean): String?
+}
 
 data class HerDispatchBinding(
     val actionIntentId: String,
@@ -37,24 +50,25 @@ data class HerDispatchBinding(
     val appId: String = "",
     val appSecret: String = "",
     val apiBaseUrl: String = "https://api.bot.qq.com",
-    val accessToken: String? = null,
+    val tokenSource: HerQqTokenSource? = null,
     val notificationTitle: String = "",
     val notificationText: String = "",
-    /** Supplied by the Coordinator ticket port at redemption time, never part of ticket storage. */
+    /** Supplied by Coordinator at ticket issuance for the LocalHost transport. */
     val hostContext: Context? = null
 )
 
 /** Only the Coordinator/settlement implementation may redeem tickets and accept completed evidence. */
 interface HerTicketRedeemPort {
-    /** Atomically consumes ticket once and returns the bound real dispatch context, or null if invalid/used. */
+    /** Atomically consumes ticket once after re-validating current state and returns the bound context. */
     suspend fun redeemDispatch(ticket: HerDispatchTicket): HerDispatchBinding?
-    /** Receives a Trust-module-produced Evidence/result; must re-validate binding and one-time attempt state. */
+    /** Receives a Trust-module result; must re-validate binding and one-time attempt state. */
     suspend fun completeDispatch(
         ticket: HerDispatchTicket,
         outcome: HerReceiptOutcome,
         evidence: HerReceiptEvidence?,
         externalMessageId: String?,
-        error: String?
+        error: String?,
+        retryAfterMs: Long? = null
     ): Boolean
 }
 
@@ -63,13 +77,130 @@ interface HerReceiptVerifier {
 }
 
 interface HerTrustedReceiptRuntime : HerReceiptVerifier {
-    /** Trust module performs the real QQ transport internally after redeeming the ticket. */
-    suspend fun dispatchQq(ticket: HerDispatchTicket, port: HerTicketRedeemPort): Boolean
-    /** Trust module performs the real LocalHost notification call internally after redeeming the ticket. */
-    suspend fun dispatchLocal(ticket: HerDispatchTicket, port: HerTicketRedeemPort): Boolean
+    /** Trust module performs the real QQ transport internally and completes through its fixed port. */
+    suspend fun dispatchQq(ticket: HerDispatchTicket): Boolean
+    /** Trust module performs the real LocalHost notification internally and completes through its fixed port. */
+    suspend fun dispatchLocal(ticket: HerDispatchTicket): Boolean
 }
 
-/** Loaded only at runtime so the app compiles against contracts, never trust internals. */
+/** Created only inside the app's fixed production bridge; each call has an isolated key. */
 interface HerTrustedReceiptRuntimeFactory {
-    fun create(notificationSink: (HerDispatchBinding) -> Boolean): HerTrustedReceiptRuntime
+    fun createProduction(port: HerTicketRedeemPort): HerTrustedReceiptRuntime
+}
+
+/** Result of atomically redeeming a ticket. */
+class HerRedeemedDispatch internal constructor(
+    val binding: HerDispatchBinding,
+    val payload: Any?
+)
+
+/**
+ * One-time, expiring, capacity-bounded, revocable in-memory ticket store.
+ * Ticket values are opaque tokens created with 256 bits of SecureRandom entropy.
+ */
+class HerDispatchTicketStore(
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val ttlMs: Long = 5L * 60L * 1000L,
+    private val maxPending: Int = 64
+) {
+    private class TokenTicket(val token: String, override val issuer: Any?) : HerDispatchTicket
+    private data class Record(
+        val binding: HerDispatchBinding,
+        val payload: Any?,
+        val createdAt: Long,
+        val expiresAt: Long,
+        val sequence: Long
+    )
+
+    private val lock = Any()
+    private val pending = LinkedHashMap<String, Record>()
+    private val consumed = HashMap<String, Record>()
+    private var sequence = 0L
+    private val random = SecureRandom()
+
+    fun issue(
+        binding: HerDispatchBinding,
+        payload: Any? = null,
+        issuer: Any? = null
+    ): HerDispatchTicket {
+        synchronized(lock) {
+            val now = clock()
+            cleanupLocked(now)
+            while (pending.size >= maxPending) {
+                val oldest = pending.entries.firstOrNull() ?: break
+                pending.remove(oldest.key)
+            }
+            val bytes = ByteArray(32).also { random.nextBytes(it) }
+            val token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+            pending[token] = Record(binding, payload, now, now + ttlMs, ++sequence)
+            return TokenTicket(token, issuer)
+        }
+    }
+
+    /**
+     * Atomically validates and consumes a ticket exactly once. If validate
+     * returns false the ticket is revoked and cannot be retried.
+     */
+    fun redeem(
+        ticket: HerDispatchTicket?,
+        validate: (HerDispatchBinding, Any?) -> Boolean
+    ): HerRedeemedDispatch? {
+        if (ticket !is TokenTicket) return null
+        synchronized(lock) {
+            val now = clock()
+            cleanupLocked(now)
+            val record = pending[ticket.token] ?: return null
+            if (now > record.expiresAt) {
+                pending.remove(ticket.token)
+                return null
+            }
+            if (!runCatching { validate(record.binding, record.payload) }.getOrDefault(false)) {
+                pending.remove(ticket.token)
+                return null
+            }
+            pending.remove(ticket.token)
+            consumed[ticket.token] = record
+            return HerRedeemedDispatch(record.binding, record.payload)
+        }
+    }
+
+    /** Atomically takes an in-flight redeemed attempt so completion can run at most once. */
+    fun takeConsumed(ticket: HerDispatchTicket?): HerRedeemedDispatch? {
+        if (ticket !is TokenTicket) return null
+        synchronized(lock) {
+            val record = consumed.remove(ticket.token) ?: return null
+            return HerRedeemedDispatch(record.binding, record.payload)
+        }
+    }
+
+    /** Revokes all pending tickets matching the predicate; consumed attempts are untouched. */
+    fun revokePending(predicate: (HerDispatchBinding) -> Boolean): Int {
+        synchronized(lock) {
+            val before = pending.size
+            pending.entries.removeIf { predicate(it.value.binding) }
+            return before - pending.size
+        }
+    }
+
+    fun cleanupExpired(): Int = synchronized(lock) {
+        val before = pending.size + consumed.size
+        cleanupLocked(clock())
+        before - pending.size - consumed.size
+    }
+
+    /** True while an unconsumed or in-flight (redeemed but not completed) ticket matches. */
+    fun hasOutstanding(predicate: (HerDispatchBinding) -> Boolean): Boolean = synchronized(lock) {
+        cleanupLocked(clock())
+        pending.values.any { predicate(it.binding) } || consumed.values.any { predicate(it.binding) }
+    }
+
+    private fun cleanupLocked(now: Long) {
+        pending.entries.removeIf { now > it.value.expiresAt }
+        consumed.entries.removeIf { now > it.value.expiresAt }
+    }
+
+    internal fun pendingCountForTest(): Int = synchronized(lock) { pending.size }
+    internal fun consumedCountForTest(): Int = synchronized(lock) { consumed.size }
+    internal fun clockForTest(): Long = clock()
+    internal fun clearForTest() = synchronized(lock) { pending.clear(); consumed.clear() }
 }

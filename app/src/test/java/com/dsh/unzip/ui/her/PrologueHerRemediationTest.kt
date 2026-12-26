@@ -7,8 +7,25 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import android.app.Notification
+import android.app.NotificationManager
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 
+@RunWith(RobolectricTestRunner::class)
 class PrologueHerRemediationTest {
     private val base = 1_800_000_000_000L
 
@@ -195,7 +212,7 @@ class PrologueHerRemediationTest {
     }
 
     @Test
-    fun `trusted late receipt requires identity matching and does not duplicate message or refund`() = runTest {
+    fun `r2-07 untrusted late receipt cannot resolve unknown or duplicate message`() = runTest {
         val (coordinator, initialAccess) = readyCoordinator()
         var access = initialAccess
         val state0 = snapshot(coordinator)
@@ -213,35 +230,27 @@ class PrologueHerRemediationTest {
         )
         assertTrue(coordinator.replace(access, "seed-late", seed) is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
-        val wrong = HerLocalHostReceipt(
-            actionIntentId = action.id, localMessageId = "other-message",
-            targetId = "local-target", evidenceRef = "r1", observedAt = base,
-            sessionRef = "test-session", outcome = HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED
+        val forged = HerUnknownEvidence(
+            trustedSource = "local_notification_host", evidenceRef = "forged",
+            observedAt = base, relatedActionIntentId = action.id,
+            relatedLocalMessageId = "msg-late", relatedTargetId = "local-host",
+            receiptAdapterId = "local_host_adapter", receiptHandle = "forged-handle"
         )
-        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(coordinator, access, wrong, base + 1_000L)
-            is HerStateCommitResult.PermissionDenied)
+        assertFalse(PrologueHerMotivationEngine.isTrustedEvidenceForAction(forged, action, base + 1_000L))
+        val rejected = coordinator.completeUnknownReview(
+            access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED, forged, base + 1_000L
+        )
+        assertTrue(rejected is HerStateCommitResult.PermissionDenied)
         var state = snapshot(coordinator)
         assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(action.id).status)
         assertEquals(1, state.messages.count { it.id == "msg-late" })
-        val matching = HerLocalHostReceipt(
-            actionIntentId = action.id, localMessageId = "msg-late",
-            targetId = "local-target", evidenceRef = "r2", observedAt = base,
-            sessionRef = "test-session", outcome = HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED
+        val unresolved = coordinator.completeUnknownReview(
+            access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED, null, base + 2_000L
         )
-        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(coordinator, access, matching, base + 2_000L)
-            is HerStateCommitResult.Committed)
+        assertTrue(unresolved is HerStateCommitResult.Committed)
         state = snapshot(coordinator)
-        val completed = state.behavior.intents.getValue(action.id)
-        assertEquals(HER_ACTION_STATUS_COMPLETED, completed.status)
-        assertEquals(HER_OUTCOME_PENDING, completed.outcomeState)
-        assertEquals(1, state.messages.count { it.id == "msg-late" })
-        assertEquals(HerChatMessageDeliveryStatus.SENT, state.messages.single { it.id == "msg-late" }.deliveryStatus)
-        // Duplicate receipt is rejected, no new message, no budget change.
-        val beforeBudget = state.behavior.roleGlobalOutreachBudget
-        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(coordinator, access, matching, base + 3_000L)
-            is HerStateCommitResult.PermissionDenied)
-        state = snapshot(coordinator)
-        assertEquals(beforeBudget, state.behavior.roleGlobalOutreachBudget)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(action.id).status)
+        assertEquals(HER_UNKNOWN_REVIEW_UNRESOLVED, state.behavior.intents.getValue(action.id).unknownGovernance?.reviewState)
         assertEquals(1, state.messages.count { it.id == "msg-late" })
     }
 
@@ -340,23 +349,25 @@ class PrologueHerRemediationTest {
         scheduled!!
         assertEquals(HER_CHANNEL_LOCAL, scheduled.targetChannel)
         var generated = 0
-        var posted = ""
-        val receiptRuntime = java.util.ServiceLoader.load(
-            moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory::class.java
-        ).first().create { binding -> posted = binding.notificationText; true }
-        coordinator.installReceiptVerifier(receiptRuntime)
+        val app = RuntimeEnvironment.getApplication()
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val beforeNotifications = shadowOf(manager).allNotifications.size
         PrologueHerMotivationRuntime.runModelAndLocal(
             coordinator = coordinator,
             access = access,
             aiConfigured = true,
             generate = { _, _ -> generated++; "Runtime 真实生成的内容" },
-            publishLocal = { _, _ -> error("legacy publishLocal must not be used") },
             clock = { base + 2_000L },
-            receiptRuntime = receiptRuntime,
-            receiptPort = coordinator.receiptTicketPort()
+            localHostContext = app
         )
         assertEquals(1, generated)
-        assertEquals("Runtime 真实生成的内容", posted)
+        val postedNotifications = shadowOf(manager).allNotifications
+        assertEquals(beforeNotifications + 1, postedNotifications.size)
+        val postedExtras = postedNotifications.last().extras
+        assertEquals(
+            "Runtime 真实生成的内容",
+            postedExtras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        )
         state = snapshot(coordinator)
         val completed = state.behavior.intents.getValue(scheduled.id)
         assertEquals(HER_ACTION_STATUS_COMPLETED, completed.status)
@@ -392,7 +403,7 @@ class PrologueHerRemediationTest {
         scheduled!!
         PrologueHerMotivationRuntime.runModelAndLocal(
             coordinator = coordinator, access = access, aiConfigured = true,
-            generate = { _, _ -> "   " }, publishLocal = { _, _ -> error("must not publish") },
+            generate = { _, _ -> "   " },
             clock = { base + 2_000L }
         )
         val afterEmpty = snapshot(coordinator)
@@ -685,7 +696,7 @@ class PrologueHerRemediationTest {
 
 
     @Test
-    fun `late failed and receipt impossible outcomes are terminal trusted reviews`() = runTest {
+    fun `r2-07 forged failed and receipt impossible outcomes are rejected and remain unknown`() = runTest {
         val (coordinator, initialAccess) = readyCoordinator()
         var access = initialAccess
         val state0 = snapshot(coordinator)
@@ -701,40 +712,25 @@ class PrologueHerRemediationTest {
         )))
         assertTrue(coordinator.replace(access, "seed-terminal", seed) is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
-        fun receipt(id: String, ref: String, outcome: String) = HerLocalHostReceipt(
-            actionIntentId = id, localMessageId = "msg-$id", targetId = "local-target",
-            evidenceRef = ref, observedAt = base, sessionRef = "test-session", outcome = outcome
+        fun forged(id: String, outcome: String) = HerUnknownEvidence(
+            trustedSource = "local_notification_host", evidenceRef = "forged-$id",
+            observedAt = base, relatedActionIntentId = id,
+            relatedLocalMessageId = "msg-$id", relatedTargetId = "local-host",
+            receiptAdapterId = "local_host_adapter", receiptHandle = "forged-handle"
         )
-        val failedResult = PrologueHerLocalHostReceiptAdapter.handleReceipt(
-            coordinator, access, receipt(failedAction.id, "terminal-ref", HER_UNKNOWN_REVIEW_OUTCOME_FAILED), base + 1_000L
+        val failedResult = coordinator.completeUnknownReview(
+            access, failedAction.id, HER_UNKNOWN_REVIEW_OUTCOME_FAILED,
+            forged(failedAction.id, HER_UNKNOWN_REVIEW_OUTCOME_FAILED), base + 1_000L
         )
-        assertTrue("failed review failed: $failedResult", failedResult is HerStateCommitResult.Committed)
-        var state = snapshot(coordinator)
-        assertEquals(HER_ACTION_STATUS_FAILED, state.behavior.intents.getValue(failedAction.id).status)
-        assertEquals(HER_OUTCOME_NOT_APPLICABLE, state.behavior.intents.getValue(failedAction.id).outcomeState)
-        val reopen = PrologueHerLocalHostReceiptAdapter.handleReceipt(
-            coordinator, access, receipt(failedAction.id, "terminal-ref-2", HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED), base + 2_000L
+        assertTrue(failedResult is HerStateCommitResult.PermissionDenied)
+        val impossibleResult = coordinator.completeUnknownReview(
+            access, impossibleAction.id, HER_UNKNOWN_REVIEW_OUTCOME_RECEIPT_IMPOSSIBLE,
+            forged(impossibleAction.id, HER_UNKNOWN_REVIEW_OUTCOME_RECEIPT_IMPOSSIBLE), base + 2_000L
         )
-        assertTrue(reopen is HerStateCommitResult.PermissionDenied)
-        assertEquals(HER_ACTION_STATUS_FAILED, snapshot(coordinator).behavior.intents.getValue(failedAction.id).status)
-        val impossibleResult = PrologueHerLocalHostReceiptAdapter.handleReceipt(
-            coordinator, access,
-            receipt(impossibleAction.id, "terminal-impossible", HER_UNKNOWN_REVIEW_OUTCOME_RECEIPT_IMPOSSIBLE),
-            base + 3_000L
-        )
-        assertTrue("impossible review failed: $impossibleResult", impossibleResult is HerStateCommitResult.Committed)
-        state = snapshot(coordinator)
-        val impossibleActionState = state.behavior.intents.getValue(impossibleAction.id)
-        assertEquals(HER_ACTION_STATUS_UNKNOWN, impossibleActionState.status)
-        assertEquals(HER_OUTCOME_NOT_APPLICABLE, impossibleActionState.outcomeState)
-        assertEquals(HER_UNKNOWN_REVIEW_TRUSTED, impossibleActionState.unknownGovernance?.reviewState)
-        val again = PrologueHerLocalHostReceiptAdapter.handleReceipt(
-            coordinator, access,
-            receipt(impossibleAction.id, "terminal-impossible-2", HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED),
-            base + 4_000L
-        )
-        assertTrue(again is HerStateCommitResult.PermissionDenied)
-        assertEquals(HER_ACTION_STATUS_UNKNOWN, snapshot(coordinator).behavior.intents.getValue(impossibleAction.id).status)
+        assertTrue(impossibleResult is HerStateCommitResult.PermissionDenied)
+        val state = snapshot(coordinator)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(failedAction.id).status)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(impossibleAction.id).status)
         val (untrusted, changedUntrusted) = PrologueHerMotivationEngine.completeUnknownReview(
             state, impossibleAction.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
             HerUnknownEvidence(
@@ -1072,11 +1068,10 @@ class PrologueHerRemediationTest {
         assertTrue(coordinator.replace(access, "seed-local-processing", seed) is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
         var modelCalls = 0
-        var posts = 0
+        val posts = 0
         PrologueHerMotivationRuntime.runModelAndLocal(
             coordinator = coordinator, access = access, aiConfigured = true,
             generate = { _, _ -> modelCalls++; "must not generate" },
-            publishLocal = { _, _ -> posts++; true },
             clock = { base + 5_000L }
         )
         val recovered = snapshot(coordinator)
@@ -1187,102 +1182,123 @@ class PrologueHerRemediationTest {
     }
 
     @Test
-    fun `r2-05 qq gateway adapter handles normal and UNKNOWN late receipts with identity checks`() = runTest {
-        val (coordinator, initialAccess) = readyCoordinator()
-        var access = initialAccess
-        val state0 = snapshot(coordinator)
-        val scopeId = access.scopeId!!
-        fun action(id: String, outboxId: String, messageId: String) =
-            unknownAction(scopeId, id, "intent-$id").copy(
-                targetChannel = HER_CHANNEL_QQ_PRIVATE,
-                delivery = HerActionDeliveryRef(localMessageId = messageId, outboxId = outboxId)
+    fun `r2-05 trusted qq ticket dispatch handles normal and late SENT and rejects replay forged and state change`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var delayFirst = true
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.url.encodedPath.endsWith("/messages")) {
+                        if (delayFirst && delayFirst.also { delayFirst = false }) {
+                            runBlocking { started.await() }
+                            kotlinx.coroutines.runBlocking { release.await() }
+                        }
+                        return MockResponse.Builder().code(200).body("""{"id":"gw-real-1"}""").build()
+                    }
+                    return MockResponse(code = 404)
+                }
+            }
+            val (coordinator, initialAccess) = readyCoordinator()
+            var access = initialAccess
+            val state0 = snapshot(coordinator)
+            val scopeId = access.scopeId!!
+            val now = System.currentTimeMillis()
+            val actionId = "act-ticket-late"
+            val outboxId = "out-ticket-late"
+            val messageId = "msg-ticket-late"
+            val action = HerActionIntent(
+                id = actionId, sourceIntentionId = "intent-ticket-late",
+                targetChannel = HER_CHANNEL_QQ_PRIVATE, targetKind = HER_QQ_KIND_PRIVATE,
+                summary = "ticket", topicKey = normalizeTopicKey("ticket"), createdAt = now - 60_000L,
+                updatedAt = now - 60_000L, revision = 2L,
+                deliveryState = HER_DELIVERY_SENDING,
+                delivery = HerActionDeliveryRef(
+                    localMessageId = messageId, outboxId = outboxId,
+                    dispatchStartedAt = now - 60_000L
+                ),
+                status = HER_ACTION_STATUS_PROCESSING
             )
-        val a = action("act-qq-late", "out-qq-late", "msg-qq-late")
-        val b = action("act-qq-fail", "out-qq-fail", "msg-qq-fail")
-        fun outbox(id: String, actionId: String, outboxId: String, messageId: String) = HerQqOutboxRecord(
-            id = outboxId, idempotencyKey = outboxId, targetKind = HER_QQ_KIND_PRIVATE,
-            targetId = "target-late", content = "", localMessageId = messageId,
-            sourceActionIntentId = actionId, status = HER_QQ_OUTBOX_STATUS_UNKNOWN,
-            createdAt = base, updatedAt = base
-        )
-        val messages = listOf("msg-qq-late", "msg-qq-fail").map { id ->
-            HerChatMessage(id = id, role = "assistant", content = "unknown-$id", scopeId = scopeId,
-                deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN, createdAt = base,
-                sourceActionIntentId = "act-qq-late", outboxId = "out-qq-late")
+            val outbox = HerQqOutboxRecord(
+                id = outboxId, idempotencyKey = outboxId, targetKind = HER_QQ_KIND_PRIVATE,
+                targetId = "target-late", content = "normal", localMessageId = messageId,
+                sourceActionIntentId = actionId, status = HER_QQ_OUTBOX_STATUS_SENDING,
+                attempts = 1, lastAttemptAt = now - HER_QQ_OUTBOX_SENDING_STALE_MS - 5_000L,
+                createdAt = now - 60_000L, updatedAt = now - 60_000L, messageSeq = 1
+            )
+            val message = HerChatMessage(
+                id = messageId, role = "assistant", content = "normal", scopeId = scopeId,
+                deliveryStatus = HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED,
+                sourceActionIntentId = actionId, outboxId = outboxId, createdAt = now - 60_000L
+            )
+            assertTrue(coordinator.replace(access, "seed-ticket-qq", state0.copy(
+                behavior = state0.behavior.copy(intents = mapOf(actionId to action)),
+                qqOutbox = listOf(outbox), messages = state0.messages + message
+            )) is HerStateCommitResult.Committed)
+            access = localAccess(coordinator)
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val tokenSource = moe.ouom.neriplayer.receipt.HerQqTokenSource { "test-token" }
+            val ticket = coordinator.authorizeQqReceiptTicket(
+                access, outboxId, now, "app", "secret", baseUrl, tokenSource
+            )
+            assertNotNull(ticket)
+            // Forged capability object cannot redeem.
+            val forged = object : moe.ouom.neriplayer.receipt.HerDispatchTicket {
+                override val issuer: Any? = coordinator
+            }
+            assertFalse(coordinator.dispatchTrustedQq(forged))
+            // Duplicate ticket authorization is prevented while one is outstanding.
+            assertNull(coordinator.authorizeQqReceiptTicket(
+                access, outboxId, now, "app", "secret", baseUrl, tokenSource
+            ))
+            val dispatch = async(Dispatchers.Default) { coordinator.dispatchTrustedQq(ticket!!) }
+            started.await()
+            // In-flight transport has redeemed the ticket; stale recovery switches action to UNKNOWN.
+            assertTrue(coordinator.recoverStaleQqSending(access, now) is HerStateCommitResult.Committed)
+            var state = snapshot(coordinator)
+            assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(actionId).status)
+            assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, state.qqOutbox.single().status)
+            release.complete(Unit)
+            assertTrue(dispatch.await())
+            state = snapshot(coordinator)
+            assertEquals(HER_ACTION_STATUS_COMPLETED, state.behavior.intents.getValue(actionId).status)
+            assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, state.behavior.intents.getValue(actionId).deliveryState)
+            assertEquals(HER_QQ_OUTBOX_STATUS_SENT, state.qqOutbox.single().status)
+            assertEquals("gw-real-1", state.qqOutbox.single().externalMessageId)
+            assertEquals(HerChatMessageDeliveryStatus.SENT, state.messages.single { it.id == messageId }.deliveryStatus)
+            assertEquals(1, state.behavior.intents.size)
+            // Replay of the consumed ticket is rejected and does not resend or create records.
+            assertFalse(coordinator.dispatchTrustedQq(ticket))
+            assertEquals(1, state.messages.count { it.id == messageId })
+            assertEquals(1, state.behavior.intents.size)
+            // State change between issue and redeem invalidates pending ticket before any transport.
+            val second = readyCoordinator()
+            val c2 = second.first
+            var a2 = second.second
+            val s2 = snapshot(c2)
+            val action2 = action.copy(id = "act-invalidated", revision = 2L,
+                delivery = HerActionDeliveryRef(localMessageId = "msg-invalidated", outboxId = "out-invalidated", dispatchStartedAt = now - 60_000L))
+            val out2 = outbox.copy(id = "out-invalidated", idempotencyKey = "out-invalidated",
+                sourceActionIntentId = action2.id, localMessageId = "msg-invalidated",
+                lastAttemptAt = now, updatedAt = now)
+            assertTrue(c2.replace(a2, "seed-invalidated-ticket", s2.copy(
+                behavior = s2.behavior.copy(intents = mapOf(action2.id to action2)),
+                qqOutbox = listOf(out2),
+                messages = s2.messages + message.copy(id = "msg-invalidated", sourceActionIntentId = action2.id,
+                    outboxId = out2.id, scopeId = a2.scopeId!!)
+            )) is HerStateCommitResult.Committed)
+            a2 = localAccess(c2)
+            val invalidated = c2.authorizeQqReceiptTicket(
+                a2, out2.id, now, "app", "secret", baseUrl, tokenSource
+            )
+            assertNotNull(invalidated)
+            assertTrue(c2.completeQqOutbox(a2, out2.id, HER_QQ_OUTBOX_STATUS_UNKNOWN, error = "changed") is HerStateCommitResult.Committed)
+            assertFalse(c2.dispatchTrustedQq(invalidated!!))
+        } finally {
+            server.close()
         }
-        val seed = state0.copy(
-            behavior = state0.behavior.copy(intents = mapOf(a.id to a, b.id to b)),
-            qqOutbox = listOf(outbox(a.id, a.id, "out-qq-late", "msg-qq-late"), outbox(b.id, b.id, "out-qq-fail", "msg-qq-fail")),
-            messages = state0.messages + messages
-        )
-        assertTrue(coordinator.replace(access, "seed-qq-late", seed) is HerStateCommitResult.Committed)
-        access = localAccess(coordinator)
-        fun receipt(
-            outboxId: String, actionId: String?, messageId: String?,
-            outcome: String = HER_QQ_OUTBOX_STATUS_SENT,
-            target: String = "target-late", receiptId: String = "receipt-1", external: String? = "external-1"
-        ) = HerQqGatewayReceipt(
-            outboxId = outboxId, actionIntentId = actionId, localMessageId = messageId,
-            targetId = target, gatewayReceiptId = receiptId, externalMessageId = external,
-            outcome = outcome, observedAt = base + 100L, sessionRef = "session-test",
-            requestRef = "req-test"
-        )
-        val mismatches = listOf(
-            receipt("out-missing", a.id, "msg-qq-late"),
-            receipt("out-qq-late", "other-action", "msg-qq-late"),
-            receipt("out-qq-late", a.id, "msg-qq-late", target = "wrong-target"),
-            receipt("out-qq-late", a.id, "msg-qq-late", receiptId = ""),
-            receipt("out-qq-late", a.id, "other-msg")
-        )
-        for (bad in mismatches) {
-            val rejected = PrologueHerQqReceiptAdapter.handleReceipt(coordinator, access, bad, base + 1_000L)
-            assertTrue("expected rejection for $bad", rejected is HerStateCommitResult.PermissionDenied)
-        }
-        assertEquals(HER_ACTION_STATUS_UNKNOWN, snapshot(coordinator).behavior.intents.getValue(a.id).status)
-        val accepted = PrologueHerQqReceiptAdapter.handleReceipt(
-            coordinator, access, receipt("out-qq-late", a.id, "msg-qq-late"), base + 1_000L
-        )
-        assertTrue("late receipt failed: $accepted", accepted is HerStateCommitResult.Committed)
-        var state = snapshot(coordinator)
-        val resolved = state.behavior.intents.getValue(a.id)
-        assertEquals(HER_ACTION_STATUS_COMPLETED, resolved.status)
-        assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, resolved.deliveryState)
-        assertEquals(HER_QQ_OUTBOX_STATUS_SENT, state.qqOutbox.first { it.id == "out-qq-late" }.status)
-        assertEquals(HerChatMessageDeliveryStatus.SENT, state.messages.single { it.id == "msg-qq-late" }.deliveryStatus)
-        assertEquals(2, state.behavior.intents.size)
-        // Duplicate late receipt is rejected, never reopened or newly created.
-        val duplicate = PrologueHerQqReceiptAdapter.handleReceipt(
-            coordinator, access, receipt("out-qq-late", a.id, "msg-qq-late"), base + 2_000L
-        )
-        assertTrue(duplicate is HerStateCommitResult.PermissionDenied)
-        assertEquals(HER_ACTION_STATUS_COMPLETED, snapshot(coordinator).behavior.intents.getValue(a.id).status)
-        // Matching late FAILED resolves via same adapter path.
-        val failed = PrologueHerQqReceiptAdapter.handleReceipt(
-            coordinator, access,
-            receipt("out-qq-fail", b.id, "msg-qq-fail", outcome = HER_QQ_OUTBOX_STATUS_FAILED, receiptId = "receipt-fail", external = null),
-            base + 2_000L
-        )
-        assertTrue("late failed failed: $failed", failed is HerStateCommitResult.Committed)
-        state = snapshot(coordinator)
-        assertEquals(HER_ACTION_STATUS_FAILED, state.behavior.intents.getValue(b.id).status)
-        assertEquals(HER_QQ_OUTBOX_STATUS_FAILED, state.qqOutbox.first { it.id == "out-qq-fail" }.status)
-        // Normal SENDING receipt continues through adapter SENT path.
-        val sending = HerQqOutboxRecord(
-            id = "out-normal", idempotencyKey = "out-normal", targetKind = HER_QQ_KIND_PRIVATE,
-            targetId = "target-late", content = "normal", localMessageId = null,
-            sourceActionIntentId = null, status = HER_QQ_OUTBOX_STATUS_SENDING,
-            createdAt = base, updatedAt = base
-        )
-        val normalSeed = state.copy(qqOutbox = state.qqOutbox + sending)
-        assertTrue(coordinator.replace(access, "seed-qq-normal", normalSeed) is HerStateCommitResult.Committed)
-        access = localAccess(coordinator)
-        val normal = PrologueHerQqReceiptAdapter.handleReceipt(
-            coordinator, access,
-            receipt("out-normal", null, null, receiptId = "receipt-normal", external = "external-normal"),
-            base + 3_000L
-        )
-        assertTrue("normal receipt failed: $normal", normal is HerStateCommitResult.Committed)
-        assertEquals(HER_QQ_OUTBOX_STATUS_SENT, snapshot(coordinator).qqOutbox.first { it.id == "out-normal" }.status)
     }
 
     @Test
@@ -1295,7 +1311,7 @@ class PrologueHerRemediationTest {
         assertTrue(coordinator.updateSettings(access, "disable local") { it.copy(activeEnabled = false) } is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
         var calls = 0
-        PrologueHerMotivationRuntime.runModelAndLocal(coordinator, access, true, { _, _ -> calls++; "x" }, { _, _ -> true }, clock = { base + 2_000L })
+        PrologueHerMotivationRuntime.runModelAndLocal(coordinator, access, true, { _, _ -> calls++; "x" }, clock = { base + 2_000L })
         assertEquals(0, calls)
         assertTrue(snapshot(coordinator).behavior.intents.values.none { it.status == HER_ACTION_STATUS_READY })
         // Opt-out: explicit DENIED, zero model calls.
@@ -1304,7 +1320,7 @@ class PrologueHerRemediationTest {
         assertTrue(coordinator.setOutreachOptOut(access, access.scopeId!!, true, "user", "test", base + 1_500L) is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
         calls = 0
-        PrologueHerMotivationRuntime.runModelAndLocal(coordinator, access, true, { _, _ -> calls++; "x" }, { _, _ -> true }, clock = { base + 2_000L })
+        PrologueHerMotivationRuntime.runModelAndLocal(coordinator, access, true, { _, _ -> calls++; "x" }, clock = { base + 2_000L })
         assertEquals(0, calls)
         assertTrue(snapshot(coordinator).behavior.intents.values.none { it.status == HER_ACTION_STATUS_READY })
         // Quiet: DEFERRED, zero model calls.
@@ -1316,7 +1332,7 @@ class PrologueHerRemediationTest {
         } is HerStateCommitResult.Committed)
         access = localAccess(coordinator)
         calls = 0
-        PrologueHerMotivationRuntime.runModelAndLocal(coordinator, access, true, { _, _ -> calls++; "x" }, { _, _ -> true }, clock = { base + 2_000L })
+        PrologueHerMotivationRuntime.runModelAndLocal(coordinator, access, true, { _, _ -> calls++; "x" }, clock = { base + 2_000L })
         assertEquals(0, calls)
         // Mid-generation opt-out: model called once, post-generation governance rejects and nothing is dispatched.
         val fourth = schedulerReady(); coordinator = fourth.first; access = fourth.second
@@ -1331,7 +1347,6 @@ class PrologueHerRemediationTest {
                 coordinator.setOutreachOptOut(access, scopeId, true, "user", "mid-generation", base + 1_500L)
                 "generated but must not send"
             },
-            publishLocal = { _, _ -> posts++; true },
             clock = { base + 2_000L }
         )
         assertEquals(1, calls)
@@ -1343,89 +1358,80 @@ class PrologueHerRemediationTest {
         val fifth = schedulerReady(); coordinator = fifth.first; access = fifth.second
         val s5 = scheduledFrom(coordinator, access)
         calls = 0; posts = 0
-        val normalRuntime = java.util.ServiceLoader.load(
-            moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory::class.java
-        ).first().create { posts++; true }
-        coordinator.installReceiptVerifier(normalRuntime)
+        val app = RuntimeEnvironment.getApplication()
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val beforeNotifications = shadowOf(manager).allNotifications.size
         PrologueHerMotivationRuntime.runModelAndLocal(
             coordinator = coordinator, access = access, aiConfigured = true,
             generate = { _, _ -> calls++; "normal generated" },
-            publishLocal = { _, _ -> error("legacy publishLocal must not be used") },
             clock = { base + 2_000L },
-            receiptRuntime = normalRuntime,
-            receiptPort = coordinator.receiptTicketPort()
+            localHostContext = app
         )
         assertEquals(1, calls)
-        assertEquals(1, posts)
+        assertEquals(beforeNotifications + 1, shadowOf(manager).allNotifications.size)
     }
 
     @Test
-    fun `r2-07 trusted evidence requires adapter signature and rejects forgery or revocation`() = runTest {
-        val (coordinator, initialAccess) = readyCoordinator()
-        var access = initialAccess
-        val state0 = snapshot(coordinator)
-        val scopeId = access.scopeId!!
-        val action = unknownAction(scopeId, "act-signed", "intent-signed").copy(
-            delivery = HerActionDeliveryRef(localMessageId = "msg-signed")
+    fun `r2-07 production verifier rejects isolated runtime evidence and forged capability`() = runTest {
+        val binding = moe.ouom.neriplayer.receipt.HerDispatchBinding(
+            actionIntentId = "act-signed", localMessageId = "msg-signed",
+            targetId = "local-host", scopeId = "scope", dispatchRevision = 1L,
+            content = "x", targetKind = "local"
         )
-        val message = HerChatMessage(
-            id = "msg-signed", role = "assistant", content = "unknown", scopeId = scopeId,
-            deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN, createdAt = base
-        )
-        assertTrue(coordinator.replace(access, "seed-r2-07", state0.copy(
-            behavior = state0.behavior.copy(intents = mapOf(action.id to action)),
-            messages = state0.messages + message
-        )) is HerStateCommitResult.Committed)
-        access = localAccess(coordinator)
-        fun receipt(ref: String, at: Long = base, cause: String = HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED) =
-            HerLocalHostReceipt(
-                actionIntentId = action.id, localMessageId = "msg-signed", targetId = "local-target",
-                evidenceRef = ref, externalMessageId = "host-1", observedAt = at,
-                sessionRef = "test-session", outcome = cause
-            )
-        val forged = HerUnknownEvidence(
-            trustedSource = "local_notification_host", evidenceRef = "receipt-forged", observedAt = base,
-            relatedActionIntentId = action.id, relatedLocalMessageId = "msg-signed",
-            relatedTargetId = "local-target", receiptAdapterId = "local_host_adapter",
-            receiptHandle = "forged-handle"
-        )
-        assertFalse(verifyTrustedReceiptEvidence(forged, base + 1_000L))
-        val minimal = forged.copy(receiptHandle = null)
-        assertFalse(verifyTrustedReceiptEvidence(minimal, base + 1_000L))
-        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(coordinator, access, receipt(""), base + 1_000L)
-            is HerStateCommitResult.PermissionDenied)
-        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(
-            coordinator, access, receipt("ref", base - 31L * 86_400_000L), base + 1_000L
-        ) is HerStateCommitResult.PermissionDenied)
-        val wrongMessage = HerLocalHostReceipt(
-            actionIntentId = action.id, localMessageId = "other-message", targetId = "local-target",
-            evidenceRef = "receipt-wrong", observedAt = base, sessionRef = "test-session"
-        )
-        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(coordinator, access, wrongMessage, base + 1_000L)
-            is HerStateCommitResult.PermissionDenied)
-        assertEquals(HER_ACTION_STATUS_UNKNOWN, snapshot(coordinator).behavior.intents.getValue(action.id).status)
-        revokeTrustedReceiptAdapter("local_host_adapter")
-        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(
-            coordinator, access, receipt("receipt-revoked"), base + 2_000L
-        ) is HerStateCommitResult.PermissionDenied)
-        restoreTrustedReceiptAdapter("local_host_adapter")
-        val resolvedResult = PrologueHerLocalHostReceiptAdapter.handleReceipt(
-            coordinator, access, receipt("receipt-signed"), base + 2_000L
-        )
-        assertTrue("signed receipt failed: $resolvedResult", resolvedResult is HerStateCommitResult.Committed)
-        val state = snapshot(coordinator)
-        val resolved = state.behavior.intents.getValue(action.id)
-        assertEquals(HER_ACTION_STATUS_COMPLETED, resolved.status)
-        assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, resolved.deliveryState)
-        assertEquals(HER_UNKNOWN_REVIEW_TRUSTED, resolved.unknownGovernance?.reviewState)
-        assertTrue(PrologueHerLocalHostReceiptAdapter.handleReceipt(
-            coordinator, access, receipt("receipt-signed-2"), base + 3_000L
-        ) is HerStateCommitResult.PermissionDenied)
-        assertEquals(HER_ACTION_STATUS_COMPLETED, snapshot(coordinator).behavior.intents.getValue(action.id).status)
-        assertEquals(1, snapshot(coordinator).messages.count { it.id == "msg-signed" })
-        resetTrustedReceiptRevocationsForTest()
+        var captured: moe.ouom.neriplayer.receipt.HerReceiptEvidence? = null
+        var redeemed = false
+        val isolatedRuntime = java.util.ServiceLoader.load(
+            moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntimeFactory::class.java
+        ).first().createProduction(object : moe.ouom.neriplayer.receipt.HerTicketRedeemPort {
+            override suspend fun redeemDispatch(ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket): moe.ouom.neriplayer.receipt.HerDispatchBinding? {
+                if (redeemed) return null
+                redeemed = true
+                return binding
+            }
+            override suspend fun completeDispatch(
+                ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket,
+                outcome: moe.ouom.neriplayer.receipt.HerReceiptOutcome,
+                evidence: moe.ouom.neriplayer.receipt.HerReceiptEvidence?,
+                externalMessageId: String?, error: String?, retryAfterMs: Long?
+            ): Boolean { captured = evidence; return evidence != null }
+        })
+        val forgedTicket = object : moe.ouom.neriplayer.receipt.HerDispatchTicket {
+            override val issuer: Any? = null
+        }
+        assertFalse(isolatedRuntime.dispatchLocal(forgedTicket))
+        // Even an isolated runtime with a cooperative fake port cannot mint evidence accepted by the fixed production verifier.
+        val app = RuntimeEnvironment.getApplication()
+        val capturedBinding = binding.copy(hostContext = app)
+        // Re-run with the bound context through LocalHost sink-free path is impossible for isolated runtime without context;
+        // use QQ path against no server to demonstrate it cannot mint on a fake port.
+        assertFalse(isolatedRuntime.dispatchQq(forgedTicket))
+        assertFalse(PrologueHerReceiptBridge.verifyTrusted(
+            HerUnknownEvidence(
+                trustedSource = "local_notification_host", evidenceRef = "x", observedAt = base,
+                relatedActionIntentId = "act-signed", relatedLocalMessageId = "msg-signed",
+                relatedTargetId = "local-host", receiptAdapterId = "local_host_adapter",
+                receiptHandle = "forged-handle"
+            ), base + 1_000L
+        ))
+        assertFalse(PrologueHerMotivationEngine.isTrustedEvidence(
+            HerUnknownEvidence(
+                trustedSource = "local_notification_host", evidenceRef = "x", observedAt = base,
+                relatedActionIntentId = "act-signed", relatedLocalMessageId = "msg-signed",
+                relatedTargetId = "local-host", receiptAdapterId = "local_host_adapter",
+                receiptHandle = null
+            ), base + 1_000L
+        ))
+        val tree = PrologueHerReceiptBridge::class.java.declaredMethods.map { it.name }
+        assertFalse(tree.any { it == "install" || it == "reset" || it == "create" })
+        val coordinatorTree = PrologueHerStateCoordinator::class.java.declaredMethods.map { it.name }
+        assertFalse(coordinatorTree.any { it.contains("installReceiptVerifier") || it.contains("receiptVerifier") })
+        // Ticket issuance still cannot be bypassed with an unauthorised access.
+        val (coordinator, legitimateAccess) = readyCoordinator()
+        assertNull(coordinator.authorizeQqReceiptTicket(
+            legitimateAccess, "missing", base, "a", "b", "http://127.0.0.1", null
+        ))
+        assertNull(coordinator.authorizeLocalReceiptTicket(legitimateAccess, "missing", base, app))
     }
-
 
     @Test
     fun `r2-04 boot change invalidates every old monotonic anchor and reanchors with capped recovery`() {
@@ -1511,86 +1517,70 @@ class PrologueHerRemediationTest {
     }
 
     @Test
-    fun `r2-05 service send result races with stale UNKNOWN recovery and late receipt still resolves`() = runTest {
-        val now = System.currentTimeMillis()
-        suspend fun seed(nowMs: Long): Triple<PrologueHerStateCoordinator, HerAccessContext, HerQqOutboxRecord> {
-            val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
-            var access = localAccess(coordinator)
-            assertTrue(coordinator.updateSettings(access, "race") {
-                it.copy(activeEnabled = true, activeIntervalMinutes = 15, activeQuietStart = 0, activeQuietEnd = 0)
-            } is HerStateCommitResult.Committed)
-            access = localAccess(coordinator)
-            assertTrue(coordinator.setBehaviorEnabled(access, true, base) is HerStateCommitResult.Committed)
-            access = localAccess(coordinator)
+    fun `r2-05 early trusted SENT is terminal before stale recovery and no duplicate send occurs`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            var requests = 0
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    requests++
+                    return MockResponse.Builder().code(200).body("""{"id":"gw-early-1"}""").build()
+                }
+            }
+            val (coordinator, initialAccess) = readyCoordinator()
+            var access = initialAccess
             val state0 = snapshot(coordinator)
             val scopeId = access.scopeId!!
+            val now = System.currentTimeMillis()
             val action = HerActionIntent(
-                id = "act-race", scopeId = scopeId, actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
-                status = HER_ACTION_STATUS_PROCESSING, deliveryState = HER_DELIVERY_PROCESSING,
-                sourceIntentionId = "intent-race", targetChannel = HER_CHANNEL_QQ_PRIVATE,
-                targetKind = HER_QQ_KIND_PRIVATE, summary = "race", topicKey = normalizeTopicKey("race"),
-                createdAt = nowMs - 20_000L, updatedAt = nowMs - 10_000L, revision = 2L,
+                id = "act-race-early", sourceIntentionId = "intent-race-early",
+                targetChannel = HER_CHANNEL_QQ_PRIVATE, targetKind = HER_QQ_KIND_PRIVATE,
+                summary = "race", topicKey = normalizeTopicKey("race"), createdAt = now - 60_000L,
+                updatedAt = now - 60_000L, revision = 2L,
+                deliveryState = HER_DELIVERY_SENDING,
                 delivery = HerActionDeliveryRef(
-                    localMessageId = "msg-race", outboxId = "out-race", dispatchStartedAt = nowMs - 10_000L
-                )
+                    localMessageId = "msg-race-early", outboxId = "out-race-early",
+                    dispatchStartedAt = now - 60_000L
+                ),
+                status = HER_ACTION_STATUS_PROCESSING
             )
             val outbox = HerQqOutboxRecord(
-                id = "out-race", idempotencyKey = "out-race", targetKind = HER_QQ_KIND_PRIVATE,
-                targetId = "target-race", content = "race content", localMessageId = "msg-race",
+                id = "out-race-early", idempotencyKey = "out-race-early",
+                targetKind = HER_QQ_KIND_PRIVATE, targetId = "target-race",
+                content = "race content", localMessageId = "msg-race-early",
                 sourceActionIntentId = action.id, status = HER_QQ_OUTBOX_STATUS_SENDING,
-                attempts = 1, lastAttemptAt = nowMs - HER_QQ_OUTBOX_SENDING_STALE_MS - 5_000L,
-                createdAt = nowMs - 20_000L, updatedAt = nowMs - 10_000L
+                attempts = 1, lastAttemptAt = now - HER_QQ_OUTBOX_SENDING_STALE_MS - 5_000L,
+                createdAt = now - 60_000L, updatedAt = now - 60_000L, messageSeq = 1
             )
             val message = HerChatMessage(
-                id = "msg-race", role = "assistant", content = "race content", scopeId = scopeId,
-                deliveryStatus = HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED,
-                sourceActionIntentId = action.id, outboxId = outbox.id, createdAt = nowMs - 10_000L
+                id = "msg-race-early", role = "assistant", content = "race content",
+                scopeId = scopeId, deliveryStatus = HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED,
+                sourceActionIntentId = action.id, outboxId = outbox.id, createdAt = now - 60_000L
             )
-            val seed = state0.copy(
+            assertTrue(coordinator.replace(access, "seed-race-early", state0.copy(
                 behavior = state0.behavior.copy(intents = mapOf(action.id to action)),
-                qqOutbox = listOf(outbox),
-                messages = state0.messages + message
-            )
-            assertTrue(coordinator.replace(access, "seed-race", seed) is HerStateCommitResult.Committed)
+                qqOutbox = listOf(outbox), messages = state0.messages + message
+            )) is HerStateCommitResult.Committed)
             access = localAccess(coordinator)
-            return Triple(coordinator, access, outbox)
+            val dispatched = coordinator.dispatchQqOutbox(
+                access, outbox.id, now, "app", "secret",
+                server.url("/").toString().trimEnd('/'),
+                moe.ouom.neriplayer.receipt.HerQqTokenSource { "test-token" }
+            )
+            assertTrue(dispatched)
+            assertEquals(1, requests)
+            assertEquals(HER_QQ_OUTBOX_STATUS_SENT, snapshot(coordinator).qqOutbox.single().status)
+            assertTrue(coordinator.recoverStaleQqSending(access, now + 1_000L) is HerStateCommitResult.Committed)
+            val after = snapshot(coordinator)
+            assertEquals(HER_QQ_OUTBOX_STATUS_SENT, after.qqOutbox.single().status)
+            assertEquals(HER_ACTION_STATUS_COMPLETED, after.behavior.intents.getValue(action.id).status)
+            assertEquals(1, requests)
+            assertEquals(1, after.behavior.intents.size)
+            assertEquals(1, after.messages.count { it.id == message.id })
+        } finally {
+            server.close()
         }
-        // Case 1: send still in flight, stale recovery wins -> UNKNOWN, then the late SENT result is
-        // handed to the same production result helper used by Service.deliverQqOutbox.
-        val (coordinator, access, record) = seed(now)
-        assertTrue(coordinator.recoverStaleQqSending(access, now) is HerStateCommitResult.Committed)
-        var state = snapshot(coordinator)
-        assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, state.qqOutbox.single().status)
-        assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue("act-race").status)
-        val late = PrologueHerQqReceiptAdapter.handleSendResult(
-            coordinator, access, record, QqSendResult(QqSendOutcome.SENT, messageId = "gw-race-1"), now + 1_000L
-        )
-        assertTrue("late result failed: $late", late is HerStateCommitResult.Committed)
-        state = snapshot(coordinator)
-        val resolved = state.behavior.intents.getValue("act-race")
-        assertEquals(HER_ACTION_STATUS_COMPLETED, resolved.status)
-        assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, resolved.deliveryState)
-        assertEquals(HER_OUTCOME_PENDING, resolved.outcomeState)
-        assertEquals(HER_QQ_OUTBOX_STATUS_SENT, state.qqOutbox.single().status)
-        assertEquals(HerChatMessageDeliveryStatus.SENT, state.messages.single { it.id == "msg-race" }.deliveryStatus)
-        assertEquals(1, state.behavior.intents.size)
-        // Duplicate late result rejected, no second Action/message/refund.
-        val duplicate = PrologueHerQqReceiptAdapter.handleSendResult(
-            coordinator, access, record, QqSendResult(QqSendOutcome.SENT, messageId = "gw-race-1"), now + 2_000L
-        )
-        assertTrue(duplicate is HerStateCommitResult.PermissionDenied)
-        assertEquals(1, snapshot(coordinator).behavior.intents.size)
-        // Case 2: result arrives before stale scan; recovery must not turn terminal SENT into UNKNOWN.
-        val second = seed(now)
-        val early = PrologueHerQqReceiptAdapter.handleSendResult(
-            second.first, second.second, second.third,
-            QqSendResult(QqSendOutcome.SENT, messageId = "gw-race-2"), now + 500L
-        )
-        assertTrue("early result failed: $early", early is HerStateCommitResult.Committed)
-        assertTrue(second.first.recoverStaleQqSending(second.second, now + 1_000L) is HerStateCommitResult.Committed)
-        val afterScan = snapshot(second.first)
-        assertEquals(HER_QQ_OUTBOX_STATUS_SENT, afterScan.qqOutbox.single().status)
-        assertEquals(HER_ACTION_STATUS_COMPLETED, afterScan.behavior.intents.getValue("act-race").status)
     }
 
     @Test
@@ -1604,12 +1594,20 @@ class PrologueHerRemediationTest {
         assertFalse(appSources.contains("moe.ouom.neriplayer.receipt.trust"))
         assertFalse(appSources.contains("issueQqReceipt"))
         assertFalse(appSources.contains("issueLocalHostReceipt"))
+        assertFalse(appSources.contains("preVerified"))
+        assertFalse(appSources.contains("installReceiptVerifier"))
+        assertFalse(appSources.contains("PrologueHerReceiptBridge.install"))
+        assertFalse(appSources.contains("receiptTicketPort"))
+        assertFalse(java.io.File(
+            "src/test/java/com/dsh/unzip/ui/her/PrologueHerTestReceiptAdapters.kt"
+        ).exists())
         val trustFile = java.io.File(
             "../modules/her-receipt-trust/src/main/java/moe/ouom/neriplayer/receipt/trust/TrustedReceiptRuntime.kt"
         )
         val trustSource = trustFile.readText()
         assertTrue(trustSource.contains("private fun sign("))
         assertTrue(trustSource.contains("private val key"))
+        assertFalse(trustSource.contains("qq-receipt-"))
         assertFalse(Regex("(?m)^\\s*(internal|public)\\s+fun sign\\(").containsMatchIn(trustSource))
         val contractFile = java.io.File(
             "../modules/her-receipt-contract/src/main/java/moe/ouom/neriplayer/receipt/HerReceiptContract.kt"
