@@ -76,7 +76,7 @@ class HerTrustedHostCoreTest {
     }
 
     @Test
-    fun `journal fsync failure keeps ticket active and no state change; retry same observation succeeds`() = runTest {
+    fun `journal fsync failure keeps ticket active and no state change then retry same observation succeeds`() = runTest {
         val (ticket, capability) = issuedAndRedeemed()
         now += 100L
         journal.failNextObservation = true
