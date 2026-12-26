@@ -424,10 +424,11 @@ internal class PrologueHerStateCoordinator(
             }
             moe.ouom.neriplayer.receipt.HerReceiptOutcome.RETRYABLE -> {
                 if (evidence != null) return false
-                return completeQqOutbox(
+                return completeQqOutboxTrusted(
                     access = payload.access,
                     id = outboxId,
                     status = HER_QQ_OUTBOX_STATUS_RETRYABLE,
+                    externalMessageId = null,
                     error = error ?: "trusted_transport_retryable",
                     retryAfterMs = retryAfterMs
                 ) is HerStateCommitResult.Committed
@@ -439,10 +440,11 @@ internal class PrologueHerStateCoordinator(
                 val action = binding.actionIntentId.takeUnless { it.startsWith("legacy:") }
                     ?.let { current.behavior.intents[it] }
                 if (action?.status == HER_ACTION_STATUS_UNKNOWN) return false
-                return completeQqOutbox(
+                return completeQqOutboxTrusted(
                     access = payload.access,
                     id = outboxId,
                     status = HER_QQ_OUTBOX_STATUS_FAILED,
+                    externalMessageId = null,
                     error = error ?: "trusted_transport_failed"
                 ) is HerStateCommitResult.Committed
             }
@@ -481,9 +483,10 @@ internal class PrologueHerStateCoordinator(
                         now = now
                     ) is HerStateCommitResult.Committed
                 }
-                return completeQqOutboxTrustedSent(
+                return completeQqOutboxTrusted(
                     access = payload.access,
                     id = outboxId,
+                    status = HER_QQ_OUTBOX_STATUS_SENT,
                     externalMessageId = id,
                     error = error
                 ) is HerStateCommitResult.Committed
@@ -1354,21 +1357,23 @@ internal class PrologueHerStateCoordinator(
         error: String? = null,
         retryAfterMs: Long? = null
     ): HerStateCommitResult {
-        if (status == HER_QQ_OUTBOX_STATUS_SENT) {
-            return HerStateCommitResult.PermissionDenied("direct_sent_completion_forbidden")
+        if (status != HER_QQ_OUTBOX_STATUS_UNKNOWN) {
+            return HerStateCommitResult.PermissionDenied("direct_non_unknown_completion_forbidden")
         }
         return completeQqOutboxInternal(
-            access, id, status, externalMessageId, error, retryAfterMs, allowTrustedSent = false
+            access, id, HER_QQ_OUTBOX_STATUS_UNKNOWN, externalMessageId, error, retryAfterMs, allowTrustedSent = false
         )
     }
 
-    private suspend fun completeQqOutboxTrustedSent(
+    private suspend fun completeQqOutboxTrusted(
         access: HerAccessContext,
         id: String,
+        status: String,
         externalMessageId: String?,
-        error: String?
+        error: String?,
+        retryAfterMs: Long? = null
     ): HerStateCommitResult = completeQqOutboxInternal(
-        access, id, HER_QQ_OUTBOX_STATUS_SENT, externalMessageId, error, null, allowTrustedSent = true
+        access, id, status, externalMessageId, error, retryAfterMs, allowTrustedSent = true
     )
 
     private suspend fun completeQqOutboxInternal(

@@ -148,7 +148,7 @@ class PrologueHerQqReliabilityCoordinatorTest {
     }
 
     @Test
-    fun `retryable delivery receives backoff and is not immediately reclaimed`() = runTest {
+    fun `direct business retryable completion is rejected and cannot schedule resend`() = runTest {
         val coordinator = PrologueHerStateCoordinator(FakeStorage(bootstrap()))
         val access = localAccess(coordinator)
         assertTrue(coordinator.acceptQqInbound(access, receipt("event-7", "msg-7", seq = 14L), 14L).accepted)
@@ -157,12 +157,11 @@ class PrologueHerQqReliabilityCoordinatorTest {
             access, "event-7", HerChatMessage(id = "assistant-7", content = "reply", role = "assistant", source = "qq"), outbox
         ) is HerStateCommitResult.Committed)
         assertNotNull(coordinator.claimQqOutbox(access, outbox.id).record)
-        assertTrue(coordinator.completeQqOutbox(
+        val direct = coordinator.completeQqOutbox(
             access, outbox.id, HER_QQ_OUTBOX_STATUS_RETRYABLE, error = "rate limited", retryAfterMs = 60_000L
-        ) is HerStateCommitResult.Committed)
-
-        assertEquals(null, coordinator.claimQqOutbox(access, outbox.id).record)
-        assertEquals(HER_QQ_OUTBOX_STATUS_RETRYABLE, snapshot(coordinator).qqOutbox.single().status)
+        )
+        assertTrue(direct is HerStateCommitResult.PermissionDenied)
+        assertEquals(HER_QQ_OUTBOX_STATUS_SENDING, snapshot(coordinator).qqOutbox.single().status)
     }
 
     @Test
