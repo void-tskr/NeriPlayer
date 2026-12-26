@@ -6,6 +6,8 @@ import com.android.build.api.variant.FilterConfiguration
 import com.android.build.api.artifact.ScopedArtifact
 import com.android.build.api.variant.ScopedArtifacts
 import org.gradle.api.tasks.testing.Test
+import File
+import ToolProvider
 import org.gradle.testing.jacoco.tasks.JacocoReport
 import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import java.util.UUID
@@ -581,14 +583,14 @@ dependencies {
 val verifyReceiptSigningBoundary by tasks.registering {
     doLast {
         val artifactType = org.gradle.api.attributes.Attribute.of("artifactType", String::class.java)
-        fun resolvedFiles(configName: String): List<java.io.File> {
+        fun resolvedFiles(configName: String): List<File> {
             val cfg = configurations.findByName(configName)
                 ?: throw GradleException("Missing configuration $configName")
             return cfg.incoming.artifactView {
                 attributes { attribute(artifactType, "android-classes-jar") }
             }.files.files.toList()
         }
-        fun paths(files: List<java.io.File>) = files.map { it.invariantSeparatorsPath }
+        fun paths(files: List<File>) = files.map { it.invariantSeparatorsPath }
         val compileConfigs = listOf("debugCompileClasspath", "releaseCompileClasspath")
         val testCompileConfigs = listOf(
             "debugUnitTestCompileClasspath", "releaseUnitTestCompileClasspath"
@@ -620,17 +622,17 @@ val verifyReceiptSigningBoundary by tasks.registering {
         fun negativeCompileProbe(configName: String, classpath: List<String>) {
             val dir = layout.buildDirectory.dir("receipt-boundary-probe/$configName").get().asFile
             dir.mkdirs()
-            val src = java.io.File(dir, "ReceiptBoundaryProbe.java")
-            val out = java.io.File(dir, "out").also { it.mkdirs() }
+            val src = File(dir, "ReceiptBoundaryProbe.java")
+            val out = File(dir, "out").also { it.mkdirs() }
             src.writeText(
                 "import moe.ouom.neriplayer.receipt.trust.TrustedReceiptRuntime;\n" +
                     "public class ReceiptBoundaryProbe { TrustedReceiptRuntime value; }\n"
             )
-            val compiler = javax.tools.ToolProvider.getSystemJavaCompiler()
+            val compiler = ToolProvider.getSystemJavaCompiler()
                 ?: throw GradleException("JDK compiler unavailable for receipt negative probe")
             val rc = compiler.run(
                 null, null, null,
-                "-classpath", classpath.joinToString(java.io.File.pathSeparator),
+                "-classpath", classpath.joinToString(File.pathSeparator),
                 "-d", out.absolutePath, src.absolutePath
             )
             // javac must reject importing the runtime-only trust implementation.
@@ -644,7 +646,7 @@ val verifyReceiptSigningBoundary by tasks.registering {
         // Source-level negative boundary: no production or test source may import the trust module.
         val sourceRoots = listOf("src/main", "src/debug", "src/release", "src/test")
         for (root in sourceRoots) {
-            val dir = java.io.File(root)
+            val dir = File(root)
             if (!dir.exists()) continue
             dir.walkTopDown().filter { it.isFile && (it.extension == "kt" || it.extension == "java") }.forEach { f ->
                 val text = f.readText()
