@@ -158,14 +158,20 @@ class PrologueHerRestoreFenceTest {
             backupPrefix = null
         )
         assertTrue(second is HerStateCommitResult.PermissionDenied)
-        assertFalse(coordinator.ticketStore.tryBeginRestore())
         // Restart: marker exists while loaded State epoch is still old -> fail closed.
         val restarted = PrologueHerStateCoordinator(storage)
         val loaded = restarted.snapshot() as HerStateReadResult.Success
         assertEquals(state0.identity.globalEpoch, loaded.state.identity.globalEpoch)
         assertTrue(storage.marker != null)
-        assertTrue(restarted.ticketStore.hasOutstanding { true }.not())
-        assertFalse(restarted.ticketStore.tryBeginRestore())
+        val restartedAccess = localAccess(restarted)
+        val denied = restarted.restoreWithFence(
+            access = restartedAccess,
+            reason = "blocked",
+            newState = loaded.state,
+            backupPrefix = null
+        )
+        assertTrue(denied is HerStateCommitResult.PermissionDenied)
+        assertEquals("restore_fence_closed", (denied as HerStateCommitResult.PermissionDenied).reason)
     }
 
     @Test

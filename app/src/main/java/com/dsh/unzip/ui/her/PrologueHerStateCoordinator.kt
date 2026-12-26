@@ -60,7 +60,7 @@ internal sealed interface HerStateCommitResult {
  */
 internal class PrologueHerStateCoordinator(
     private val storage: HerStateStorage,
-    internal val ticketStore: moe.ouom.neriplayer.receipt.HerDispatchTicketStore =
+    private val ticketStore: moe.ouom.neriplayer.receipt.HerDispatchTicketStore =
         moe.ouom.neriplayer.receipt.HerDispatchTicketStore()
 ) {
     private val mutex = Mutex()
