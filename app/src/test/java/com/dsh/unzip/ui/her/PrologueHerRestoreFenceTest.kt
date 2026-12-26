@@ -231,7 +231,8 @@ class PrologueHerRestoreFenceTest {
         assertTrue(coordinator.replace(access, "seed-unresolved", unresolved) is HerStateCommitResult.Committed)
         storage.savedStates.clear()
         val access2 = localAccess(coordinator)
-        val restored = (coordinator.snapshot() as HerStateReadResult.Success).state.copy(
+        val beforeRestore = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val restored = beforeRestore.copy(
             persona = state0.persona.copy(name = "forced-restored")
         )
         val result = coordinator.restoreWithFence(
@@ -249,7 +250,7 @@ class PrologueHerRestoreFenceTest {
         val committed = (result as HerStateCommitResult.Committed).state
         assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, committed.qqOutbox.single().status)
         assertEquals("forced-restored", committed.persona.name)
-        assertEquals(state0.identity.globalEpoch + 1L, committed.identity.globalEpoch)
+        assertEquals(beforeRestore.identity.globalEpoch + 1L, committed.identity.globalEpoch)
         assertNull(storage.marker)
     }
 
