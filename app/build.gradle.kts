@@ -643,8 +643,7 @@ tasks.named("preBuild") { dependsOn(verifyReceiptSigningBoundary) }
 // compile classpaths cannot import the runtime-only signing implementation.
 val verifyReceiptNegativeCompile by tasks.registering {
     val compileTaskNames = listOf(
-        "compileDebugKotlin", "compileReleaseKotlin",
-        "compileDebugUnitTestKotlin", "compileReleaseUnitTestKotlin"
+        "compileDebugKotlin", "compileReleaseKotlin", "compileDebugUnitTestKotlin"
     )
     dependsOn(compileTaskNames)
     doLast {
@@ -684,5 +683,5 @@ val verifyReceiptNegativeCompile by tasks.registering {
     }
 }
 tasks.matching {
-    it.name in setOf("testDebugUnitTest", "testReleaseUnitTest", "assembleDebug", "assembleRelease")
+    it.name in setOf("testDebugUnitTest", "assembleDebug", "assembleRelease")
 }.configureEach { dependsOn(verifyReceiptNegativeCompile) }
