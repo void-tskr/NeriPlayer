@@ -78,16 +78,17 @@ class PrologueHerBehaviorCoordinatorTest {
         assertEquals(HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED, sending.deliveryStatus)
         assertFalse(PrologueHerMotivationEngine.isVisibleChatMessage(sending.deliveryStatus))
 
-        assertTrue(coordinator.completeLocalMotivationNotification(access, scheduled.id, true, "host_accepted", base + 1_000L) is HerStateCommitResult.Committed)
+        val directAccepted = coordinator.completeLocalMotivationNotification(
+            access, scheduled.id, true, "host_accepted", base + 1_000L
+        )
+        assertTrue(directAccepted is HerStateCommitResult.PermissionDenied)
         state = (coordinator.snapshot() as HerStateReadResult.Success).state
         action = state.behavior.intents[scheduled.id]!!
-        assertEquals(HER_ACTION_STATUS_COMPLETED, action.status)
-        assertEquals(HER_DELIVERY_LOCAL_POSTED, action.deliveryState)
-        val sent = state.messages.single { it.id == action.delivery.localMessageId }
-        assertEquals(HerChatMessageDeliveryStatus.SENT, sent.deliveryStatus)
-        assertTrue(PrologueHerMotivationEngine.isVisibleChatMessage(sent.deliveryStatus))
-        val intention = state.motivation.intentions.single { it.id == action.sourceIntentionId }
-        assertEquals(HER_INTENTION_STATUS_COMPLETED, intention.status)
+        assertEquals(HER_ACTION_STATUS_PROCESSING, action.status)
+        assertEquals(HER_DELIVERY_PROCESSING, action.deliveryState)
+        val sendingStill = state.messages.single { it.id == action.delivery.localMessageId }
+        assertEquals(HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED, sendingStill.deliveryStatus)
+        assertFalse(PrologueHerMotivationEngine.isVisibleChatMessage(sendingStill.deliveryStatus))
     }
 
     @Test

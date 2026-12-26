@@ -502,8 +502,13 @@ class PrologueHerRemediationTest {
         assertEquals(HER_ACTION_STATUS_PROCESSING, state.behavior.intents.getValue(action.id).status)
         assertTrue(state.behavior.intents.getValue(action.id).erasureAt != null)
         assertEquals(HerChatMessageDeliveryStatus.ERASED, state.messages.single { it.id == "msg-erase" }.deliveryStatus)
-        assertTrue(coordinator.completeLocalMotivationNotification(access, action.id, true, "host_accepted", base + 200)
-            is HerStateCommitResult.Committed)
+        val directLocalAccepted = coordinator.completeLocalMotivationNotification(
+            access, action.id, true, "host_accepted", base + 200
+        )
+        assertTrue(directLocalAccepted is HerStateCommitResult.PermissionDenied)
+        assertTrue(coordinator.completeLocalMotivationNotification(
+            access, action.id, false, "erased_rejected", base + 200
+        ) is HerStateCommitResult.Committed)
         state = snapshot(coordinator)
         val msgAfter = state.messages.single { it.id == "msg-erase" }
         assertEquals(HerChatMessageDeliveryStatus.ERASED, msgAfter.deliveryStatus)

@@ -394,10 +394,9 @@ internal class PrologueHerStateCoordinator(
             }
             if (evidence.externalMessageId != null) return false
             if (evidence.evidenceRef.isBlank()) return false
-            return completeLocalMotivationNotification(
+            return completeLocalTrustedAccepted(
                 access = payload.access,
                 intentId = binding.actionIntentId,
-                accepted = true,
                 detail = "trusted_host_accepted",
                 now = now
             ) is HerStateCommitResult.Committed
@@ -3608,17 +3607,46 @@ internal class PrologueHerStateCoordinator(
         }
     }
 
+    /**
+     * Public/legacy LocalHost completion may only record a conservative rejection.
+     * Accepted success is written solely through completeLocalTrustedAccepted after
+     * Ticket/Observation/Evidence verification; direct accepted callers are rejected.
+     */
     internal suspend fun completeLocalMotivationNotification(
         access: HerAccessContext,
         intentId: String,
         accepted: Boolean,
         detail: String,
         now: Long
+    ): HerStateCommitResult {
+        if (accepted) return HerStateCommitResult.PermissionDenied("direct_local_acceptance_forbidden")
+        return completeLocalMotivationInternal(
+            access, intentId, accepted = false, detail, now, allowTrustedAccepted = false
+        )
+    }
+
+    private suspend fun completeLocalTrustedAccepted(
+        access: HerAccessContext,
+        intentId: String,
+        detail: String,
+        now: Long
+    ): HerStateCommitResult = completeLocalMotivationInternal(
+        access, intentId, accepted = true, detail, now, allowTrustedAccepted = true
+    )
+
+    private suspend fun completeLocalMotivationInternal(
+        access: HerAccessContext,
+        intentId: String,
+        accepted: Boolean,
+        detail: String,
+        now: Long,
+        allowTrustedAccepted: Boolean
     ): HerStateCommitResult = updateInternal(
         access = access,
         reason = "behavior.local.complete",
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state ->
+        if (accepted && !allowTrustedAccepted) return@updateInternal state
         val action = state.behavior.intents[intentId] ?: return@updateInternal state
         if (action.status != HER_ACTION_STATUS_PROCESSING) return@updateInternal state
         val targetStatus = if (accepted) HER_ACTION_STATUS_COMPLETED else HER_ACTION_STATUS_FAILED
