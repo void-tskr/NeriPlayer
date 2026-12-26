@@ -4090,42 +4090,59 @@ internal class PrologueHerStateCoordinator(
         if (hasUnresolved && !force) {
             return@withLock abortBeforeMarker(HerStateCommitResult.PermissionDenied("restore_requires_recovery"))
         }
+        val startedAt = System.currentTimeMillis()
+        val nextEpoch = maxOf(newState.identity.globalEpoch, current.identity.globalEpoch + 1L)
+        var marker = HerRestoreFenceMarker(
+            restoreId = java.util.UUID.randomUUID().toString(),
+            phase = "INTENT",
+            stateEpoch = nextEpoch,
+            startedAt = startedAt
+        )
+        // Restore 1/5: durable Intent. Failure before this point reopens admission cleanly.
+        val intentSaved = withContext(NonCancellable) { storage.writeRestoreFence(marker) }
+        if (intentSaved.isFailure) {
+            return@withLock abortBeforeMarker(
+                HerStateCommitResult.PersistFailed(
+                    intentSaved.exceptionOrNull() ?: IllegalStateException("restore intent marker failed")
+                )
+            )
+        }
+        restoreMarkerPresent = true
         if (hasUnresolved && force) {
-            // Forced Restore never assumes old transport stopped. First durably downgrade
-            // every unresolved current attempt to UNKNOWN; failure keeps the gate closed.
+            // Restore 2/5: Disposition. Never assume old transport stopped; durably downgrade
+            // every unresolved current attempt to UNKNOWN before epoch invalidation/state commit.
             val dispositionNow = System.currentTimeMillis()
             val disposition = forcedDispositionState(current, dispositionNow)
             val dispositionNext = PrologueHerMotivationNormalize.normalize(disposition)
                 .copy(stateRevision = current.stateRevision + 1)
             val persisted = withContext(NonCancellable) { storage.save(dispositionNext) }
             if (persisted.isFailure) {
-                restoreGateOpen = false
-                restoreMarkerPresent = true
                 return@withLock HerStateCommitResult.PersistFailed(
                     persisted.exceptionOrNull() ?: IllegalStateException("forced restore disposition failed")
                 )
             }
             state = dispositionNext
             loadResult = HerStateReadResult.Success(dispositionNext)
+            val dispositionMarker = marker.copy(phase = "DISPOSITION")
+            marker = dispositionMarker
+            if (withContext(NonCancellable) { storage.writeRestoreFence(dispositionMarker) }.isFailure) {
+                // Marker remains durable; gate stays closed fail-closed.
+                return@withLock HerStateCommitResult.PersistFailed(IllegalStateException("restore disposition marker failed"))
+            }
             ticketStore.clearForRestore()
             rotateProductionRuntime()
         }
         if (backupPrefix != null) {
             val backedUp = withContext(NonCancellable) { storage.backup(backupPrefix) }
             if (backedUp.isFailure) {
-                return@withLock abortBeforeMarker(
-                    HerStateCommitResult.BackupFailed(
-                        backedUp.exceptionOrNull() ?: IllegalStateException("backup failed")
-                    )
+                return@withLock HerStateCommitResult.BackupFailed(
+                    backedUp.exceptionOrNull() ?: IllegalStateException("backup failed")
                 )
             }
         }
-        val nextEpoch = maxOf(newState.identity.globalEpoch, current.identity.globalEpoch + 1L)
         val scopedNewState = PrologueHerMotivationNormalize.normalize(newState.isolateUnresolvedScopes())
         scopedNewState.scopeIntegrityFailure()?.let { failure ->
-            return@withLock abortBeforeMarker(
-                HerStateCommitResult.PermissionDenied("scope integrity failed: $failure")
-            )
+            return@withLock HerStateCommitResult.PermissionDenied("scope integrity failed: $failure")
         }
         val now = System.currentTimeMillis()
         val sanitized = sanitizeRestoreState(scopedNewState, now)
@@ -4133,27 +4150,21 @@ internal class PrologueHerStateCoordinator(
             stateRevision = (state?.stateRevision ?: current.stateRevision) + 1,
             identity = sanitized.identity.copy(globalEpoch = nextEpoch)
         )
-        val marker = HerRestoreFenceMarker(
-            restoreId = java.util.UUID.randomUUID().toString(),
-            phase = "STATE_COMMIT_INTENT",
-            stateEpoch = nextEpoch,
-            startedAt = now,
+        // Restore 3/5: Epoch invalidation marker is durable before State commit.
+        val epochMarker = marker.copy(
+            phase = "EPOCH_MARKER",
             sourceDigest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest("${reason}:${next.stateRevision}:${next.identity.globalEpoch}".toByteArray())
                 .joinToString("") { "%02x".format(it) }
         )
-        val markerSaved = withContext(NonCancellable) { storage.writeRestoreFence(marker) }
-        if (markerSaved.isFailure) {
-            return@withLock abortBeforeMarker(
-                HerStateCommitResult.PersistFailed(
-                    markerSaved.exceptionOrNull() ?: IllegalStateException("restore fence marker failed")
-                )
-            )
+        if (withContext(NonCancellable) { storage.writeRestoreFence(epochMarker) }.isFailure) {
+            return@withLock HerStateCommitResult.PersistFailed(IllegalStateException("restore epoch marker failed"))
         }
-        restoreMarkerPresent = true
+        marker = epochMarker
         // Epoch invalidation: any Tickets and old runtime key all become invalid.
         ticketStore.clearForRestore()
         rotateProductionRuntime()
+        // Restore 4/5: sanitized State commit carrying stateEpoch+1.
         val saved = withContext(NonCancellable) { storage.save(next) }
         if (saved.isFailure) {
             // Marker remains durable, gate stays closed (fail-closed) until restart/reconciliation.
@@ -4163,6 +4174,8 @@ internal class PrologueHerStateCoordinator(
         }
         state = next
         loadResult = HerStateReadResult.Success(next)
+        // Restore 5/5: Completion marker. If clearing fails, startup epoch reconciliation
+        // observes State epoch >= marker epoch and completes idempotently.
         withContext(NonCancellable) {
             storage.writeRestoreFence(marker.copy(phase = "COMPLETED"))
             storage.clearRestoreFence()

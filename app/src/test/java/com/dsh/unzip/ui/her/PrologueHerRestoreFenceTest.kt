@@ -281,6 +281,39 @@ class PrologueHerRestoreFenceTest {
         assertEquals("restore_requires_recovery", (result as HerStateCommitResult.PermissionDenied).reason)
     }
 
+
+    @Test
+    fun `restore marker stages advance intent disposition epoch marker completion in order`() = runTest {
+        val initial = bootstrap()
+        val storage = FenceStorage(initial)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val unresolved = state0.copy(
+            qqOutbox = listOf(
+                HerQqOutboxRecord(
+                    idempotencyKey = "phase-order", targetKind = "private", targetId = "target",
+                    content = "maybe sent", status = HER_QQ_OUTBOX_STATUS_SENDING
+                )
+            )
+        )
+        assertTrue(coordinator.replace(access, "seed-phase-order", unresolved) is HerStateCommitResult.Committed)
+        storage.savedStates.clear()
+        val access2 = localAccess(coordinator)
+        val before = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val result = coordinator.restoreWithFence(
+            access = access2, reason = "phase-order",
+            newState = before.copy(persona = state0.persona.copy(name = "phase-ok")),
+            backupPrefix = null, force = true
+        )
+        assertTrue(result is HerStateCommitResult.Committed)
+        assertEquals("INTENT", storage.markerPhases[0])
+        assertEquals("DISPOSITION", storage.markerPhases[1])
+        assertTrue("EPOCH_MARKER" in storage.markerPhases)
+        assertEquals("COMPLETED", storage.markerPhases.last())
+        assertTrue(storage.markerPhases.indexOf("EPOCH_MARKER") < storage.markerPhases.indexOf("COMPLETED"))
+    }
+
     @Test
     fun `ticket store restore admission is atomic and blocks old ticket redemption`() = runTest {
         val store = moe.ouom.neriplayer.receipt.HerDispatchTicketStore()
@@ -313,6 +346,7 @@ class PrologueHerRestoreFenceTest {
         var failSave: Boolean = false
         var failMarker: Boolean = false
         val savedStates = mutableListOf<HerState>()
+        val markerPhases = mutableListOf<String>()
 
         override suspend fun load(): HerStateReadResult = loadResult
 
@@ -329,6 +363,7 @@ class PrologueHerRestoreFenceTest {
         override suspend fun writeRestoreFence(marker: HerRestoreFenceMarker): Result<Unit> {
             if (failMarker) return Result.failure(IOException("injected marker failure"))
             this.marker = marker
+            markerPhases += marker.phase
             return Result.success(Unit)
         }
 
