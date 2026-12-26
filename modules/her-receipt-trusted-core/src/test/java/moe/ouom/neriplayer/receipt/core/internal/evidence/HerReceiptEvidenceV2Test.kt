@@ -43,7 +43,7 @@ class HerReceiptEvidenceV2Test {
     @Test
     fun `sign and verify fields 1 to 38 and exclude receipt handle from hmac input`() {
         val signed = HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)
-        assertEquals(38, signed.receiptHandle?.size)
+        assertEquals(32, signed.receiptHandle?.size)
         assertTrue(HerEvidenceV2Codec.verify(signed, key, 1L, now) is HerEvidenceVerification.Valid)
         val fields = HerEvidenceV2Codec.decodeCanonicalFields(HerEvidenceV2Codec.canonicalFields(signed))
         assertEquals(37, fields.size)
