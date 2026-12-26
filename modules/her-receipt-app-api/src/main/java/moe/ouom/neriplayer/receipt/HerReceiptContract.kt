@@ -122,10 +122,7 @@ class HerDispatchTicketStore(
             check(!restoreBlocked) { "restore_fence_closed" }
             val now = clock()
             cleanupLocked(now)
-            while (pending.size >= maxPending) {
-                val oldest = pending.entries.firstOrNull() ?: break
-                pending.remove(oldest.key)
-            }
+            check(pending.size < maxPending) { "ticket_capacity_full" }
             val bytes = ByteArray(32).also { random.nextBytes(it) }
             val token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
             pending[token] = Record(binding, payload, now, now + ttlMs, ++sequence)
@@ -137,6 +134,12 @@ class HerDispatchTicketStore(
      * Atomically validates and consumes a ticket exactly once. If validate
      * returns false the ticket is revoked and cannot be retried.
      */
+    /** Capacity check for callers that must reject rather than throw; no eviction is performed. */
+    fun canIssue(): Boolean = synchronized(lock) {
+        cleanupLocked(clock())
+        !restoreBlocked && pending.size < maxPending
+    }
+
     fun redeem(
         ticket: HerDispatchTicket?,
         validate: (HerDispatchBinding, Any?) -> Boolean

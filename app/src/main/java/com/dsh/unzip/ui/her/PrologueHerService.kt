@@ -881,9 +881,9 @@ class PrologueHerService : Service() {
             }
             is QqWork.Outbox -> {
                 try {
-                    withTimeout(HER_QQ_DELIVERY_TIMEOUT_MS) {
-                        deliverQqOutbox(work.id)
-                    }
+                    // Transport enforces its own bounded 20+30+20+30s stages. Do not
+                    // cancel a possibly-already-sent attempt with a shorter outer timeout.
+                    deliverQqOutbox(work.id)
                 } catch (e: TimeoutCancellationException) {
                     val access = localAccess()
                     if (access != null) {

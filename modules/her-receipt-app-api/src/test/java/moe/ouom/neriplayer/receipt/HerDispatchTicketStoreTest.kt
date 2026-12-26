@@ -39,11 +39,15 @@ class HerDispatchTicketStoreTest {
         assertEquals(0, store.pendingCountForTest()); assertEquals(0, store.consumedCountForTest())
     }
 
-    @Test fun `capacity eviction and revocation`() {
+    @Test fun `capacity rejects without eviction and revocation frees a pending ticket`() {
         val store = HerDispatchTicketStore(maxPending = 2)
-        val a = store.issue(b("a", "o1")); val c = store.issue(b("c", "o2")); val d = store.issue(b("d", "o3"))
-        assertNull(store.redeem(a) { _, _ -> true }); assertEquals(1, store.revokePending { it.outboxId == "o2" })
-        assertNull(store.redeem(c) { _, _ -> true }); assertNotNull(store.redeem(d) { _, _ -> true })
+        val a = store.issue(b("a", "o1")); val c = store.issue(b("c", "o2"))
+        var rejected = false
+        try { store.issue(b("d", "o3")) } catch (_: IllegalStateException) { rejected = true }
+        assertTrue("capacity must reject instead of evicting", rejected)
+        assertEquals(1, store.revokePending { it.outboxId == "o2" })
+        assertNotNull(store.redeem(a) { _, _ -> true })
+        assertNull(store.redeem(c) { _, _ -> true })
     }
 
     @Test fun `concurrent redeem has one winner`() {
