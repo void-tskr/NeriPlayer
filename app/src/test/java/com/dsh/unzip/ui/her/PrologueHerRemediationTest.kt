@@ -1201,23 +1201,27 @@ class PrologueHerRemediationTest {
                     return MockResponse(code = 404)
                 }
             }
-            val (coordinator, initialAccess) = readyCoordinator()
-            var access = initialAccess
-            val state0 = snapshot(coordinator)
-            val scopeId = access.scopeId!!
             val now = System.currentTimeMillis()
+            val seededQq = qqSeed(now)
+            val coordinator = seededQq.coordinator
+            var access = seededQq.local
+            val state0 = seededQq.state
+            val scopeId = seededQq.qqAccess.scopeId!!
             val actionId = "act-ticket-late"
             val outboxId = "out-ticket-late"
             val messageId = "msg-ticket-late"
             val action = HerActionIntent(
-                id = actionId, sourceIntentionId = "intent-ticket-late",
+                id = actionId, scopeId = scopeId, actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+                sourceIntentionId = "intent-ticket-late",
                 targetChannel = HER_CHANNEL_QQ_PRIVATE, targetKind = HER_QQ_KIND_PRIVATE,
+                targetBindingId = seededQq.qqAccess.bindingId.orEmpty(),
+                generatedContent = "normal",
                 summary = "ticket", topicKey = normalizeTopicKey("ticket"), createdAt = now - 60_000L,
                 updatedAt = now - 60_000L, revision = 2L,
                 deliveryState = HER_DELIVERY_SENDING,
                 delivery = HerActionDeliveryRef(
                     localMessageId = messageId, outboxId = outboxId,
-                    dispatchStartedAt = now - 60_000L
+                    dispatchStartedAt = now - 60_000L, transportEligibleAt = 0L
                 ),
                 status = HER_ACTION_STATUS_PROCESSING
             )
@@ -1275,22 +1279,30 @@ class PrologueHerRemediationTest {
             assertEquals(1, state.messages.count { it.id == messageId })
             assertEquals(1, state.behavior.intents.size)
             // State change between issue and redeem invalidates pending ticket before any transport.
-            val second = readyCoordinator()
-            val c2 = second.first
-            var a2 = second.second
-            val s2 = snapshot(c2)
-            val action2 = action.copy(id = "act-invalidated", revision = 2L,
-                delivery = HerActionDeliveryRef(localMessageId = "msg-invalidated", outboxId = "out-invalidated", dispatchStartedAt = now - 60_000L))
+            val secondQq = qqSeed(now + 10_000L)
+            val c2 = secondQq.coordinator
+            val a2 = secondQq.local
+            val s2 = secondQq.state
+            val action2 = action.copy(
+                id = "act-invalidated", revision = 2L,
+                scopeId = secondQq.qqAccess.scopeId!!,
+                targetBindingId = secondQq.qqAccess.bindingId.orEmpty(),
+                delivery = HerActionDeliveryRef(
+                    localMessageId = "msg-invalidated", outboxId = "out-invalidated",
+                    dispatchStartedAt = now - 60_000L, transportEligibleAt = 0L
+                )
+            )
             val out2 = outbox.copy(id = "out-invalidated", idempotencyKey = "out-invalidated",
                 sourceActionIntentId = action2.id, localMessageId = "msg-invalidated",
                 lastAttemptAt = now, updatedAt = now)
             assertTrue(c2.replace(a2, "seed-invalidated-ticket", s2.copy(
                 behavior = s2.behavior.copy(intents = mapOf(action2.id to action2)),
                 qqOutbox = listOf(out2),
-                messages = s2.messages + message.copy(id = "msg-invalidated", sourceActionIntentId = action2.id,
-                    outboxId = out2.id, scopeId = a2.scopeId!!)
+                messages = s2.messages + message.copy(
+                    id = "msg-invalidated", sourceActionIntentId = action2.id,
+                    outboxId = out2.id, scopeId = secondQq.qqAccess.scopeId!!
+                )
             )) is HerStateCommitResult.Committed)
-            a2 = localAccess(c2)
             val invalidated = c2.authorizeQqReceiptTicket(
                 a2, out2.id, now, "app", "secret", baseUrl, tokenSource
             )
@@ -1529,20 +1541,24 @@ class PrologueHerRemediationTest {
                     return MockResponse.Builder().code(200).body("""{"id":"gw-early-1"}""").build()
                 }
             }
-            val (coordinator, initialAccess) = readyCoordinator()
-            var access = initialAccess
-            val state0 = snapshot(coordinator)
-            val scopeId = access.scopeId!!
             val now = System.currentTimeMillis()
+            val seededQq = qqSeed(now)
+            val coordinator = seededQq.coordinator
+            var access = seededQq.local
+            val state0 = seededQq.state
+            val scopeId = seededQq.qqAccess.scopeId!!
             val action = HerActionIntent(
-                id = "act-race-early", sourceIntentionId = "intent-race-early",
+                id = "act-race-early", scopeId = scopeId, actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+                sourceIntentionId = "intent-race-early",
                 targetChannel = HER_CHANNEL_QQ_PRIVATE, targetKind = HER_QQ_KIND_PRIVATE,
+                targetBindingId = seededQq.qqAccess.bindingId.orEmpty(),
+                generatedContent = "race content",
                 summary = "race", topicKey = normalizeTopicKey("race"), createdAt = now - 60_000L,
                 updatedAt = now - 60_000L, revision = 2L,
                 deliveryState = HER_DELIVERY_SENDING,
                 delivery = HerActionDeliveryRef(
                     localMessageId = "msg-race-early", outboxId = "out-race-early",
-                    dispatchStartedAt = now - 60_000L
+                    dispatchStartedAt = now - 60_000L, transportEligibleAt = 0L
                 ),
                 status = HER_ACTION_STATUS_PROCESSING
             )
@@ -1616,6 +1632,40 @@ class PrologueHerRemediationTest {
         val contractSource = contractFile.readText()
         assertFalse(contractSource.contains("HmacSHA256"))
         assertFalse(contractSource.contains("fun sign("))
+    }
+
+    private data class QqSeed(
+        val coordinator: PrologueHerStateCoordinator,
+        val local: HerAccessContext,
+        val state: HerState,
+        val qqAccess: HerAccessContext
+    )
+
+    private suspend fun qqSeed(now: Long): QqSeed {
+        val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(
+            HerState(settings = HerSettings(
+                activeEnabled = true, activeIntervalMinutes = 15,
+                activeQuietStart = 0, activeQuietEnd = 0, behaviorEnabled = true,
+                qq = HerQQConfig(enabled = true, activeEnabled = true, appId = "app")
+            ))
+        )
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(initial))
+        coordinator.load()
+        val resolver = PrologueHerScopeResolver(coordinator)
+        val baseState = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val local = (resolver.resolve(
+            baseState.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID
+        ) as HerScopeResolution.Granted).access
+        val created = coordinator.createQqPairingSession(local, now) as HerPairingCreateOutcome.Created
+        val pending = coordinator.redeemQqPairing(
+            local, created.command, externalAccountId = "open-e2e-1", now = now + 1
+        ) as HerPairingRedeemOutcome.PendingActivation
+        assertTrue(coordinator.confirmQqPendingBinding(local, pending.bindingId, now = now + 2) is HerStateCommitResult.Committed)
+        val paired = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val qqAccess = (resolver.resolve(
+            paired.characterInstanceId, HER_CHANNEL_QQ_PRIVATE, "open-e2e-1"
+        ) as HerScopeResolution.Granted).access
+        return QqSeed(coordinator, local, paired, qqAccess)
     }
 
     private class FakeStorage(private val initial: HerState) : HerStateStorage {

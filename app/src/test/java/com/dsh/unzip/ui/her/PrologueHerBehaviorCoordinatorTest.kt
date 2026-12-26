@@ -341,10 +341,13 @@ class PrologueHerBehaviorCoordinatorTest {
     @Test
     fun `unknown forged receipt cannot complete unknown action or message`() = runTest {
         val base = System.currentTimeMillis()
-        val initial = HerState()
+        val initial = PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
+        val coordinator = PrologueHerStateCoordinator(FakeStorage(initial))
+        val access = localAccess(coordinator)
+        val scopeId = access.scopeId.orEmpty()
         val action = HerActionIntent(
             id = "act-unknown-trusted", sourceIntentionId = "intent-unknown-trusted",
-            targetChannel = HER_CHANNEL_LOCAL, scopeId = "scope-unknown-trusted",
+            targetChannel = HER_CHANNEL_LOCAL, scopeId = scopeId,
             summary = "可信确认", topicKey = "trusted", createdAt = base,
             updatedAt = base, revision = 2L, status = HER_ACTION_STATUS_UNKNOWN,
             delivery = HerActionDeliveryRef(localMessageId = "msg-unknown-trusted"),
@@ -355,19 +358,17 @@ class PrologueHerBehaviorCoordinatorTest {
         )
         val message = HerChatMessage(
             id = "msg-unknown-trusted", role = "assistant", content = "可信确认",
-            scopeId = "scope-unknown-trusted",
+            scopeId = scopeId,
             deliveryStatus = HerChatMessageDeliveryStatus.UNKNOWN, createdAt = base
         )
         val seeded = initial.copy(
             behavior = initial.behavior.copy(intents = mapOf(action.id to action)),
             messages = listOf(message)
         )
-        val coordinator = PrologueHerStateCoordinator(FakeStorage(initial))
-        var access = localAccess(coordinator)
         assertTrue(coordinator.replace(access, "seed-trusted", seeded) is HerStateCommitResult.Committed)
-        access = localAccess(coordinator)
+        val refreshedAccess = localAccess(coordinator)
         val result = coordinator.completeUnknownReview(
-            access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
+            refreshedAccess, action.id, HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
             HerUnknownEvidence(
                 trustedSource = "local_notification_host", evidenceRef = "forged",
                 observedAt = base, relatedActionIntentId = action.id,
