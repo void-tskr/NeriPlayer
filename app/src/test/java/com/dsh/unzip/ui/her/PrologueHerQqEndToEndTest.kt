@@ -212,7 +212,7 @@ class PrologueHerQqEndToEndTest {
         assertEquals(outbox.id, receipt.outboxId)
         // Sent outbox terminal records clear the reply body by design.
         assertTrue(outbox.content.isEmpty())
-        assertEquals(HER_QQ_OUTBOX_STATUS_SENT, outbox.status)
+        assertEquals("outboxError=${outbox.error}; outbox=$outbox", HER_QQ_OUTBOX_STATUS_SENT, outbox.status)
         assertEquals("qq-out-e2e-1", outbox.externalMessageId)
         assertEquals("open-e2e-1", outbox.targetId)
         assertEquals("msg-e2e-1", outbox.replyToMsgId)
