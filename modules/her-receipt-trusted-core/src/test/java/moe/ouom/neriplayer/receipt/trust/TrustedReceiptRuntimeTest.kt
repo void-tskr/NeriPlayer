@@ -233,7 +233,10 @@ class TrustedReceiptRuntimeTest {
             val job = launch(Dispatchers.Default) { runtime.dispatchQq(ticket) }
             delay(100)
             job.cancelAndJoin()
-            assertEquals(0, cancelledPort.completeCalls)
+            // Cancellation after redeem is not "not sent": persist one conservative UNKNOWN.
+            assertEquals(1, cancelledPort.completeCalls)
+            assertEquals(HerReceiptOutcome.UNKNOWN, cancelledPort.outcome)
+            assertNull(cancelledPort.completed)
         } finally {
             releaseCancel.countDown()
             server.close()
