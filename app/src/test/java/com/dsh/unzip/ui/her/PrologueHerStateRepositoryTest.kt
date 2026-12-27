@@ -743,6 +743,19 @@ class PrologueHerStateRepositoryTest {
         assertTrue(journal.readText().contains("ABORTED\t$txAbort\trecovered"))
     }
 
+    @Test
+    fun `restore writes committed state commit journal entry`() = runTest {
+        repo.save(HerState(stateRevision = 1, persona = HerPersona(name = "one"))).getOrThrow()
+        val backup = repo.backupBlocking("manual").getOrThrow()!!
+        repo.save(HerState(stateRevision = 2, persona = HerPersona(name = "two"))).getOrThrow()
+        repo.restoreBlocking(backup)
+        val restored = repo.load() as HerStateReadResult.Success
+        assertEquals(1L, restored.state.stateRevision)
+        val journal = File(temp.root, "state_commit.journal").readText()
+        assertTrue(journal.contains("INTENT\t"))
+        assertTrue(journal.contains("COMMITTED\t") && journal.contains("\trestore"))
+    }
+
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { byte -> (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
