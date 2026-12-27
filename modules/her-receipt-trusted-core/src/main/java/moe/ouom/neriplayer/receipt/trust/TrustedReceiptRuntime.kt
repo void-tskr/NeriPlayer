@@ -32,6 +32,17 @@ import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceTargetKind
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceV2Codec
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceVerification
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerReceiptEvidenceV2
+import moe.ouom.neriplayer.receipt.core.internal.host.HerExecutionCapability
+import moe.ouom.neriplayer.receipt.core.internal.host.HerHostAttachResult
+import moe.ouom.neriplayer.receipt.core.internal.host.HerHostBeginResult
+import moe.ouom.neriplayer.receipt.core.internal.host.HerHostDispatchBinding
+import moe.ouom.neriplayer.receipt.core.internal.host.HerHostIssueResult
+import moe.ouom.neriplayer.receipt.core.internal.host.HerHostLease
+import moe.ouom.neriplayer.receipt.core.internal.host.HerHostRedeemResult
+import moe.ouom.neriplayer.receipt.core.internal.host.HerHostTicket
+import moe.ouom.neriplayer.receipt.core.internal.host.HerHostTicketRegistry
+import moe.ouom.neriplayer.receipt.core.internal.host.HerInMemoryHostJournal
+import moe.ouom.neriplayer.receipt.core.internal.host.HerTransportObservationV2
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -56,6 +67,8 @@ class TrustedReceiptRuntime internal constructor(
 ) : HerTrustedReceiptRuntime {
     private val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
     private val keyEpoch: Long = 1L
+    private val hostRegistry = HerHostTicketRegistry(HerInMemoryHostJournal())
+    private data class HostStart(val ticket: HerHostTicket, val capability: HerExecutionCapability)
     private data class QqResult(
         val outcome: HerReceiptOutcome,
         val externalId: String? = null,
@@ -97,6 +110,11 @@ class TrustedReceiptRuntime internal constructor(
 
     override suspend fun dispatchQq(ticket: HerDispatchTicket): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
+        val attempt = attemptIdFor(ticket.dispatchAttemptId, QQ_ADAPTER, binding)
+        val hostStart = startHost(attempt, QQ_ADAPTER, binding)
+            ?: return port.completeDispatch(
+                ticket, HerReceiptOutcome.UNKNOWN, null, null, "host_ticket_failed"
+            )
         // Hard total transport budget: 20s token + 30s HTTP + 20s refresh + 30s retry = 100s.
         val result = try {
             // Real transport timers must use real time (not a TestCoroutineScheduler's
@@ -110,10 +128,35 @@ class TrustedReceiptRuntime internal constructor(
             // Once START_MARKER/Ticket is redeemed, cancellation never means not-sent.
             // Persist conservative UNKNOWN through the fixed port before propagating.
             withContext(NonCancellable) {
-                port.completeDispatch(ticket, HerReceiptOutcome.UNKNOWN, null, null, "transport_cancelled")
+                val observedAt = System.currentTimeMillis()
+                val lease = hostObservationLease(
+                    hostStart, HerEvidenceOutcome.UNKNOWN, observedAt, null, null, false
+                )
+                val completed = port.completeDispatch(
+                    ticket, HerReceiptOutcome.UNKNOWN, null, null, "transport_cancelled"
+                )
+                if (lease != null) {
+                    hostRegistry.applyCoordinatorResult(lease, committed = completed, now = System.currentTimeMillis())
+                }
             }
             throw e
         }
+        val observedAt = System.currentTimeMillis()
+        val hostOutcome = when (result.outcome) {
+            HerReceiptOutcome.SENT -> HerEvidenceOutcome.SENT
+            HerReceiptOutcome.ACCEPTED -> HerEvidenceOutcome.ACCEPTED
+            HerReceiptOutcome.RETRYABLE -> HerEvidenceOutcome.RETRYABLE
+            HerReceiptOutcome.UNKNOWN -> HerEvidenceOutcome.UNKNOWN
+            HerReceiptOutcome.FAILED -> HerEvidenceOutcome.FAILED
+            HerReceiptOutcome.REJECTED -> HerEvidenceOutcome.REJECTED
+        }
+        val lease = hostObservationLease(
+            hostStart, hostOutcome, observedAt,
+            result.externalId, result.resultCode, result.outcome == HerReceiptOutcome.SENT
+        )
+            ?: return port.completeDispatch(
+                ticket, HerReceiptOutcome.UNKNOWN, null, null, "host_observation_failed"
+            )
         if (result.outcome == HerReceiptOutcome.SENT) {
             val id = result.externalId?.takeIf { it.isNotBlank() } ?: return false
             val evidence = issue(
@@ -121,25 +164,108 @@ class TrustedReceiptRuntime internal constructor(
                 trustedSource = "qq_platform_receipt",
                 externalMessageId = id,
                 evidenceRef = id,
-                observedAt = System.currentTimeMillis(),
+                observedAt = observedAt,
                 binding = binding,
                 now = System.currentTimeMillis(),
-                dispatchAttemptId = ticket.dispatchAttemptId,
-                resultCode = result.resultCode
+                dispatchAttemptId = attempt,
+                resultCode = result.resultCode,
+                hostTicketId = hostStart.ticket.ticketId,
+                hostLease = lease
             )
             if (evidence == null) {
-                return port.completeDispatch(
+                val completed = port.completeDispatch(
                     ticket, HerReceiptOutcome.UNKNOWN, null, null, "evidence_issue_failed"
                 )
+                hostRegistry.applyCoordinatorResult(lease, committed = completed, now = System.currentTimeMillis())
+                return completed
             }
-            return port.completeDispatch(
+            val completed = port.completeDispatch(
                 ticket, result.outcome, evidence, id, result.detail, result.retryAfterMs
             )
+            hostRegistry.applyCoordinatorResult(lease, committed = completed, now = System.currentTimeMillis())
+            return completed
         }
-        return port.completeDispatch(
+        val completed = port.completeDispatch(
             ticket, result.outcome, null, result.externalId, result.detail, result.retryAfterMs
         )
+        hostRegistry.applyCoordinatorResult(lease, committed = completed, now = System.currentTimeMillis())
+        return completed
     }
+
+    private suspend fun startHost(
+        attempt: String,
+        adapterId: String,
+        binding: HerDispatchBinding
+    ): HostStart? {
+        val qq = adapterId == QQ_ADAPTER
+        val operation = if (!qq) HerEvidenceOperation.LOCAL_NOTIFICATION
+        else if (binding.targetKind == "group") HerEvidenceOperation.QQ_GROUP else HerEvidenceOperation.QQ_PRIVATE
+        val targetKind = if (!qq) HerEvidenceTargetKind.LOCAL_NOTIFICATION_HOST
+        else if (binding.targetKind == "group") HerEvidenceTargetKind.QQ_GROUP else HerEvidenceTargetKind.QQ_PRIVATE
+        val scopeId = binding.scopeId.ifBlank { "legacy:scope:${binding.targetId}" }
+        val bindingId = if (qq) "binding:$scopeId:${binding.targetId}" else null
+        val hostBinding = HerHostDispatchBinding(
+            dispatchAttemptId = attempt,
+            operation = operation,
+            actionIntentId = binding.actionIntentId.ifBlank { "legacy:action" },
+            outboxId = if (qq) binding.outboxId?.takeIf { it.isNotBlank() } ?: "legacy:outbox:${binding.actionIntentId}" else null,
+            localMessageId = binding.localMessageId,
+            targetKind = targetKind,
+            targetId = binding.targetId,
+            bindingId = bindingId,
+            scopeId = scopeId,
+            authorizedRevision = binding.dispatchRevision,
+            requestFingerprint = requestFingerprint(binding)
+        )
+        val issued = hostRegistry.issue(hostBinding) as? HerHostIssueResult.Issued ?: return null
+        val redeemed = hostRegistry.redeem(issued.ticket.ticketId) as? HerHostRedeemResult.Redeemed ?: return null
+        return HostStart(issued.ticket, redeemed.capability)
+    }
+
+    private suspend fun hostObservationLease(
+        start: HostStart,
+        outcome: HerEvidenceOutcome,
+        observedAt: Long,
+        externalId: String?,
+        resultCode: Int?,
+        platformResponse: Boolean
+    ): HerHostLease? {
+        val cap = start.capability
+        val observation = HerTransportObservationV2(
+            observationId = java.util.UUID.randomUUID().toString(),
+            operation = cap.operation,
+            dispatchAttemptId = cap.dispatchAttemptId,
+            requestFingerprint = cap.requestFingerprint,
+            observedAt = observedAt,
+            outcome = outcome,
+            platformResponse = platformResponse,
+            resultCode = resultCode,
+            externalPlatformMessageId = externalId,
+            resultDigest = sha256("${cap.dispatchAttemptId}|${outcome.name}|$observedAt|${externalId.orEmpty()}"),
+            responseClass = when (outcome) {
+                HerEvidenceOutcome.SENT, HerEvidenceOutcome.ACCEPTED -> 2
+                HerEvidenceOutcome.RETRYABLE -> 4
+                else -> 0
+            },
+            tokenRefreshCount = 0,
+            requestAttemptCount = 1
+        )
+        val attached = hostRegistry.attachObservation(cap, observation)
+        if (attached !is HerHostAttachResult.Attached && attached !is HerHostAttachResult.Idempotent) {
+            return null
+        }
+        val begun = hostRegistry.beginCompleting(start.ticket.ticketId)
+        return (begun as? HerHostBeginResult.LeaseCreated)?.lease
+    }
+
+    private fun attemptIdFor(raw: String, adapterId: String, binding: HerDispatchBinding): String =
+        raw.takeIf { it.matches(Regex("attempt:[A-Za-z0-9_-]{43}")) }
+            ?: "attempt:" + b64(sha256("$adapterId\u0000${binding.scopeId}\u0000${binding.actionIntentId}\u0000${binding.targetId}"))
+
+    private fun requestFingerprint(binding: HerDispatchBinding): ByteArray = sha256(
+        "${binding.apiBaseUrl}|${binding.targetKind}|${binding.targetId}|${binding.messageSeq}|" +
+            "${binding.replyToMsgId.orEmpty()}|${binding.content}"
+    )
 
     override suspend fun dispatchLocal(ticket: HerDispatchTicket): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
@@ -360,15 +486,16 @@ class TrustedReceiptRuntime internal constructor(
         binding: HerDispatchBinding,
         now: Long,
         dispatchAttemptId: String = "",
-        resultCode: Int? = null
+        resultCode: Int? = null,
+        hostTicketId: String? = null,
+        hostLease: HerHostLease? = null
     ): HerReceiptEvidence? {
         if (adapterId !in activeAdapters) return null
         if (!validTime(observedAt, now)) return null
         if (evidenceRef.isBlank()) return null
         val qq = adapterId == QQ_ADAPTER
         if (qq && (externalMessageId.isNullOrBlank() || evidenceRef != externalMessageId)) return null
-        val attempt = dispatchAttemptId.takeIf { it.matches(Regex("attempt:[A-Za-z0-9_-]{43}")) }
-            ?: "attempt:" + b64(sha256("$adapterId\u0000${binding.scopeId}\u0000${binding.actionIntentId}\u0000${binding.targetId}\u0000$observedAt"))
+        val attempt = attemptIdFor(dispatchAttemptId, adapterId, binding)
         val operation = if (!qq) HerEvidenceOperation.LOCAL_NOTIFICATION
         else if (binding.targetKind == "group") HerEvidenceOperation.QQ_GROUP else HerEvidenceOperation.QQ_PRIVATE
         val targetKind = if (!qq) HerEvidenceTargetKind.LOCAL_NOTIFICATION_HOST
@@ -409,9 +536,9 @@ class TrustedReceiptRuntime internal constructor(
             resultDigest = resultDigest,
             contentDigest = sha256(binding.content),
             requestFingerprint = requestFingerprint,
-            ticketIdHash = sha256("ticket:$attempt"),
-            ticketLeaseIdHash = sha256("lease:$attempt"),
-            settlementTxIdHash = sha256("tx:$attempt"),
+            ticketIdHash = hostTicketId?.let { sha256("her:ticket-v2\u0000$it") } ?: sha256("ticket:$attempt"),
+            ticketLeaseIdHash = hostLease?.leaseId?.let { sha256("her:lease-v2\u0000$it") } ?: sha256("lease:$attempt"),
+            settlementTxIdHash = hostLease?.settlementTxId?.let { sha256("her:tx-v2\u0000$it") } ?: sha256("tx:$attempt"),
             transportObservationDigest = sha256("observation:$attempt|$observedAt|${externalMessageId.orEmpty()}"),
             ticketDeadlineAt = startedAt + HerEvidenceV2Codec.TICKET_DEADLINE_MS,
             messageSeq = if (qq) binding.messageSeq.toLong() else null,
