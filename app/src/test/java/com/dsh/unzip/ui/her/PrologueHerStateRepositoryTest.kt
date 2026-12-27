@@ -719,6 +719,30 @@ class PrologueHerStateRepositoryTest {
         assertFalse(meta.exists())
     }
 
+    @Test
+    fun `interrupted state commit journal reconciles committed and aborted intents`() = runTest {
+        repo.save(HerState(stateRevision = 1, persona = HerPersona(name = "base"))).getOrThrow()
+        val next = repo.prepareStateWrite(HerState(stateRevision = 2, persona = HerPersona(name = "next")))
+        val journal = File(temp.root, "state_commit.journal")
+        val tx = "tx-recover-1"
+        journal.appendText(
+            "INTENT\t$tx\t2\t${sha256Hex(stateFile.readBytes())}\t${sha256Hex(next.encryptedBytes)}\n"
+        )
+        stateFile.writeBytes(next.encryptedBytes)
+        val loaded = repo.load() as HerStateReadResult.Success
+        assertEquals(2L, loaded.state.stateRevision)
+        assertTrue(journal.readText().contains("COMMITTED\t$tx\t${sha256Hex(next.encryptedBytes)}\trecovered"))
+
+        val txAbort = "tx-recover-2"
+        val absent = repo.prepareStateWrite(HerState(stateRevision = 3, persona = HerPersona(name = "absent")))
+        journal.appendText(
+            "INTENT\t$txAbort\t3\t${sha256Hex(stateFile.readBytes())}\t${sha256Hex(absent.encryptedBytes)}\n"
+        )
+        val still = repo.load() as HerStateReadResult.Success
+        assertEquals(2L, still.state.stateRevision)
+        assertTrue(journal.readText().contains("ABORTED\t$txAbort\trecovered"))
+    }
+
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { byte -> (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
