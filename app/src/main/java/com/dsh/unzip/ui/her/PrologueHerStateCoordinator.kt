@@ -360,7 +360,8 @@ internal class PrologueHerStateCoordinator(
         evidence: moe.ouom.neriplayer.receipt.HerReceiptEvidence,
         binding: moe.ouom.neriplayer.receipt.HerDispatchBinding,
         expectedAdapter: String,
-        expectedSource: String
+        expectedSource: String,
+        expectedSessionRef: String
     ): Boolean {
         if (evidence.receiptAdapterId != expectedAdapter) return false
         if (evidence.trustedSource != expectedSource) return false
@@ -368,7 +369,14 @@ internal class PrologueHerStateCoordinator(
         if (evidence.relatedTargetId != binding.targetId) return false
         if (evidence.relatedOutboxId != binding.outboxId) return false
         if (evidence.relatedLocalMessageId != binding.localMessageId) return false
-        if (evidence.sessionRef != "trusted:${binding.scopeId}:${binding.dispatchRevision}") return false
+        // Bind to the exact Ticket attempt. Old attempt evidence cannot settle a newer
+        // attempt even for the same Action/Outbox/Scope (same-process R2-05 only).
+        if (expectedSessionRef.isNotBlank()) {
+            if (evidence.sessionRef != expectedSessionRef) return false
+        } else if (evidence.sessionRef != "trusted:${binding.scopeId}:${binding.dispatchRevision}") {
+            // Legacy/forged tickets without an attempt identity must not satisfy production.
+            return false
+        }
         return true
     }
 
@@ -398,9 +406,11 @@ internal class PrologueHerStateCoordinator(
             if (outcome != moe.ouom.neriplayer.receipt.HerReceiptOutcome.ACCEPTED) return false
             if (evidence == null) return false
             if (!verifyProductionReceiptEvidence(evidence, now)) return false
-            if (!evidenceMatchesBinding(evidence, binding, "local_host_adapter", "local_notification_host")) {
-                return false
-            }
+            if (!evidenceMatchesBinding(
+                    evidence, binding, "local_host_adapter", "local_notification_host",
+                    ticket.dispatchAttemptId
+                )
+            ) return false
             if (evidence.externalMessageId != null) return false
             if (evidence.evidenceRef.isBlank()) return false
             return completeLocalTrustedAccepted(
@@ -454,7 +464,8 @@ internal class PrologueHerStateCoordinator(
                 if (id != evidence.externalMessageId || id != evidence.evidenceRef) return false
                 if (!verifyProductionReceiptEvidence(evidence, now)) return false
                 if (!evidenceMatchesBinding(
-                        evidence, binding, "qq_gateway_adapter", "qq_platform_receipt"
+                        evidence, binding, "qq_gateway_adapter", "qq_platform_receipt",
+                        ticket.dispatchAttemptId
                     )
                 ) return false
                 val mapped = HerUnknownEvidence(

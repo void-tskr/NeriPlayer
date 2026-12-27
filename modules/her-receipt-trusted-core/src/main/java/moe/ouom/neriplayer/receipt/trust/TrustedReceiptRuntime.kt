@@ -74,7 +74,8 @@ class TrustedReceiptRuntime internal constructor(
                 evidenceRef = id,
                 observedAt = System.currentTimeMillis(),
                 binding = binding,
-                now = System.currentTimeMillis()
+                now = System.currentTimeMillis(),
+                dispatchAttemptId = ticket.dispatchAttemptId
             ) ?: return false
             return port.completeDispatch(
                 ticket, result.outcome, evidence, id, result.detail, result.retryAfterMs
@@ -146,7 +147,8 @@ class TrustedReceiptRuntime internal constructor(
             evidenceRef = "local-host-submitted:${binding.localMessageId ?: binding.actionIntentId}",
             observedAt = System.currentTimeMillis(),
             binding = binding,
-            now = System.currentTimeMillis()
+            now = System.currentTimeMillis(),
+            dispatchAttemptId = ticket.dispatchAttemptId
         ) ?: return false
         return port.completeDispatch(ticket, HerReceiptOutcome.ACCEPTED, evidence, null, null)
     }
@@ -293,7 +295,8 @@ class TrustedReceiptRuntime internal constructor(
         evidenceRef: String,
         observedAt: Long,
         binding: HerDispatchBinding,
-        now: Long
+        now: Long,
+        dispatchAttemptId: String = ""
     ): HerReceiptEvidence? {
         if (adapterId !in activeAdapters) return null
         if (!validTime(observedAt, now)) return null
@@ -310,7 +313,8 @@ class TrustedReceiptRuntime internal constructor(
             relatedOutboxId = binding.outboxId,
             relatedLocalMessageId = binding.localMessageId,
             relatedTargetId = binding.targetId,
-            sessionRef = "trusted:${binding.scopeId}:${binding.dispatchRevision}",
+            sessionRef = dispatchAttemptId.takeIf { it.isNotBlank() }
+                ?: "trusted:${binding.scopeId}:${binding.dispatchRevision}",
             receiptAdapterId = adapterId,
             receiptHandle = null
         )

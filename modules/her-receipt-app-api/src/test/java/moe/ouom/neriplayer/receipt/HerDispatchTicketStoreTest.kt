@@ -50,6 +50,17 @@ class HerDispatchTicketStoreTest {
         assertNull(store.redeem(c) { _, _ -> true })
     }
 
+    @Test fun `issued tickets carry unique attempt ids that bind evidence sessions`() {
+        val store = HerDispatchTicketStore()
+        val a = store.issue(b("a", "o1"))
+        val c = store.issue(b("c", "o2"))
+        assertTrue(a.dispatchAttemptId.startsWith("attempt:"))
+        assertTrue(c.dispatchAttemptId.startsWith("attempt:"))
+        assertTrue(a.dispatchAttemptId != c.dispatchAttemptId)
+        val forged = object : HerDispatchTicket { override val issuer: Any? = null }
+        assertEquals("", forged.dispatchAttemptId)
+    }
+
     @Test fun `concurrent redeem has one winner`() {
         val store = HerDispatchTicketStore(); val t = store.issue(b())
         val validations = AtomicInteger(); val winners = AtomicInteger()

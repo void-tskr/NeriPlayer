@@ -27,6 +27,8 @@ data class HerReceiptEvidence(
 interface HerDispatchTicket {
     /** Opaque routing reference supplied by the issuing store; implementations cannot redeem without store possession. */
     val issuer: Any?
+    /** Unforgeable per-attempt identity bound into Evidence sessionRef; empty only for legacy/forged tickets. */
+    val dispatchAttemptId: String get() = ""
 }
 
 enum class HerReceiptOutcome { SENT, FAILED, RETRYABLE, ACCEPTED, REJECTED, UNKNOWN }
@@ -98,7 +100,11 @@ class HerDispatchTicketStore(
     private val ttlMs: Long = 5L * 60L * 1000L,
     private val maxPending: Int = 64
 ) {
-    private class TokenTicket(val token: String, override val issuer: Any?) : HerDispatchTicket
+    private class TokenTicket(
+        val token: String,
+        override val issuer: Any?,
+        override val dispatchAttemptId: String
+    ) : HerDispatchTicket
     private data class Record(
         val binding: HerDispatchBinding,
         val payload: Any?,
@@ -125,8 +131,10 @@ class HerDispatchTicketStore(
             check(pending.size < maxPending) { "ticket_capacity_full" }
             val bytes = ByteArray(32).also { random.nextBytes(it) }
             val token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+            val attemptBytes = ByteArray(32).also { random.nextBytes(it) }
+            val attemptId = "attempt:" + Base64.getUrlEncoder().withoutPadding().encodeToString(attemptBytes)
             pending[token] = Record(binding, payload, now, now + ttlMs, ++sequence)
-            return TokenTicket(token, issuer)
+            return TokenTicket(token, issuer, attemptId)
         }
     }
 

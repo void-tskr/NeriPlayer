@@ -100,6 +100,24 @@ class TrustedReceiptRuntimeTest {
         } finally { server.close() }
     }
 
+    @Test fun `ticket attempt identity is bound into evidence sessionRef`() = runTest {
+        val server = newServer()
+        try {
+            server.enqueue(MockResponse.Builder().code(200).body("""{"id":"attempt-bound-1"}""").build())
+            val port = Port(qqBinding(server.url("/").toString().trimEnd('/')))
+            val runtime = TrustedReceiptRuntime(port = port)
+            val attemptTicket = object : HerDispatchTicket {
+                override val issuer: Any? = null
+                override val dispatchAttemptId: String = "attempt:" + "A".repeat(43)
+            }
+            assertTrue(runtime.dispatchQq(attemptTicket))
+            val ev = port.completed
+            assertNotNull(ev)
+            assertEquals(attemptTicket.dispatchAttemptId, ev!!.sessionRef)
+            assertTrue(runtime.verify(ev, System.currentTimeMillis()))
+        } finally { server.close() }
+    }
+
     @Test fun `qq 2xx without id or invalid body is UNKNOWN and never SENT`() = runTest {
         val server = newServer()
         try {
