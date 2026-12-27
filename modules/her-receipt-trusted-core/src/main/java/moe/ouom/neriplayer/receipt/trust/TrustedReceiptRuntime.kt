@@ -25,6 +25,13 @@ import moe.ouom.neriplayer.receipt.HerReceiptEvidence
 import moe.ouom.neriplayer.receipt.HerReceiptOutcome
 import moe.ouom.neriplayer.receipt.HerTicketRedeemPort
 import moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceOperation
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceOutcome
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceReasonCode
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceTargetKind
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceV2Codec
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceVerification
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerReceiptEvidenceV2
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -48,11 +55,13 @@ class TrustedReceiptRuntime internal constructor(
     private val notificationSink: ((HerDispatchBinding) -> Boolean)? = null
 ) : HerTrustedReceiptRuntime {
     private val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
+    private val keyEpoch: Long = 1L
     private data class QqResult(
         val outcome: HerReceiptOutcome,
         val externalId: String? = null,
         val detail: String? = null,
-        val retryAfterMs: Long? = null
+        val retryAfterMs: Long? = null,
+        val resultCode: Int? = null
     )
 
     override fun verify(evidence: HerReceiptEvidence?, now: Long): Boolean {
@@ -70,8 +79,20 @@ class TrustedReceiptRuntime internal constructor(
             if (!evidence.evidenceRef.startsWith("local-host-submitted:")) return false
         }
         if (!validTime(evidence.observedAt, now)) return false
-        val handle = evidence.receiptHandle ?: return false
-        return MessageDigest.isEqual(handle.toByteArray(), sign(evidence).toByteArray())
+        val token = evidence.receiptHandle ?: return false
+        // Production accepts only the Evidence v2 signed schema; legacy HMAC strings fail decode.
+        val v2 = HerEvidenceV2Codec.decodeSigned(token) ?: return false
+        if (HerEvidenceV2Codec.verify(v2, key, keyEpoch, now) !is HerEvidenceVerification.Valid) return false
+        if (v2.adapterId != adapterId || v2.trustedSource != evidence.trustedSource) return false
+        if (v2.dispatchAttemptId != evidence.sessionRef) return false
+        if (v2.actionIntentId != evidence.relatedActionIntentId) return false
+        if (v2.outboxId != evidence.relatedOutboxId) return false
+        if (v2.localMessageId != evidence.relatedLocalMessageId) return false
+        if (v2.targetId != evidence.relatedTargetId) return false
+        if (v2.observedAt != evidence.observedAt) return false
+        if (v2.evidenceRef != evidence.evidenceRef) return false
+        if (v2.externalPlatformMessageId != evidence.externalMessageId) return false
+        return true
     }
 
     override suspend fun dispatchQq(ticket: HerDispatchTicket): Boolean {
@@ -103,7 +124,8 @@ class TrustedReceiptRuntime internal constructor(
                 observedAt = System.currentTimeMillis(),
                 binding = binding,
                 now = System.currentTimeMillis(),
-                dispatchAttemptId = ticket.dispatchAttemptId
+                dispatchAttemptId = ticket.dispatchAttemptId,
+                resultCode = result.resultCode
             )
             if (evidence == null) {
                 return port.completeDispatch(
@@ -240,7 +262,7 @@ class TrustedReceiptRuntime internal constructor(
                 val id = runCatching { JSONObject(text).optString("id") }.getOrNull()
                     ?.takeIf { it.isNotBlank() }
                     ?: return QqResult(HerReceiptOutcome.UNKNOWN, detail = "response missing id")
-                return QqResult(HerReceiptOutcome.SENT, externalId = id)
+                return QqResult(HerReceiptOutcome.SENT, externalId = id, resultCode = code)
             }
             if (code == 429 || code >= 500) {
                 val retryAfter = res.header("Retry-After")?.trim()?.toLongOrNull()
@@ -337,30 +359,93 @@ class TrustedReceiptRuntime internal constructor(
         observedAt: Long,
         binding: HerDispatchBinding,
         now: Long,
-        dispatchAttemptId: String = ""
+        dispatchAttemptId: String = "",
+        resultCode: Int? = null
     ): HerReceiptEvidence? {
         if (adapterId !in activeAdapters) return null
         if (!validTime(observedAt, now)) return null
         if (evidenceRef.isBlank()) return null
-        if (adapterId == QQ_ADAPTER && (externalMessageId.isNullOrBlank() || evidenceRef != externalMessageId)) {
+        val qq = adapterId == QQ_ADAPTER
+        if (qq && (externalMessageId.isNullOrBlank() || evidenceRef != externalMessageId)) return null
+        val attempt = dispatchAttemptId.takeIf { it.matches(Regex("attempt:[A-Za-z0-9_-]{43}")) }
+            ?: "attempt:" + b64(sha256("$adapterId\u0000${binding.scopeId}\u0000${binding.actionIntentId}\u0000${binding.targetId}\u0000$observedAt"))
+        val operation = if (!qq) HerEvidenceOperation.LOCAL_NOTIFICATION
+        else if (binding.targetKind == "group") HerEvidenceOperation.QQ_GROUP else HerEvidenceOperation.QQ_PRIVATE
+        val targetKind = if (!qq) HerEvidenceTargetKind.LOCAL_NOTIFICATION_HOST
+        else if (binding.targetKind == "group") HerEvidenceTargetKind.QQ_GROUP else HerEvidenceTargetKind.QQ_PRIVATE
+        val actionId = binding.actionIntentId.ifBlank { "legacy:action" }
+        val outboxId = if (qq) binding.outboxId?.takeIf { it.isNotBlank() } ?: "legacy:outbox:$actionId" else null
+        val bindingId = if (qq) "binding:${binding.scopeId}:${binding.targetId}" else null
+        val startedAt = observedAt
+        val issuedAt = maxOf(now, observedAt)
+        val resultDigest = sha256("${externalMessageId.orEmpty()}|$adapterId|$trustedSource|$observedAt")
+        val requestFingerprint = sha256(
+            "${binding.apiBaseUrl}|${binding.targetKind}|${binding.targetId}|${binding.messageSeq}|" +
+                "${binding.replyToMsgId.orEmpty()}|${binding.content}"
+        )
+        val unsigned = HerReceiptEvidenceV2(
+            keyId = "",
+            keyEpoch = keyEpoch,
+            operation = operation,
+            adapterId = adapterId,
+            trustedSource = trustedSource,
+            dispatchAttemptId = attempt,
+            actionIntentId = actionId,
+            outboxId = outboxId,
+            localMessageId = binding.localMessageId,
+            targetKind = targetKind,
+            targetId = binding.targetId,
+            bindingId = bindingId,
+            scopeId = binding.scopeId,
+            authorizedRevision = binding.dispatchRevision,
+            authorizedAt = startedAt,
+            transportStartedAt = startedAt,
+            observedAt = observedAt,
+            outcome = if (qq) HerEvidenceOutcome.SENT else HerEvidenceOutcome.ACCEPTED,
+            platformResponse = qq,
+            resultCode = if (qq) (resultCode ?: 200) else null,
+            externalPlatformMessageId = if (qq) externalMessageId else null,
+            resultDigest = resultDigest,
+            contentDigest = sha256(binding.content),
+            requestFingerprint = requestFingerprint,
+            ticketIdHash = sha256("ticket:$attempt"),
+            ticketLeaseIdHash = sha256("lease:$attempt"),
+            settlementTxIdHash = sha256("tx:$attempt"),
+            transportObservationDigest = sha256("observation:$attempt|$observedAt|${externalMessageId.orEmpty()}"),
+            ticketDeadlineAt = startedAt + HerEvidenceV2Codec.TICKET_DEADLINE_MS,
+            messageSeq = if (qq) binding.messageSeq.toLong() else null,
+            replyToPlatformMessageId = if (qq) binding.replyToMsgId?.takeIf { it.isNotBlank() } else null,
+            outcomeReasonCode = if (qq) HerEvidenceReasonCode.QQ_PLATFORM_ACCEPTED else HerEvidenceReasonCode.LOCAL_ACCEPTED_NOT_SEEN,
+            evidenceRef = evidenceRef,
+            sessionRef = attempt,
+            issuedAt = 0L,
+            expiresAt = 0L
+        )
+        val signed = try {
+            HerEvidenceV2Codec.sign(unsigned, key, keyEpoch, issuedAt)
+        } catch (_: Throwable) {
             return null
         }
-        val unsigned = HerReceiptEvidence(
+        return HerReceiptEvidence(
             trustedSource = trustedSource,
-            externalMessageId = externalMessageId,
-            evidenceRef = evidenceRef,
-            observedAt = observedAt,
+            externalMessageId = signed.externalPlatformMessageId,
+            evidenceRef = signed.evidenceRef,
+            observedAt = signed.observedAt,
             relatedActionIntentId = binding.actionIntentId,
             relatedOutboxId = binding.outboxId,
             relatedLocalMessageId = binding.localMessageId,
             relatedTargetId = binding.targetId,
-            sessionRef = dispatchAttemptId.takeIf { it.isNotBlank() }
-                ?: "trusted:${binding.scopeId}:${binding.dispatchRevision}",
+            sessionRef = signed.dispatchAttemptId,
             receiptAdapterId = adapterId,
-            receiptHandle = null
+            receiptHandle = HerEvidenceV2Codec.encodeSigned(signed)
         )
-        return unsigned.copy(receiptHandle = sign(unsigned))
     }
+
+    private fun sha256(value: String): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+
+    private fun b64(value: ByteArray): String =
+        Base64.getUrlEncoder().withoutPadding().encodeToString(value)
 
     private fun validTime(observedAt: Long, now: Long): Boolean {
         if (observedAt <= 0L) return false
