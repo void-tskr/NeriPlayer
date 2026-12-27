@@ -514,6 +514,7 @@ internal class PrologueHerStateCoordinator(
     @Volatile private var loaded = false
     @Volatile private var restoreGateOpen: Boolean = true
     @Volatile private var restoreMarkerPresent: Boolean = false
+    private val ownerUnknownAuthorizations = mutableMapOf<String, HerOwnerUnknownAuthorization>()
 
     suspend fun load(): HerStateReadResult = mutex.withLock {
         loadLocked()
@@ -3753,6 +3754,145 @@ internal class PrologueHerStateCoordinator(
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state -> PrologueHerMotivationEngine.requestUnknownReview(state, intentId, now, reason, "local_owner") }
 
+    private fun ownerIdentityKey(access: HerAccessContext): String =
+        "${access.characterInstanceId}:${access.userId.orEmpty()}"
+
+    suspend fun issueOwnerUnknownAuthorization(
+        access: HerAccessContext,
+        actionIntentId: String,
+        operation: String,
+        reason: String,
+        expectedRevision: Long,
+        now: Long,
+        ttlMs: Long = 60_000L
+    ): HerOwnerUnknownIssueResult = mutex.withLock {
+        if (!restoreGateOpen || restoreMarkerPresent) {
+            return@withLock HerOwnerUnknownIssueResult.Rejected(
+                HerStateCommitResult.PermissionDenied("restore_fence_closed")
+            )
+        }
+        val read = loadLocked()
+        val current = state
+            ?: return@withLock HerOwnerUnknownIssueResult.Rejected(HerStateCommitResult.Unavailable(read))
+        managementAccessFailure(current, access, setOf(HER_ADMIN_MANAGE))?.let {
+            return@withLock HerOwnerUnknownIssueResult.Rejected(it)
+        }
+        if (current.stateRevision != expectedRevision) {
+            return@withLock HerOwnerUnknownIssueResult.Rejected(
+                HerStateCommitResult.Conflict(current.stateRevision)
+            )
+        }
+        val action = current.behavior.intents[actionIntentId]
+            ?: return@withLock HerOwnerUnknownIssueResult.Rejected(
+                HerStateCommitResult.PermissionDenied("unknown_action_not_found")
+            )
+        if (action.status != HER_ACTION_STATUS_UNKNOWN) {
+            return@withLock HerOwnerUnknownIssueResult.Rejected(
+                HerStateCommitResult.PermissionDenied("unknown_action_not_unknown")
+            )
+        }
+        if (operation == "CLOSE_UNSENT") {
+            return@withLock HerOwnerUnknownIssueResult.Rejected(
+                HerStateCommitResult.PermissionDenied("close_unsent_proof_unavailable")
+            )
+        }
+        if (operation != HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED && operation != "RECEIPT_IMPOSSIBLE") {
+            return@withLock HerOwnerUnknownIssueResult.Rejected(
+                HerStateCommitResult.PermissionDenied("unsupported_owner_operation")
+            )
+        }
+        if (access.scopeId != null && access.scopeId != action.scopeId) {
+            return@withLock HerOwnerUnknownIssueResult.Rejected(
+                HerStateCommitResult.PermissionDenied("scope_mismatch")
+            )
+        }
+        val expiredNonces = ownerUnknownAuthorizations.filterValues { it.expiresAt < now }.keys.toList()
+        ownerUnknownAuthorizations.keys.removeAll(expiredNonces)
+        val expiration = now + ttlMs.coerceIn(1_000L, 300_000L)
+        val authorization = HerOwnerUnknownAuthorization(
+            nonce = java.util.UUID.randomUUID().toString() + "-" + java.util.UUID.randomUUID().toString(),
+            ownerKey = ownerIdentityKey(access),
+            characterInstanceId = access.characterInstanceId,
+            userId = access.userId,
+            scopeId = action.scopeId,
+            actionIntentId = action.id,
+            operation = operation,
+            reason = reason.take(200),
+            expiresAt = expiration,
+            epoch = current.identity.globalEpoch,
+            stateRevision = current.stateRevision,
+            actionRevision = action.revision
+        )
+        ownerUnknownAuthorizations[authorization.nonce] = authorization
+        HerOwnerUnknownIssueResult.Issued(authorization)
+    }
+
+    suspend fun reviewUnknownByOwner(
+        access: HerAccessContext,
+        authorization: HerOwnerUnknownAuthorization,
+        expectedRevision: Long,
+        now: Long
+    ): HerStateCommitResult = updateInternalDecision(
+        access = access,
+        reason = "unknown.owner.${authorization.operation}",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        val stored = ownerUnknownAuthorizations.remove(authorization.nonce)
+        fun denied(reason: String) = state to HerStateCommitResult.PermissionDenied(reason)
+        if (stored == null || stored != authorization) {
+            return@updateInternalDecision denied("owner_authorization_invalid_or_replayed")
+        }
+        if (ownerIdentityKey(access) != authorization.ownerKey ||
+            access.characterInstanceId != authorization.characterInstanceId ||
+            access.userId != authorization.userId
+        ) return@updateInternalDecision denied("owner_identity_mismatch")
+        if (authorization.scopeId != access.scopeId && access.scopeId != null) {
+            return@updateInternalDecision denied("scope_mismatch")
+        }
+        if (now > authorization.expiresAt) {
+            return@updateInternalDecision denied("owner_authorization_expired")
+        }
+        if (state.identity.globalEpoch != authorization.epoch) {
+            return@updateInternalDecision denied("owner_authorization_epoch_mismatch")
+        }
+        if (expectedRevision != authorization.stateRevision || state.stateRevision != expectedRevision) {
+            return@updateInternalDecision denied("owner_authorization_revision_mismatch")
+        }
+        val action = state.behavior.intents[authorization.actionIntentId]
+            ?: return@updateInternalDecision denied("unknown_action_not_found")
+        if (action.scopeId != authorization.scopeId) {
+            return@updateInternalDecision denied("scope_mismatch")
+        }
+        if (action.status != HER_ACTION_STATUS_UNKNOWN) {
+            return@updateInternalDecision denied("unknown_action_not_unknown")
+        }
+        if (action.revision != authorization.actionRevision) {
+            return@updateInternalDecision denied("owner_authorization_revision_mismatch")
+        }
+        val actor = "owner:${authorization.ownerKey}"
+        val (next, changed) = when (authorization.operation) {
+            HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED -> PrologueHerMotivationEngine.completeUnknownReview(
+                state = state,
+                actionId = action.id,
+                outcome = HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED,
+                evidence = null,
+                now = now,
+                actor = actor,
+                reason = authorization.reason
+            )
+            "RECEIPT_IMPOSSIBLE" -> PrologueHerMotivationEngine.governUnknownReceiptImpossible(
+                state = state,
+                actionId = action.id,
+                now = now,
+                actor = actor,
+                reason = authorization.reason
+            )
+            else -> state to false
+        }
+        if (!changed) state to HerStateCommitResult.PermissionDenied("owner_governance_rejected")
+        else next to null
+    }
+
     /**
      * Public/manual UNKNOWN review is non-success governance only. It never accepts
      * Evidence, Receipt, externalId, trustedSource or success/failure outcomes;
@@ -3773,13 +3913,9 @@ internal class PrologueHerStateCoordinator(
                 access, intentId, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED, null, now
             )
         }
-        if (evidence != null) {
-            return HerStateCommitResult.PermissionDenied("manual_unknown_evidence_forbidden")
-        }
-        if (outcome != HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED) {
-            return HerStateCommitResult.PermissionDenied("manual_unknown_success_forbidden")
-        }
-        return completeTrustedUnknownReview(access, intentId, outcome, null, now)
+        // Legacy manual entry is closed; all live Owner governance must use a
+        // one-time issued capability with CAS/replay/expiry/epoch checks.
+        return HerStateCommitResult.PermissionDenied("owner_capability_required")
     }
 
     private suspend fun completeTrustedUnknownReview(
@@ -5800,4 +5936,25 @@ internal object PrologueHerRuntime {
             ).also { memoryManager = it }
         }
     }
+}
+
+
+internal data class HerOwnerUnknownAuthorization(
+    val nonce: String,
+    val ownerKey: String,
+    val characterInstanceId: String,
+    val userId: String?,
+    val scopeId: String,
+    val actionIntentId: String,
+    val operation: String,
+    val reason: String,
+    val expiresAt: Long,
+    val epoch: Long,
+    val stateRevision: Long,
+    val actionRevision: Long
+)
+
+internal sealed interface HerOwnerUnknownIssueResult {
+    data class Issued(val authorization: HerOwnerUnknownAuthorization) : HerOwnerUnknownIssueResult
+    data class Rejected(val result: HerStateCommitResult) : HerOwnerUnknownIssueResult
 }

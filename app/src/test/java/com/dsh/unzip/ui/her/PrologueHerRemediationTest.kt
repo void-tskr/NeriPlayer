@@ -244,8 +244,15 @@ class PrologueHerRemediationTest {
         var state = snapshot(coordinator)
         assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(action.id).status)
         assertEquals(1, state.messages.count { it.id == "msg-late" })
-        val unresolved = coordinator.completeUnknownReview(
-            access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED, null, base + 2_000L
+        val reviewRevision = coordinator.currentRevision()!!
+        val issued = coordinator.issueOwnerUnknownAuthorization(
+            access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED,
+            "manual_review", reviewRevision, base + 2_000L
+        )
+        assertTrue(issued is HerOwnerUnknownIssueResult.Issued)
+        val unresolved = coordinator.reviewUnknownByOwner(
+            access, (issued as HerOwnerUnknownIssueResult.Issued).authorization,
+            reviewRevision, base + 2_000L
         )
         assertTrue(unresolved is HerStateCommitResult.Committed)
         state = snapshot(coordinator)

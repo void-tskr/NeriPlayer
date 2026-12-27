@@ -1952,6 +1952,36 @@ internal object PrologueHerMotivationEngine {
         return next to true
     }
 
+    fun governUnknownReceiptImpossible(
+        state: HerState,
+        actionId: String,
+        now: Long,
+        actor: String,
+        reason: String
+    ): Pair<HerState, Boolean> {
+        val action = state.behavior.intents[actionId] ?: return state to false
+        if (action.status != HER_ACTION_STATUS_UNKNOWN) return state to false
+        val gov = action.unknownGovernance ?: return state to false
+        if (gov.reviewState == HER_UNKNOWN_REVIEW_TRUSTED) return state to false
+        val nextGov = gov.copy(
+            reviewState = HER_UNKNOWN_REVIEW_RECEIPT_IMPOSSIBLE,
+            reviewFinishedAt = now,
+            reviewer = actor,
+            reviewReasonCode = reason,
+            audit = (gov.audit + HerUnknownAuditEvent(
+                "owner_receipt_impossible", now, actor, reason, action.revision + 1
+            )).takeLast(HER_MAX_UNKNOWN_AUDIT)
+        )
+        val next = state.copy(behavior = state.behavior.copy(
+            intents = state.behavior.intents + (actionId to action.copy(
+                unknownGovernance = nextGov,
+                updatedAt = now,
+                revision = action.revision + 1
+            ))
+        ))
+        return next to true
+    }
+
     fun endUnknownIntention(state: HerState, intentionId: String, now: Long, reason: String, actor: String): HerState {
         val intention = state.motivation.intentions.firstOrNull { it.id == intentionId } ?: return state
         if (intention.status != HER_INTENTION_STATUS_ACTION_PENDING) return state

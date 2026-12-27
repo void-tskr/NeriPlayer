@@ -675,10 +675,21 @@ internal class PrologueHerController(context: Context) {
                 handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主管理权限不可用"))
                 return@launch
             }
-            val result = coordinator.completeUnknownReview(
-                access, actionId, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED, null, System.currentTimeMillis()
-            )
-            handleCommitResult(result)
+            val now = System.currentTimeMillis()
+            val revision = coordinator.currentRevision()
+            if (revision == null) {
+                handleCommitResult(HerStateCommitResult.PermissionDenied("state_unavailable"))
+                return@launch
+            }
+            when (val issued = coordinator.issueOwnerUnknownAuthorization(
+                access, actionId, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED,
+                "manual_review", revision, now
+            )) {
+                is HerOwnerUnknownIssueResult.Rejected -> handleCommitResult(issued.result)
+                is HerOwnerUnknownIssueResult.Issued -> handleCommitResult(
+                    coordinator.reviewUnknownByOwner(access, issued.authorization, revision, now)
+                )
+            }
         }
     }
 

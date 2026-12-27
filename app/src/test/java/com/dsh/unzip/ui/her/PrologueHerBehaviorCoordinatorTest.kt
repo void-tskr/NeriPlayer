@@ -290,8 +290,15 @@ class PrologueHerBehaviorCoordinatorTest {
         state = (coordinator.snapshot() as HerStateReadResult.Success).state
         assertEquals(HER_INTENTION_STATUS_ABANDONED, state.motivation.intentions.single { it.id == intention.id }.status)
         assertEquals(HER_ACTION_STATUS_UNKNOWN, state.behavior.intents.getValue(action.id).status)
-        val unresolved = coordinator.completeUnknownReview(
-            access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED, null, base + 3_000L
+        val reviewRevision = coordinator.currentRevision()!!
+        val issued = coordinator.issueOwnerUnknownAuthorization(
+            access, action.id, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED,
+            "manual_review", reviewRevision, base + 3_000L
+        )
+        assertTrue(issued is HerOwnerUnknownIssueResult.Issued)
+        val unresolved = coordinator.reviewUnknownByOwner(
+            access, (issued as HerOwnerUnknownIssueResult.Issued).authorization,
+            reviewRevision, base + 3_000L
         )
         assertTrue("unresolved review failed: $unresolved", unresolved is HerStateCommitResult.Committed)
         state = (coordinator.snapshot() as HerStateReadResult.Success).state
