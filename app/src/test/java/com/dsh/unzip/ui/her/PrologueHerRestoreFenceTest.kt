@@ -138,6 +138,7 @@ class PrologueHerRestoreFenceTest {
     fun `state commit failure after marker keeps gate closed and restart fails closed`() = runTest {
         val initial = bootstrap()
         val storage = FenceStorage(initial)
+        storage.failSave = true
         val coordinator = PrologueHerStateCoordinator(storage)
         val access = localAccess(coordinator)
         val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
@@ -324,7 +325,6 @@ class PrologueHerRestoreFenceTest {
     fun `owner can recover interrupted restore without restoring old ticket or success state`() = runTest {
         val initial = bootstrap()
         val storage = FenceStorage(initial)
-        storage.failSave = true
         val coordinator = PrologueHerStateCoordinator(storage)
         val access = localAccess(coordinator)
         val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
