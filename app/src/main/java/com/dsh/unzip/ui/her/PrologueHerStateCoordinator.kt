@@ -489,7 +489,7 @@ internal class PrologueHerStateCoordinator(
                 val action = binding.actionIntentId.takeUnless { it.startsWith("legacy:") }
                     ?.let { current.behavior.intents[it] }
                 if (action?.status == HER_ACTION_STATUS_UNKNOWN) {
-                    return completeUnknownReview(
+                    return completeTrustedUnknownReview(
                         access = payload.access,
                         intentId = action.id,
                         outcome = HER_UNKNOWN_REVIEW_OUTCOME_ACCEPTED,
@@ -3753,7 +3753,28 @@ internal class PrologueHerStateCoordinator(
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state -> PrologueHerMotivationEngine.requestUnknownReview(state, intentId, now, reason, "local_owner") }
 
+    /**
+     * Public/manual UNKNOWN review is non-success governance only. It never accepts
+     * Evidence, Receipt, externalId, trustedSource or success/failure outcomes;
+     * trusted resolution is reachable only through the internal trusted completion path.
+     */
     internal suspend fun completeUnknownReview(
+        access: HerAccessContext,
+        intentId: String,
+        outcome: String,
+        evidence: HerUnknownEvidence?,
+        now: Long
+    ): HerStateCommitResult {
+        if (evidence != null) {
+            return HerStateCommitResult.PermissionDenied("manual_unknown_evidence_forbidden")
+        }
+        if (outcome != HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED) {
+            return HerStateCommitResult.PermissionDenied("manual_unknown_success_forbidden")
+        }
+        return completeTrustedUnknownReview(access, intentId, outcome, null, now)
+    }
+
+    private suspend fun completeTrustedUnknownReview(
         access: HerAccessContext,
         intentId: String,
         outcome: String,
