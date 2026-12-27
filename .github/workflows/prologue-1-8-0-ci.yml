@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "targeted | build | full"
+        description: "targeted | build | full | smoke"
         required: true
         default: "targeted"
         type: choice
-        options: [targeted, build, full]
+        options: [targeted, build, full, smoke]
   push:
     branches:
       - feature/prologue-1.8.0-inner-motivation
@@ -64,6 +64,46 @@ jobs:
           name: prologue-1.8.0-focused-tests
           path: app/build/test-results/testDebugUnitTest/
 
+  smoke:
+    needs: build
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'smoke' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: prologue-1.8.0-r8-release
+          path: r8-jar
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Run signed R8 APK on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            APK="$(find r8-jar -name 'app-release-r8-signed.apk' -print -quit)"
+            test -n "$APK"
+            adb install -r "$APK"
+            adb shell pm grant com.void.prologue android.permission.POST_NOTIFICATIONS || true
+            COMPONENT="$(adb shell cmd package resolve-activity --brief com.void.prologue | tail -1 | tr -d '\r')"
+            echo "launch_component=$COMPONENT"
+            test -n "$COMPONENT"
+            adb shell am start -W -n "$COMPONENT"
+            sleep 8
+            PID="$(adb shell pidof com.void.prologue | tr -d '\r')"
+            echo "app_pid=$PID"
+            test -n "$PID"
+            if adb logcat -d -t 400 | grep -E 'FATAL EXCEPTION|AndroidRuntime' | grep -q 'com.void.prologue'; then
+              adb logcat -d -t 400
+              exit 1
+            fi
+            adb shell am force-stop com.void.prologue
+
   full:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'full' }}
     runs-on: ubuntu-latest
@@ -109,7 +149,7 @@ jobs:
             modules/her-receipt-trusted-core/build/test-results/testDebugUnitTest/
 
   build:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'build' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'build' || inputs.mode == 'smoke') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
