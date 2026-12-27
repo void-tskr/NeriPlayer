@@ -320,6 +320,47 @@ class PrologueHerRestoreFenceTest {
         assertTrue(storage.markerPhases.indexOf("EPOCH_MARKER") < storage.markerPhases.indexOf("COMPLETED"))
     }
 
+
+    @Test
+    fun `owner can recover interrupted restore without restoring old ticket or success state`() = runTest {
+        val initial = bootstrap()
+        val storage = FenceStorage(initial)
+        storage.failSave = true
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val unresolved = state0.copy(
+            qqOutbox = listOf(HerQqOutboxRecord(
+                idempotencyKey = "interrupted", targetKind = "private", targetId = "target",
+                content = "maybe sent", status = HER_QQ_OUTBOX_STATUS_SENDING
+            ))
+        )
+        assertTrue(coordinator.replace(access, "seed-interrupted", unresolved) is HerStateCommitResult.Committed)
+        storage.savedStates.clear()
+        val access2 = localAccess(coordinator)
+        val failed = coordinator.restoreWithFence(
+            access = access2, reason = "interrupted",
+            newState = unresolved.copy(persona = state0.persona.copy(name = "new")),
+            backupPrefix = null
+        )
+        assertTrue(failed is HerStateCommitResult.PersistFailed)
+        assertNotNull(storage.marker)
+        storage.failSave = false
+        val restarted = PrologueHerStateCoordinator(storage)
+        val loaded = restarted.snapshot() as HerStateReadResult.Success
+        val restartedAccess = localAccess(restarted)
+        val recovered = restarted.recoverInterruptedRestore(restartedAccess)
+        assertTrue(recovered is HerStateCommitResult.Committed)
+        val committed = (recovered as HerStateCommitResult.Committed).state
+        assertEquals(HER_QQ_OUTBOX_STATUS_UNKNOWN, committed.qqOutbox.single().status)
+        assertEquals("restore_forced_disposition", committed.qqOutbox.single().error)
+        assertEquals(storage.marker, null)
+        val after = localAccess(restarted)
+        assertTrue(restarted.updateWithAccess(after, reason = "post-recovery") { state, _ ->
+            state.copy(memories = state.memories + HerMemory(content = "recovered"))
+        } is HerStateCommitResult.Committed)
+    }
+
     @Test
     fun `ticket store restore admission is atomic and blocks old ticket redemption`() = runTest {
         val store = moe.ouom.neriplayer.receipt.HerDispatchTicketStore()

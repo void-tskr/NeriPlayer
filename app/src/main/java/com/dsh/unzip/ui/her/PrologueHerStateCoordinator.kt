@@ -4231,6 +4231,57 @@ internal class PrologueHerStateCoordinator(
         HerStateCommitResult.Committed(next, next.stateRevision)
     }
 
+    /**
+     * Owner-controlled recovery after an interrupted Restore that persisted its epoch marker
+     * but failed to commit sanitized State. Converts unresolved current attempts to UNKNOWN,
+     * advances epoch to at least the marker epoch, clears the fence and reopens admission.
+     * Never restores old Ticket/Evidence/attempts and never claims success.
+     */
+    suspend fun recoverInterruptedRestore(access: HerAccessContext): HerStateCommitResult = mutex.withLock {
+        val read = loadLocked()
+        val current = state ?: return@withLock HerStateCommitResult.Unavailable(read)
+        managementAccessFailure(current, access)?.let { return@withLock it }
+        val markerResult = withContext(NonCancellable) { storage.readRestoreFence() }
+        val marker = markerResult.getOrNull()
+            ?: return@withLock abortInterruptedRecovery(HerStateCommitResult.PermissionDenied("no_interrupted_restore"))
+        if (marker.phase == "COMPLETED" && current.identity.globalEpoch >= marker.stateEpoch) {
+            runCatching { storage.clearRestoreFence() }
+            restoreMarkerPresent = false
+            restoreGateOpen = true
+            ticketStore.openAfterRestore()
+            return@withLock HerStateCommitResult.PermissionDenied("already_recovered")
+        }
+        val now = System.currentTimeMillis()
+        val disposition = forcedDispositionState(current, now)
+        val nextEpoch = maxOf(current.identity.globalEpoch + 1L, marker.stateEpoch)
+        val next = PrologueHerMotivationNormalize.normalize(disposition).copy(
+            stateRevision = current.stateRevision + 1,
+            identity = current.identity.copy(globalEpoch = nextEpoch)
+        )
+        val saved = withContext(NonCancellable) { storage.save(next) }
+        if (saved.isFailure) {
+            return@withLock HerStateCommitResult.PersistFailed(
+                saved.exceptionOrNull() ?: IllegalStateException("restore recovery commit failed")
+            )
+        }
+        state = next
+        loadResult = HerStateReadResult.Success(next)
+        withContext(NonCancellable) {
+            storage.writeRestoreFence(marker.copy(phase = "RECOVERED", stateEpoch = nextEpoch))
+            storage.clearRestoreFence()
+        }
+        restoreMarkerPresent = false
+        restoreGateOpen = true
+        ticketStore.openAfterRestore()
+        rotateProductionRuntime()
+        HerStateCommitResult.Committed(next, next.stateRevision)
+    }
+
+    private fun abortInterruptedRecovery(result: HerStateCommitResult): HerStateCommitResult {
+        // Nothing was changed; retain fail-closed gate if marker is missing/corrupt.
+        return result
+    }
+
     private fun forcedDispositionState(input: HerState, now: Long): HerState {
         val unresolvedStatuses = setOf(
             HER_QQ_OUTBOX_STATUS_PENDING, HER_QQ_OUTBOX_STATUS_SENDING, HER_QQ_OUTBOX_STATUS_RETRYABLE
