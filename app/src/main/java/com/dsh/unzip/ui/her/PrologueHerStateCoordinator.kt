@@ -4244,12 +4244,16 @@ internal class PrologueHerStateCoordinator(
         val markerResult = withContext(NonCancellable) { storage.readRestoreFence() }
         val marker = markerResult.getOrNull()
             ?: return@withLock abortInterruptedRecovery(HerStateCommitResult.PermissionDenied("no_interrupted_restore"))
-        if (marker.phase == "COMPLETED" && current.identity.globalEpoch >= marker.stateEpoch) {
+        if ((marker.phase == "COMPLETED" || marker.phase == "RECOVERED") &&
+            current.identity.globalEpoch >= marker.stateEpoch
+        ) {
             runCatching { storage.clearRestoreFence() }
             restoreMarkerPresent = false
             restoreGateOpen = true
+            ticketStore.clearForRestore()
             ticketStore.openAfterRestore()
-            return@withLock HerStateCommitResult.PermissionDenied("already_recovered")
+            rotateProductionRuntime()
+            return@withLock HerStateCommitResult.Committed(current, current.stateRevision)
         }
         val now = System.currentTimeMillis()
         val disposition = forcedDispositionState(current, now)
@@ -4272,6 +4276,7 @@ internal class PrologueHerStateCoordinator(
         }
         restoreMarkerPresent = false
         restoreGateOpen = true
+        ticketStore.clearForRestore()
         ticketStore.openAfterRestore()
         rotateProductionRuntime()
         HerStateCommitResult.Committed(next, next.stateRevision)
