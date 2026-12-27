@@ -5435,6 +5435,21 @@ private fun validateScopeWrite(
         if (transformed.memoryEvidences != current.memoryEvidences) return "memory evidence is governance-only"
         if (transformed.eventRevisions != current.eventRevisions) return "event revisions are governance-only"
     }
+    // Delivery status/external IDs/action linkage are trusted receipt state and may only
+    // be changed by dedicated Coordinator completion paths, never by generic scoped writes.
+    val oldMessagesById = current.messages.associateBy { it.id }
+    for (message in transformed.messages) {
+        val old = oldMessagesById[message.id] ?: continue
+        if (message.deliveryStatus != old.deliveryStatus ||
+            message.externalMessageId != old.externalMessageId ||
+            message.sourceActionIntentId != old.sourceActionIntentId ||
+            message.outboxId != old.outboxId ||
+            message.deliveryDetailCode != old.deliveryDetailCode ||
+            message.provenanceStatus != old.provenanceStatus
+        ) {
+            return "message delivery state requires a controlled Coordinator API"
+        }
+    }
     if (!governance && transformed.behavior.withoutRevisions() != current.behavior.withoutRevisions()) {
         return "behavior state requires a controlled Coordinator API"
     }
