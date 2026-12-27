@@ -89,6 +89,17 @@ jobs:
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
       - name: Build R8 minified unsigned Release APK
         run: ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --no-daemon --stacktrace
+      - name: Verify R8 retained trusted bootstrap and no receipt service provider
+        run: |
+          test -f app/build/outputs/mapping/release/mapping.txt
+          grep -q 'moe.ouom.neriplayer.receipt.trust.TrustedReceiptRuntimeBootstrap' app/build/outputs/mapping/release/mapping.txt
+          APK="$(ls app/build/outputs/apk/release/*.apk | head -1)"
+          test -n "$APK"
+          if unzip -l "$APK" | grep -q 'META-INF/services/moe.ouom.neriplayer.receipt'; then
+            echo 'unexpected receipt service provider in release APK'
+            exit 1
+          fi
+          sha256sum "$APK"
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
