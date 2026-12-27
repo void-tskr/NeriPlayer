@@ -1,11 +1,14 @@
-package moe.ouom.neriplayer.receipt
+package com.dsh.unzip.ui.her
 
+import moe.ouom.neriplayer.receipt.HerDispatchBinding
+import moe.ouom.neriplayer.receipt.HerDispatchTicket
+import moe.ouom.neriplayer.receipt.HerDispatchTicketStore
 import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
 
-class HerDispatchTicketStoreTest {
+class PrologueHerDispatchTicketStoreTest {
     private fun b(id: String = "act-1", out: String? = "out-1") = HerDispatchBinding(
         actionIntentId = id, outboxId = out, localMessageId = "msg-$id", targetId = "target",
         scopeId = "scope", dispatchRevision = 1L, content = "content", targetKind = "private"
