@@ -69,7 +69,11 @@ class TrustedReceiptRuntime internal constructor(
         val binding = port.redeemDispatch(ticket) ?: return false
         // Hard total transport budget: 20s token + 30s HTTP + 20s refresh + 30s retry = 100s.
         val result = try {
-            withTimeout(100_000L) { sendQq(binding) }
+            // Real transport timers must use real time (not a TestCoroutineScheduler's
+            // virtual clock), so the network loop runs on Dispatchers.IO.
+            withContext(Dispatchers.IO) {
+                withTimeout(100_000L) { sendQq(binding) }
+            }
         } catch (_: TimeoutCancellationException) {
             QqResult(HerReceiptOutcome.UNKNOWN, detail = "transport_timeout_100s")
         }
