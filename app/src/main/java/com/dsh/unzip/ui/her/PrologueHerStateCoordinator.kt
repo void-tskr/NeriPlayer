@@ -4024,7 +4024,11 @@ internal class PrologueHerStateCoordinator(
         return maxOf(candidates.maxOrNull() ?: now, if (reason.contains("budget") || reason.contains("cooldown")) nextDay else now)
     }
 
-    suspend fun replace(
+    /**
+     * Legacy trusted-state replacement used only by tests via test-source reflection.
+     * Production imports must use restoreWithFence; app code cannot compile-call this.
+     */
+    private suspend fun replace(
         access: HerAccessContext,
         reason: String,
         newState: HerState,
