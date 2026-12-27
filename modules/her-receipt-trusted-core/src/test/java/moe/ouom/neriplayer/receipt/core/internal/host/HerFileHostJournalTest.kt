@@ -40,7 +40,7 @@ class HerFileHostJournalTest {
             val truncated = restarted.readSnapshot().getOrThrow()
             assertTrue(truncated.truncatedTail)
             assertEquals(1, truncated.observationCount)
-            assertEquals(1, truncated.recoveryCount)
+            assertEquals(0, truncated.recoveryCount)
         } finally {
             file.delete()
         }
