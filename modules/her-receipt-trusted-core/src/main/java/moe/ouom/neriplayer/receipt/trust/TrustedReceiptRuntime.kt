@@ -375,7 +375,8 @@ class TrustedReceiptRuntime internal constructor(
         else if (binding.targetKind == "group") HerEvidenceTargetKind.QQ_GROUP else HerEvidenceTargetKind.QQ_PRIVATE
         val actionId = binding.actionIntentId.ifBlank { "legacy:action" }
         val outboxId = if (qq) binding.outboxId?.takeIf { it.isNotBlank() } ?: "legacy:outbox:$actionId" else null
-        val bindingId = if (qq) "binding:${binding.scopeId}:${binding.targetId}" else null
+        val scopeId = binding.scopeId.ifBlank { "legacy:scope:${binding.targetId}" }
+        val bindingId = if (qq) "binding:$scopeId:${binding.targetId}" else null
         val startedAt = observedAt
         val issuedAt = maxOf(now, observedAt)
         val resultDigest = sha256("${externalMessageId.orEmpty()}|$adapterId|$trustedSource|$observedAt")
@@ -396,7 +397,7 @@ class TrustedReceiptRuntime internal constructor(
             targetKind = targetKind,
             targetId = binding.targetId,
             bindingId = bindingId,
-            scopeId = binding.scopeId,
+            scopeId = scopeId,
             authorizedRevision = binding.dispatchRevision,
             authorizedAt = startedAt,
             transportStartedAt = startedAt,
