@@ -50,7 +50,20 @@ class HerReceiptEvidenceV2Test {
         assertEquals("keyId length", 22, signed.keyId.length)
         assertEquals("qq-real-1", signed.externalPlatformMessageId)
         assertEquals("qq-real-1", signed.evidenceRef)
-        assertEquals("attempt:$attempt", signed.sessionRef)
+        assertEquals(attempt, signed.sessionRef)
+    }
+
+    @Test
+    fun `signed evidence token roundtrips and remains verifiable`() {
+        val signed = HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)
+        val token = HerEvidenceV2Codec.encodeSigned(signed)
+        val decoded = HerEvidenceV2Codec.decodeSigned(token)
+        assertTrue(decoded != null)
+        assertEquals(signed.keyId, decoded!!.keyId)
+        assertEquals(signed.sessionRef, decoded.sessionRef)
+        assertEquals(signed.evidenceRef, decoded.evidenceRef)
+        assertTrue(HerEvidenceV2Codec.verify(decoded, key, 1L, now) is HerEvidenceVerification.Valid)
+        assertTrue(HerEvidenceV2Codec.decodeSigned(token.dropLast(1) + "!") == null)
     }
 
     @Test

@@ -1,6 +1,9 @@
 package moe.ouom.neriplayer.receipt.core.internal.evidence
 
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
@@ -128,7 +131,7 @@ internal object HerEvidenceV2Codec {
             schemaVersion = SCHEMA_VERSION,
             keyId = keyId(key, keyEpoch),
             keyEpoch = keyEpoch,
-            sessionRef = "attempt:$attemptId",
+            sessionRef = attemptId,
             evidenceRef = evidenceRefFor(unsigned),
             ticketDeadlineAt = unsigned.ticketDeadlineAt.takeIf { it > 0L }
                 ?: (deadlineBase + TICKET_DEADLINE_MS),
@@ -242,6 +245,183 @@ internal object HerEvidenceV2Codec {
     fun domainInput(evidence: HerReceiptEvidenceV2): ByteArray =
         DOMAIN + canonicalFields(evidence)
 
+    /** Self-contained signed evidence token used by the production trust runtime. */
+    fun encodeSigned(evidence: HerReceiptEvidenceV2): String {
+        val out = ByteArrayOutputStream()
+        val data = DataOutputStream(out)
+        fun writeString(value: String?) {
+            if (value == null) {
+                data.writeBoolean(false)
+            } else {
+                data.writeBoolean(true)
+                val bytes = strictUtf8(value)
+                data.writeInt(bytes.size)
+                data.write(bytes)
+            }
+        }
+        fun writeBytes(value: ByteArray?) {
+            if (value == null) {
+                data.writeBoolean(false)
+            } else {
+                data.writeBoolean(true)
+                data.writeInt(value.size)
+                data.write(value)
+            }
+        }
+        data.writeInt(evidence.schemaVersion)
+        writeString(evidence.keyId)
+        data.writeLong(evidence.keyEpoch)
+        data.writeInt(evidence.operation.code)
+        writeString(evidence.adapterId)
+        writeString(evidence.trustedSource)
+        writeString(evidence.dispatchAttemptId)
+        writeString(evidence.actionIntentId)
+        writeString(evidence.outboxId)
+        writeString(evidence.localMessageId)
+        data.writeInt(evidence.targetKind.code)
+        writeString(evidence.targetId)
+        writeString(evidence.bindingId)
+        writeString(evidence.scopeId)
+        data.writeLong(evidence.authorizedRevision)
+        data.writeLong(evidence.authorizedAt)
+        data.writeLong(evidence.transportStartedAt)
+        data.writeLong(evidence.observedAt)
+        data.writeInt(evidence.outcome.code)
+        data.writeBoolean(evidence.platformResponse)
+        writeString(evidence.resultCode?.toString())
+        writeString(evidence.externalPlatformMessageId)
+        writeBytes(evidence.resultDigest)
+        writeBytes(evidence.contentDigest)
+        writeBytes(evidence.requestFingerprint)
+        writeBytes(evidence.ticketIdHash)
+        writeBytes(evidence.ticketLeaseIdHash)
+        writeBytes(evidence.settlementTxIdHash)
+        writeBytes(evidence.transportObservationDigest)
+        data.writeLong(evidence.ticketDeadlineAt)
+        writeString(evidence.messageSeq?.toString())
+        writeString(evidence.replyToPlatformMessageId)
+        data.writeInt(evidence.outcomeReasonCode.code)
+        writeString(evidence.evidenceRef)
+        writeString(evidence.sessionRef)
+        data.writeLong(evidence.issuedAt)
+        data.writeLong(evidence.expiresAt)
+        writeBytes(evidence.receiptHandle)
+        data.flush()
+        return "v2." + Base64.getUrlEncoder().withoutPadding().encodeToString(out.toByteArray())
+    }
+
+    fun decodeSigned(token: String): HerReceiptEvidenceV2? = try {
+        require(token.startsWith("v2.")) { "schema token" }
+        val bytes = Base64.getUrlDecoder().decode(token.removePrefix("v2."))
+        require(bytes.size in 64..16_384) { "token size" }
+        val data = DataInputStream(ByteArrayInputStream(bytes))
+        fun readString(limit: Int = 4096): String? {
+            if (!data.readBoolean()) return null
+            val size = data.readInt()
+            require(size in 0..limit) { "string size" }
+            val buf = ByteArray(size)
+            data.readFully(buf)
+            return decodeStrictUtf8(buf)
+        }
+        fun readBytes(limit: Int = 256): ByteArray? {
+            if (!data.readBoolean()) return null
+            val size = data.readInt()
+            require(size in 0..limit) { "bytes size" }
+            val buf = ByteArray(size)
+            data.readFully(buf)
+            return buf
+        }
+        val schema = data.readInt()
+        val keyId = readString(128) ?: error("keyId")
+        val keyEpoch = data.readLong()
+        val operationCode = data.readInt()
+        val adapterId = readString() ?: error("adapterId")
+        val trustedSource = readString() ?: error("trustedSource")
+        val dispatchAttemptId = readString() ?: error("dispatchAttemptId")
+        val actionIntentId = readString() ?: error("actionIntentId")
+        val outboxId = readString()
+        val localMessageId = readString()
+        val targetKindCode = data.readInt()
+        val targetId = readString() ?: error("targetId")
+        val bindingId = readString()
+        val scopeId = readString() ?: error("scopeId")
+        val authorizedRevision = data.readLong()
+        val authorizedAt = data.readLong()
+        val transportStartedAt = data.readLong()
+        val observedAt = data.readLong()
+        val outcomeCode = data.readInt()
+        val platformResponse = data.readBoolean()
+        val resultCode = readString(32)?.toIntOrNull()
+        val externalId = readString()
+        val resultDigest = readBytes(32) ?: error("resultDigest")
+        val contentDigest = readBytes(32) ?: error("contentDigest")
+        val requestFingerprint = readBytes(32) ?: error("requestFingerprint")
+        val ticketIdHash = readBytes(32) ?: error("ticketIdHash")
+        val ticketLeaseIdHash = readBytes(32) ?: error("ticketLeaseIdHash")
+        val settlementTxIdHash = readBytes(32) ?: error("settlementTxIdHash")
+        val transportObservationDigest = readBytes(32) ?: error("transportObservationDigest")
+        val ticketDeadlineAt = data.readLong()
+        val messageSeq = readString(32)?.toLongOrNull()
+        val replyTo = readString()
+        val reasonCode = data.readInt()
+        val evidenceRef = readString() ?: error("evidenceRef")
+        val sessionRef = readString() ?: error("sessionRef")
+        val issuedAt = data.readLong()
+        val expiresAt = data.readLong()
+        val handle = readBytes(32) ?: error("receiptHandle")
+        require(data.available() == 0) { "trailing token bytes" }
+        fun <T> decodeEnum(values: Array<T>, code: Int, pick: (T) -> Int): T =
+            values.firstOrNull { pick(it) == code } ?: error("enum code $code")
+        HerReceiptEvidenceV2(
+            schemaVersion = schema,
+            keyId = keyId,
+            keyEpoch = keyEpoch,
+            operation = decodeEnum(HerEvidenceOperation.values(), operationCode) { it.code },
+            adapterId = adapterId,
+            trustedSource = trustedSource,
+            dispatchAttemptId = dispatchAttemptId,
+            actionIntentId = actionIntentId,
+            outboxId = outboxId,
+            localMessageId = localMessageId,
+            targetKind = decodeEnum(HerEvidenceTargetKind.values(), targetKindCode) { it.code },
+            targetId = targetId,
+            bindingId = bindingId,
+            scopeId = scopeId,
+            authorizedRevision = authorizedRevision,
+            authorizedAt = authorizedAt,
+            transportStartedAt = transportStartedAt,
+            observedAt = observedAt,
+            outcome = decodeEnum(HerEvidenceOutcome.values(), outcomeCode) { it.code },
+            platformResponse = platformResponse,
+            resultCode = resultCode,
+            externalPlatformMessageId = externalId,
+            resultDigest = resultDigest,
+            contentDigest = contentDigest,
+            requestFingerprint = requestFingerprint,
+            ticketIdHash = ticketIdHash,
+            ticketLeaseIdHash = ticketLeaseIdHash,
+            settlementTxIdHash = settlementTxIdHash,
+            transportObservationDigest = transportObservationDigest,
+            ticketDeadlineAt = ticketDeadlineAt,
+            messageSeq = messageSeq,
+            replyToPlatformMessageId = replyTo,
+            outcomeReasonCode = decodeEnum(HerEvidenceReasonCode.values(), reasonCode) { it.code },
+            evidenceRef = evidenceRef,
+            sessionRef = sessionRef,
+            issuedAt = issuedAt,
+            expiresAt = expiresAt,
+            receiptHandle = handle
+        )
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun decodeStrictUtf8(bytes: ByteArray): String =
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes)).toString()
+
     /** Strict parser useful for shared vectors and tampering checks. */
     fun decodeCanonicalFields(bytes: ByteArray, expectedFirst: Int = 1, expectedLast: Int = 37): List<HerEvidenceRawField> {
         val result = ArrayList<HerEvidenceRawField>()
@@ -282,7 +462,7 @@ internal object HerEvidenceV2Codec {
         require(e.schemaVersion == SCHEMA_VERSION) { "schema" }
         require(e.dispatchAttemptId.matches(Regex("attempt:[A-Za-z0-9_-]{43}"))) { "attempt id format" }
         require(e.actionIntentId.isNotBlank() && e.targetId.isNotBlank() && e.scopeId.isNotBlank()) { "required ids" }
-        require(e.evidenceRef.isNotBlank() && e.sessionRef == "attempt:${e.dispatchAttemptId}") { "session/evidence ref" }
+        require(e.evidenceRef.isNotBlank() && e.sessionRef == e.dispatchAttemptId) { "session/evidence ref" }
         if (requireKeyIdMatch) require(e.keyId == keyId(key, e.keyEpoch)) { "key id" }
         if (checkTimes) {
             require(e.issuedAt - e.observedAt in 0..ISSUE_WINDOW_MS) { "issuedAt/observedAt window" }
