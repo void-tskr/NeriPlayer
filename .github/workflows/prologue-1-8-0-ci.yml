@@ -133,6 +133,17 @@ jobs:
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
       - name: Build R8 minified unsigned Release APK
         run: ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --no-daemon --stacktrace
+      - name: Sign R8 minified release APK with debug key for startup verification
+        run: |
+          TOOLS="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -1)"
+          APK="$(ls app/build/outputs/apk/release/*.apk | grep -v signed | head -1)"
+          test -n "$APK"
+          KEYSTORE="$HOME/.android/debug.keystore"
+          test -f "$KEYSTORE"
+          "$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
+            --out app/build/outputs/apk/release/app-release-r8-signed.apk "$APK"
+          "$TOOLS/apksigner" verify --verbose app/build/outputs/apk/release/app-release-r8-signed.apk
+          sha256sum app/build/outputs/apk/release/app-release-r8-signed.apk
       - name: Verify R8 retained trusted bootstrap and no receipt service provider
         run: |
           test -f app/build/outputs/mapping/release/mapping.txt
