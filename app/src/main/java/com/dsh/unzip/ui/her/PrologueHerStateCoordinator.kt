@@ -2748,7 +2748,7 @@ internal class PrologueHerStateCoordinator(
      * Governed memory/event/proposal mutations are emitted only by Coordinator
      * APIs. Ordinary scoped writes cannot modify governance fields.
      */
-    internal suspend fun updateMemoryGovernance(
+    private suspend fun updateMemoryGovernance(
         access: HerAccessContext,
         expectedRevision: Long? = null,
         reason: String,
@@ -2765,7 +2765,7 @@ internal class PrologueHerStateCoordinator(
     )
 
     /** Controlled QQ reliability writes; never available through ordinary updateWithAccess. */
-    internal suspend fun updateQqReliabilityWithAccess(
+    private suspend fun updateQqReliabilityWithAccess(
         access: HerAccessContext,
         expectedRevision: Long? = null,
         reason: String,
