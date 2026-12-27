@@ -8,7 +8,7 @@ on:
         required: true
         default: "targeted"
         type: choice
-        options: [targeted, build, full, smoke]
+        options: [targeted, build, full, smoke, smoke-only]
   push:
     branches:
       - feature/prologue-1.8.0-inner-motivation
@@ -66,7 +66,7 @@ jobs:
 
   smoke:
     needs: build
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'smoke' }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'smoke' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -80,10 +80,57 @@ jobs:
           java-version: 21
       - name: Run signed R8 APK on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 34
           arch: x86_64
           profile: pixel_6
+          emulator-boot-timeout: 1200
+          disable-animations: true
+          script: |
+            APK="$(find r8-jar -name 'app-release-r8-signed.apk' -print -quit)"
+            test -n "$APK"
+            adb install -r "$APK"
+            adb shell pm grant com.void.prologue android.permission.POST_NOTIFICATIONS || true
+            COMPONENT="$(adb shell cmd package resolve-activity --brief com.void.prologue | tail -1 | tr -d '\r')"
+            echo "launch_component=$COMPONENT"
+            test -n "$COMPONENT"
+            adb shell am start -W -n "$COMPONENT"
+            sleep 8
+            PID="$(adb shell pidof com.void.prologue | tr -d '\r')"
+            echo "app_pid=$PID"
+            test -n "$PID"
+            if adb logcat -d -t 400 | grep -E 'FATAL EXCEPTION|AndroidRuntime' | grep -q 'com.void.prologue'; then
+              adb logcat -d -t 400
+              exit 1
+            fi
+            adb shell am force-stop com.void.prologue
+
+  smoke-only:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'smoke-only' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: prologue-1.8.0-r8-release
+          path: r8-jar
+          run-id: 52134225472
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Run signed R8 APK on Android emulator (TCG)
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          emulator-boot-timeout: 1200
           disable-animations: true
           script: |
             APK="$(find r8-jar -name 'app-release-r8-signed.apk' -print -quit)"
