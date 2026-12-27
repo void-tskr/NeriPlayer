@@ -118,6 +118,20 @@ class TrustedReceiptRuntimeTest {
         } finally { server.close() }
     }
 
+    @Test fun `evidence outside five minute ttl or future skew is rejected`() = runTest {
+        val server = newServer()
+        try {
+            server.enqueue(MockResponse.Builder().code(200).body("""{"id":"ttl-bound"}""").build())
+            val port = Port(qqBinding(server.url("/").toString().trimEnd('/')))
+            val runtime = TrustedReceiptRuntime(port = port)
+            assertTrue(runtime.dispatchQq(ticket))
+            val ev = port.completed ?: return@runTest
+            assertTrue(runtime.verify(ev, ev.observedAt))
+            assertFalse(runtime.verify(ev, ev.observedAt + 5L * 60_000L + 1L))
+            assertFalse(runtime.verify(ev, ev.observedAt - 30_001L))
+        } finally { server.close() }
+    }
+
     @Test fun `qq 2xx without id or invalid body is UNKNOWN and never SENT`() = runTest {
         val server = newServer()
         try {

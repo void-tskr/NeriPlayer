@@ -321,8 +321,14 @@ class TrustedReceiptRuntime internal constructor(
         return unsigned.copy(receiptHandle = sign(unsigned))
     }
 
-    private fun validTime(observedAt: Long, now: Long): Boolean =
-        observedAt > 0L && observedAt <= now + 5L * 60_000L && now - observedAt <= 30L * 24L * 60L * 60_000L
+    private fun validTime(observedAt: Long, now: Long): Boolean {
+        if (observedAt <= 0L) return false
+        // Design TTL: evidence is not accepted indefinitely (old implementation allowed 30 days).
+        if (now - observedAt > 5L * 60_000L) return false
+        // Small future skew allowance, not 5 minutes.
+        if (observedAt - now > 30_000L) return false
+        return true
+    }
 
     private fun sign(evidence: HerReceiptEvidence): String {
         val canonical = listOf(

@@ -114,7 +114,7 @@ internal class PrologueHerStateCoordinator(
             }.getOrNull()
 
         @Synchronized
-        internal fun rotateProductionRuntime() {
+        private fun rotateProductionRuntime() {
             // Explicit epoch rotation only (Restore); a failed creation stays Unavailable.
             productionRuntime = createProductionRuntime()
             productionRuntimeInitialized = true
