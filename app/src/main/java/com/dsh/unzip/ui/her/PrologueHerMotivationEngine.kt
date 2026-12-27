@@ -23,6 +23,9 @@ internal object PrologueHerMotivationEngine {
     ): Boolean {
         if (!isTrustedEvidence(evidence, now)) return false
         val e = evidence!!
+        // Old scope:revision sessionRef is no longer legal; trusted evidence must bind
+        // the exact Ticket dispatch attempt.
+        if (e.sessionRef.isNullOrBlank() || !e.sessionRef.startsWith("attempt:")) return false
         if (e.relatedActionIntentId != action.id) return false
         if (e.relatedTargetId.isNullOrBlank()) return false
         val outboxId = action.delivery.outboxId
