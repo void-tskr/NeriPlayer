@@ -508,7 +508,7 @@ class PrologueHerRemediationTest {
         assertTrue(directLocalAccepted is HerStateCommitResult.PermissionDenied)
         assertTrue(coordinator.completeLocalMotivationNotification(
             access, action.id, false, "erased_rejected", base + 200
-        ) is HerStateCommitResult.Committed)
+        ) is HerStateCommitResult.PermissionDenied)
         state = snapshot(coordinator)
         val msgAfter = state.messages.single { it.id == "msg-erase" }
         assertEquals(HerChatMessageDeliveryStatus.ERASED, msgAfter.deliveryStatus)

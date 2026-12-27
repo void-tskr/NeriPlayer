@@ -387,7 +387,7 @@ internal class PrologueHerStateCoordinator(
         val now = System.currentTimeMillis()
         if (payload.kind == "local") {
             if (outcome == moe.ouom.neriplayer.receipt.HerReceiptOutcome.REJECTED) {
-                return completeLocalMotivationNotification(
+                return completeLocalTrusted(
                     access = payload.access,
                     intentId = binding.actionIntentId,
                     accepted = false,
@@ -3633,20 +3633,28 @@ internal class PrologueHerStateCoordinator(
         detail: String,
         now: Long
     ): HerStateCommitResult {
-        if (accepted) return HerStateCommitResult.PermissionDenied("direct_local_acceptance_forbidden")
-        return completeLocalMotivationInternal(
-            access, intentId, accepted = false, detail, now, allowTrustedAccepted = false
-        )
+        // Both success and failure settlement require a trusted Ticket/Observation path.
+        // Direct business completion must not claim local acceptance or convert a
+        // possibly-sent attempt into FAILED.
+        return HerStateCommitResult.PermissionDenied("direct_local_completion_forbidden")
     }
+
+    private suspend fun completeLocalTrusted(
+        access: HerAccessContext,
+        intentId: String,
+        accepted: Boolean,
+        detail: String,
+        now: Long
+    ): HerStateCommitResult = completeLocalMotivationInternal(
+        access, intentId, accepted = accepted, detail, now, allowTrustedAccepted = true
+    )
 
     private suspend fun completeLocalTrustedAccepted(
         access: HerAccessContext,
         intentId: String,
         detail: String,
         now: Long
-    ): HerStateCommitResult = completeLocalMotivationInternal(
-        access, intentId, accepted = true, detail, now, allowTrustedAccepted = true
-    )
+    ): HerStateCommitResult = completeLocalTrusted(access, intentId, true, detail, now)
 
     private suspend fun completeLocalMotivationInternal(
         access: HerAccessContext,
