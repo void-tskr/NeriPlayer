@@ -3765,6 +3765,14 @@ internal class PrologueHerStateCoordinator(
         evidence: HerUnknownEvidence?,
         now: Long
     ): HerStateCommitResult {
+        val current = (snapshot() as? HerStateReadResult.Success)?.state
+        if (current?.behavior?.intents?.get(intentId) == null) {
+            // Archived unknown has no live Action to complete; preserve the rejection audit
+            // path only, never a synthetic success or Evidence adoption.
+            return completeTrustedUnknownReview(
+                access, intentId, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED, null, now
+            )
+        }
         if (evidence != null) {
             return HerStateCommitResult.PermissionDenied("manual_unknown_evidence_forbidden")
         }
