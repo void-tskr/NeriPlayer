@@ -61,6 +61,13 @@ class TrustedReceiptRuntime internal constructor(
         if (evidence.trustedSource !in allowedSources.getValue(adapterId)) return false
         if (evidence.evidenceRef.isBlank() || evidence.relatedActionIntentId.isNullOrBlank()) return false
         if (evidence.relatedTargetId.isNullOrBlank()) return false
+        if (adapterId == QQ_ADAPTER) {
+            val external = evidence.externalMessageId
+            if (external.isNullOrBlank() || evidence.evidenceRef != external) return false
+        } else if (adapterId == LOCAL_ADAPTER) {
+            if (evidence.externalMessageId != null) return false
+            if (!evidence.evidenceRef.startsWith("local-host-submitted:")) return false
+        }
         if (!validTime(evidence.observedAt, now)) return false
         val handle = evidence.receiptHandle ?: return false
         return MessageDigest.isEqual(handle.toByteArray(), sign(evidence).toByteArray())
