@@ -10,6 +10,7 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
@@ -84,6 +85,13 @@ class TrustedReceiptRuntime internal constructor(
             }
         } catch (_: TimeoutCancellationException) {
             QqResult(HerReceiptOutcome.UNKNOWN, detail = "transport_timeout_100s")
+        } catch (e: CancellationException) {
+            // Once START_MARKER/Ticket is redeemed, cancellation never means not-sent.
+            // Persist conservative UNKNOWN through the fixed port before propagating.
+            withContext(NonCancellable) {
+                port.completeDispatch(ticket, HerReceiptOutcome.UNKNOWN, null, null, "transport_cancelled")
+            }
+            throw e
         }
         if (result.outcome == HerReceiptOutcome.SENT) {
             val id = result.externalId?.takeIf { it.isNotBlank() } ?: return false
