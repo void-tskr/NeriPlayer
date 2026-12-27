@@ -25,6 +25,10 @@ import moe.ouom.neriplayer.receipt.HerReceiptEvidence
 import moe.ouom.neriplayer.receipt.HerReceiptOutcome
 import moe.ouom.neriplayer.receipt.HerTicketRedeemPort
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceV2Codec
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceOutcome
+import moe.ouom.neriplayer.receipt.core.internal.host.HerFileHostJournal
+import moe.ouom.neriplayer.receipt.core.internal.host.HerObservationJournalRecord
+import java.io.File
 import java.security.MessageDigest
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -289,6 +293,38 @@ class TrustedReceiptRuntimeTest {
         assertNotNull(ev)
         assertEquals("local-host-submitted:${attemptTicket.dispatchAttemptId}", ev!!.evidenceRef)
         assertTrue(runtime.verify(ev, System.currentTimeMillis()))
+    }
+
+    @Test fun `runtime startup repairs truncated host journal before first dispatch`() = runTest {
+        val file = File.createTempFile("her-runtime-journal", ".bin")
+        file.delete()
+        val journal = HerFileHostJournal(file)
+        journal.appendObservation(
+            HerObservationJournalRecord(
+                ticketIdHash = "old-ticket", dispatchAttemptId = "attempt:old",
+                observationDigest = "old-digest", observedAt = 1_000L,
+                outcome = HerEvidenceOutcome.SENT, recordedAt = 1_001L
+            )
+        ).getOrThrow()
+        val full = file.readBytes()
+        file.writeBytes(full.copyOf(full.size - 3))
+        val key = "moe.ouom.neriplayer.receipt.host.journal.path"
+        val previous = System.getProperty(key)
+        System.setProperty(key, file.absolutePath)
+        try {
+            val runtime = TrustedReceiptRuntime(port = Port(localBinding()), notificationSink = { true })
+            val ticket = object : HerDispatchTicket {
+                override val issuer: Any? = null
+                override val dispatchAttemptId: String = "attempt:" + "C".repeat(43)
+            }
+            assertTrue(runtime.dispatchLocal(ticket))
+            val snapshot = journal.readSnapshot().getOrThrow()
+            assertFalse(snapshot.truncatedTail)
+            assertEquals(2, snapshot.observationCount)
+        } finally {
+            if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
+            file.delete()
+        }
     }
 
     @Test fun `local host success records submission evidence without claiming delivered or read`() = runTest {
