@@ -2,6 +2,7 @@ package moe.ouom.neriplayer.receipt.core.internal.host
 
 import java.io.File
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceOutcome
@@ -21,7 +22,10 @@ class HerFileHostJournalTest {
             assertTrue(journal.appendObservation(observation).isSuccess)
             val firstLength = file.length()
             assertTrue(firstLength > 0L)
-            assertTrue(HerFileHostJournal(file).appendRecovery(
+            val restarted = HerFileHostJournal(file)
+            val snapshot = restarted.readSnapshot().getOrThrow()
+            assertTrue(snapshot.observationCount == 1 && snapshot.recoveryCount == 0 && !snapshot.truncatedTail)
+            assertTrue(restarted.appendRecovery(
                 HerRecoveryLedgerRecord(
                     ticketIdHash = "ticket-hash", dispatchAttemptId = "attempt:test",
                     reason = "recovery", observationDigest = "observation-digest",
@@ -29,6 +33,14 @@ class HerFileHostJournalTest {
                 )
             ).isSuccess)
             assertTrue(file.length() > firstLength)
+            assertEquals(1, restarted.readSnapshot().getOrThrow().recoveryCount)
+            // Crash during an append leaves an incomplete trailing frame; it must be detectable.
+            val full = file.readBytes()
+            file.writeBytes(full.copyOf(full.size - 3))
+            val truncated = restarted.readSnapshot().getOrThrow()
+            assertTrue(truncated.truncatedTail)
+            assertEquals(1, truncated.observationCount)
+            assertEquals(1, truncated.recoveryCount)
         } finally {
             file.delete()
         }

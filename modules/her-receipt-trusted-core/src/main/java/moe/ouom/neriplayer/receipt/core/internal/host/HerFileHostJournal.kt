@@ -1,7 +1,10 @@
 package moe.ouom.neriplayer.receipt.core.internal.host
 
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +16,12 @@ import kotlinx.coroutines.withContext
  * Durable append-only Host journal: each record is length-prefixed, flushed and
  * fsynced before the caller performs the in-memory Host state transition.
  */
+internal data class HerHostJournalSnapshot(
+    val observationCount: Int,
+    val recoveryCount: Int,
+    val truncatedTail: Boolean
+)
+
 internal class HerFileHostJournal(private val file: File) : HerHostJournal {
     private val lock = Mutex()
 
@@ -45,6 +54,57 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
         val bytes = value.toByteArray(Charsets.UTF_8)
         writeInt(bytes.size)
         write(bytes)
+    }
+
+    /** Reads and structurally validates append-framed records; a crash-truncated tail is reported. */
+    suspend fun readSnapshot(): Result<HerHostJournalSnapshot> = lock.withLock {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!file.exists()) return@runCatching HerHostJournalSnapshot(0, 0, false)
+                val bytes = file.readBytes()
+                val data = DataInputStream(ByteArrayInputStream(bytes))
+                var observations = 0
+                var recoveries = 0
+                var truncated = false
+                while (data.available() > 0) {
+                    if (data.available() < 4) {
+                        truncated = true
+                        break
+                    }
+                    val length = data.readInt()
+                    if (length <= 0 || length > 1_048_576) error("invalid journal frame length")
+                    if (length > data.available()) {
+                        truncated = true
+                        break
+                    }
+                    val frame = ByteArray(length)
+                    data.readFully(frame)
+                    val record = DataInputStream(ByteArrayInputStream(frame))
+                    when (val type = record.readUnsignedByte()) {
+                        1 -> { // observation
+                            skipString(record); skipString(record); skipString(record)
+                            record.readLong(); skipString(record); record.readLong()
+                            observations++
+                        }
+                        2 -> { // recovery
+                            skipString(record); skipString(record); skipString(record)
+                            skipString(record); record.readLong()
+                            recoveries++
+                        }
+                        else -> error("unknown journal frame type $type")
+                    }
+                    if (record.available() != 0) error("journal frame trailing bytes")
+                }
+                HerHostJournalSnapshot(observations, recoveries, truncated)
+            }
+        }
+    }
+
+    private fun skipString(record: DataInputStream) {
+        val length = record.readInt()
+        if (length < 0 || length > 65_536) error("invalid journal string length")
+        if (length > record.available()) throw EOFException("truncated journal string")
+        record.skipBytes(length)
     }
 
     override suspend fun appendObservation(record: HerObservationJournalRecord): Result<Unit> =
