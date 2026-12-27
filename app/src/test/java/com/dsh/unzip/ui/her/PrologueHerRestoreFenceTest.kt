@@ -341,7 +341,7 @@ class PrologueHerRestoreFenceTest {
         val failed = coordinator.restoreWithFence(
             access = access2, reason = "interrupted",
             newState = unresolved.copy(persona = state0.persona.copy(name = "new")),
-            backupPrefix = null
+            backupPrefix = null, force = true
         )
         assertTrue(failed is HerStateCommitResult.PersistFailed)
         assertNotNull(storage.marker)
