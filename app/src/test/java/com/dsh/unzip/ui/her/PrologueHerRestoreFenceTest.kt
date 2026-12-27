@@ -138,7 +138,6 @@ class PrologueHerRestoreFenceTest {
     fun `state commit failure after marker keeps gate closed and restart fails closed`() = runTest {
         val initial = bootstrap()
         val storage = FenceStorage(initial)
-        storage.failSave = true
         val coordinator = PrologueHerStateCoordinator(storage)
         val access = localAccess(coordinator)
         val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
@@ -336,6 +335,7 @@ class PrologueHerRestoreFenceTest {
             ))
         )
         assertTrue(coordinator.replace(access, "seed-interrupted", unresolved) is HerStateCommitResult.Committed)
+        storage.failSave = true
         storage.savedStates.clear()
         val access2 = localAccess(coordinator)
         val failed = coordinator.restoreWithFence(
