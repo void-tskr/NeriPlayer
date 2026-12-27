@@ -84,7 +84,7 @@ interface HerTrustedReceiptRuntime : HerReceiptVerifier {
 }
 
 /** Result of atomically redeeming a ticket. */
-class HerRedeemedDispatch internal constructor(
+class HerRedeemedDispatch constructor(
     val binding: HerDispatchBinding,
     val payload: Any?
 )
