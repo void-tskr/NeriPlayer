@@ -306,6 +306,13 @@ class TrustedReceiptRuntimeTest {
                 outcome = HerEvidenceOutcome.SENT, recordedAt = 1_001L
             )
         ).getOrThrow()
+        journal.appendObservation(
+            HerObservationJournalRecord(
+                ticketIdHash = "old-ticket-2", dispatchAttemptId = "attempt:old-2",
+                observationDigest = "old-digest-2", observedAt = 1_002L,
+                outcome = HerEvidenceOutcome.SENT, recordedAt = 1_003L
+            )
+        ).getOrThrow()
         val full = file.readBytes()
         file.writeBytes(full.copyOf(full.size - 3))
         val key = "moe.ouom.neriplayer.receipt.host.journal.path"
