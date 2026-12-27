@@ -1320,7 +1320,11 @@ class PrologueHerRemediationTest {
                 freshA2, out2.id, now, "app", "secret", baseUrl, tokenSource
             )
             assertNotNull(invalidated)
-            assertTrue(c2.completeQqOutbox(freshA2, out2.id, HER_QQ_OUTBOX_STATUS_UNKNOWN, error = "changed") is HerStateCommitResult.Committed)
+            // Direct UNKNOWN is forbidden while this Ticket is active; use controlled stale
+            // recovery to change State between issue and redeem, which must invalidate the ticket.
+            assertTrue(c2.recoverStaleQqSending(
+                freshA2, now + HER_QQ_OUTBOX_SENDING_STALE_MS + 1_000L
+            ) is HerStateCommitResult.Committed)
             assertFalse(c2.dispatchTrustedQq(invalidated!!))
         } finally {
             server.close()
