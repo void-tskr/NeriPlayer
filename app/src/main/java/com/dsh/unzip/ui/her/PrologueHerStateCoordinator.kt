@@ -5892,9 +5892,20 @@ internal object PrologueHerRuntime {
         coordinator?.let { return it }
         val appContext = context.applicationContext ?: context
         return synchronized(this) {
-            coordinator ?: PrologueHerStateCoordinator(
-                PrologueHerStoreStateStorage(appContext)
-            ).also { coordinator = it }
+            coordinator ?: run {
+                runCatching {
+                    val dir = java.io.File(appContext.filesDir, "her")
+                    if (dir.exists() || dir.mkdirs()) {
+                        System.setProperty(
+                            "moe.ouom.neriplayer.receipt.host.journal.path",
+                            java.io.File(dir, "host_journal.bin").absolutePath
+                        )
+                    }
+                }
+                PrologueHerStateCoordinator(
+                    PrologueHerStoreStateStorage(appContext)
+                ).also { coordinator = it }
+            }
         }
     }
 

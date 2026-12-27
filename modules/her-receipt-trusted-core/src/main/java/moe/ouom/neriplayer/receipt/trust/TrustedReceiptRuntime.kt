@@ -33,6 +33,8 @@ import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceV2Codec
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceVerification
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerReceiptEvidenceV2
 import moe.ouom.neriplayer.receipt.core.internal.host.HerExecutionCapability
+import moe.ouom.neriplayer.receipt.core.internal.host.HerFileHostJournal
+import moe.ouom.neriplayer.receipt.core.internal.host.HerHostJournal
 import moe.ouom.neriplayer.receipt.core.internal.host.HerHostAttachResult
 import moe.ouom.neriplayer.receipt.core.internal.host.HerHostBeginResult
 import moe.ouom.neriplayer.receipt.core.internal.host.HerHostDispatchBinding
@@ -67,7 +69,7 @@ class TrustedReceiptRuntime internal constructor(
 ) : HerTrustedReceiptRuntime {
     private val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
     private val keyEpoch: Long = 1L
-    private val hostRegistry = HerHostTicketRegistry(HerInMemoryHostJournal())
+    private val hostRegistry = HerHostTicketRegistry(createHostJournal())
     private data class HostStart(val ticket: HerHostTicket, val capability: HerExecutionCapability)
     private data class QqResult(
         val outcome: HerReceiptOutcome,
@@ -658,4 +660,11 @@ class TrustedReceiptRuntimeBootstrap private constructor() {
         fun create(port: HerTicketRedeemPort): HerTrustedReceiptRuntime =
             TrustedReceiptRuntime(port = port)
     }
+}
+
+
+private fun createHostJournal(): HerHostJournal {
+    val path = System.getProperty("moe.ouom.neriplayer.receipt.host.journal.path")?.trim().orEmpty()
+    if (path.isEmpty()) return HerInMemoryHostJournal()
+    return runCatching { HerFileHostJournal(java.io.File(path)) }.getOrElse { HerInMemoryHostJournal() }
 }
