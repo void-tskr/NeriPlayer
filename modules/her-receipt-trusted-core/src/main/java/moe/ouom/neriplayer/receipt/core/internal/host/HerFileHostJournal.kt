@@ -7,6 +7,7 @@ import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,46 +57,80 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
         write(bytes)
     }
 
+    private fun parseJournal(bytes: ByteArray): Pair<HerHostJournalSnapshot, Int> {
+        val data = DataInputStream(ByteArrayInputStream(bytes))
+        var observations = 0
+        var recoveries = 0
+        var truncated = false
+        var validBytes = 0
+        while (data.available() > 0) {
+            val remaining = data.available()
+            if (remaining < 4) {
+                truncated = true
+                break
+            }
+            val length = data.readInt()
+            if (length <= 0 || length > 1_048_576) error("invalid journal frame length")
+            if (length > data.available()) {
+                truncated = true
+                break
+            }
+            val frame = ByteArray(length)
+            data.readFully(frame)
+            val record = DataInputStream(ByteArrayInputStream(frame))
+            when (val type = record.readUnsignedByte()) {
+                1 -> {
+                    skipString(record); skipString(record); skipString(record)
+                    record.readLong(); skipString(record); record.readLong()
+                    observations++
+                }
+                2 -> {
+                    skipString(record); skipString(record); skipString(record)
+                    skipString(record); record.readLong()
+                    recoveries++
+                }
+                else -> error("unknown journal frame type $type")
+            }
+            if (record.available() != 0) error("journal frame trailing bytes")
+            validBytes += 4 + length
+        }
+        return HerHostJournalSnapshot(observations, recoveries, truncated) to validBytes
+    }
+
     /** Reads and structurally validates append-framed records; a crash-truncated tail is reported. */
     suspend fun readSnapshot(): Result<HerHostJournalSnapshot> = lock.withLock {
         withContext(Dispatchers.IO) {
             runCatching {
                 if (!file.exists()) return@runCatching HerHostJournalSnapshot(0, 0, false)
+                parseJournal(file.readBytes()).first
+            }
+        }
+    }
+
+    /**
+     * Startup repair: truncate an incomplete crash tail back to the last durable frame,
+     * fsync the shortened file, and verify it reads cleanly.
+     */
+    suspend fun recoverTail(): Result<HerHostJournalSnapshot> = lock.withLock {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!file.exists()) return@runCatching HerHostJournalSnapshot(0, 0, false)
                 val bytes = file.readBytes()
-                val data = DataInputStream(ByteArrayInputStream(bytes))
-                var observations = 0
-                var recoveries = 0
-                var truncated = false
-                while (data.available() > 0) {
-                    if (data.available() < 4) {
-                        truncated = true
-                        break
-                    }
-                    val length = data.readInt()
-                    if (length <= 0 || length > 1_048_576) error("invalid journal frame length")
-                    if (length > data.available()) {
-                        truncated = true
-                        break
-                    }
-                    val frame = ByteArray(length)
-                    data.readFully(frame)
-                    val record = DataInputStream(ByteArrayInputStream(frame))
-                    when (val type = record.readUnsignedByte()) {
-                        1 -> { // observation
-                            skipString(record); skipString(record); skipString(record)
-                            record.readLong(); skipString(record); record.readLong()
-                            observations++
+                val (snapshot, validBytes) = parseJournal(bytes)
+                if (snapshot.truncatedTail) {
+                    if (validBytes <= 0) {
+                        RandomAccessFile(file, "rw").use { raf ->
+                            raf.setLength(0L); raf.fd.sync()
                         }
-                        2 -> { // recovery
-                            skipString(record); skipString(record); skipString(record)
-                            skipString(record); record.readLong()
-                            recoveries++
+                    } else {
+                        RandomAccessFile(file, "rw").use { raf ->
+                            raf.setLength(validBytes.toLong()); raf.fd.sync()
                         }
-                        else -> error("unknown journal frame type $type")
                     }
-                    if (record.available() != 0) error("journal frame trailing bytes")
                 }
-                HerHostJournalSnapshot(observations, recoveries, truncated)
+                val verified = parseJournal(file.readBytes()).first
+                require(!verified.truncatedTail) { "journal tail still truncated after repair" }
+                verified
             }
         }
     }

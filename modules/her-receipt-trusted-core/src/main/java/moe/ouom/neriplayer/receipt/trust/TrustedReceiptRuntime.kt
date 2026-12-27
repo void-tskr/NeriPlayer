@@ -69,7 +69,9 @@ class TrustedReceiptRuntime internal constructor(
 ) : HerTrustedReceiptRuntime {
     private val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
     private val keyEpoch: Long = 1L
-    private val hostRegistry = HerHostTicketRegistry(createHostJournal())
+    private val hostJournal = createHostJournal()
+    private val hostRegistry = HerHostTicketRegistry(hostJournal)
+    private var hostJournalRecovered = false
     private data class HostStart(val ticket: HerHostTicket, val capability: HerExecutionCapability)
     private data class QqResult(
         val outcome: HerReceiptOutcome,
@@ -199,6 +201,13 @@ class TrustedReceiptRuntime internal constructor(
         adapterId: String,
         binding: HerDispatchBinding
     ): HostStart? {
+        if (!hostJournalRecovered) {
+            val journal = hostJournal as? HerFileHostJournal
+            if (journal != null && journal.recoverTail().isFailure) {
+                return null
+            }
+            hostJournalRecovered = true
+        }
         val qq = adapterId == QQ_ADAPTER
         val operation = if (!qq) HerEvidenceOperation.LOCAL_NOTIFICATION
         else if (binding.targetKind == "group") HerEvidenceOperation.QQ_GROUP else HerEvidenceOperation.QQ_PRIVATE

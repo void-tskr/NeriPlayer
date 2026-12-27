@@ -41,6 +41,17 @@ class HerFileHostJournalTest {
             assertTrue(truncated.truncatedTail)
             assertEquals(1, truncated.observationCount)
             assertEquals(0, truncated.recoveryCount)
+            val repaired = restarted.recoverTail().getOrThrow()
+            assertTrue(!repaired.truncatedTail)
+            assertEquals(1, repaired.observationCount)
+            assertTrue(file.length() == firstLength)
+            assertTrue(restarted.appendRecovery(
+                HerRecoveryLedgerRecord(
+                    ticketIdHash = "ticket-hash", dispatchAttemptId = "attempt:test",
+                    reason = "after-repair", observationDigest = null, recordedAt = 1_003L
+                )
+            ).isSuccess)
+            assertEquals(1, restarted.readSnapshot().getOrThrow().recoveryCount)
         } finally {
             file.delete()
         }
