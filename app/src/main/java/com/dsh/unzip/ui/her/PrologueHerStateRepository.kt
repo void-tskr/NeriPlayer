@@ -1969,15 +1969,23 @@ internal class PrologueHerStateRepository(
             null
         }
 
-        writer(stateFile, bytes)
-        val verified = runCatching { verifyDecodable(stateFile.readBytes()) }
-        if (verified.isFailure) {
+        val restoreTx = UUID.randomUUID().toString()
+        val baseHash = if (previousBytes != null) sha256Hex(previousBytes) else "EMPTY"
+        appendCommitJournal(
+            "INTENT\t$restoreTx\t${sha256Hex(bytes)}\t$baseHash\t${sha256Hex(bytes)}\trestore"
+        )
+        try {
+            writer(stateFile, bytes)
+            verifyDecodable(stateFile.readBytes())
+            appendCommitJournal("COMMITTED\t$restoreTx\t${sha256Hex(bytes)}\trestore")
+        } catch (error: Throwable) {
+            runCatching { appendCommitJournal("ABORTED\t$restoreTx\trestore") }
             if (safety != null) {
-                writer(stateFile, safety.readBytes())
+                runCatching { writer(stateFile, safety.readBytes()) }
             } else {
                 runCatching { stateFile.delete() }
             }
-            throw IllegalStateException("restored state verification failed", verified.exceptionOrNull())
+            throw error
         }
         if (safety != null) {
             runCatching { safety.delete() }
