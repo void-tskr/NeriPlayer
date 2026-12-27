@@ -229,7 +229,10 @@ jobs:
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
       - name: Build R8 minified unsigned Release APK
-        run: ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --no-daemon --stacktrace
+        run: |
+          EXTRA=""
+          if [ "${{ inputs.mode }}" = "smoke" ]; then EXTRA="-PbuildAllReleaseAbis=true"; fi
+          ./gradlew :app:assembleRelease -PallowUnsignedRelease=true $EXTRA --no-daemon --stacktrace
       - name: Sign R8 minified release APK with debug key for startup verification
         run: |
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
