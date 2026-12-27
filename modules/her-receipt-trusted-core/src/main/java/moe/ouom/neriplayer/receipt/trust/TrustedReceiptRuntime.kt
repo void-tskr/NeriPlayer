@@ -41,7 +41,8 @@ import org.json.JSONObject
  */
 class TrustedReceiptRuntime internal constructor(
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build(),
+        .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS).build(),
     private val port: HerTicketRedeemPort,
     private val notificationSink: ((HerDispatchBinding) -> Boolean)? = null
 ) : HerTrustedReceiptRuntime {
@@ -156,7 +157,8 @@ class TrustedReceiptRuntime internal constructor(
             adapterId = LOCAL_ADAPTER,
             trustedSource = "local_notification_host",
             externalMessageId = null,
-            evidenceRef = "local-host-submitted:${binding.localMessageId ?: binding.actionIntentId}",
+            evidenceRef = ticket.dispatchAttemptId.takeIf { it.isNotBlank() }?.let { "local-host-submitted:$it" }
+                ?: "local-host-submitted:${binding.localMessageId ?: binding.actionIntentId}",
             observedAt = System.currentTimeMillis(),
             binding = binding,
             now = System.currentTimeMillis(),

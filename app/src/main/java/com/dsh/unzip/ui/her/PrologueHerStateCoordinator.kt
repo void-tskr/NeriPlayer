@@ -413,6 +413,9 @@ internal class PrologueHerStateCoordinator(
             ) return false
             if (evidence.externalMessageId != null) return false
             if (evidence.evidenceRef.isBlank()) return false
+            if (ticket.dispatchAttemptId.isNotBlank() &&
+                evidence.evidenceRef != "local-host-submitted:${ticket.dispatchAttemptId}"
+            ) return false
             return completeLocalTrustedAccepted(
                 access = payload.access,
                 intentId = binding.actionIntentId,

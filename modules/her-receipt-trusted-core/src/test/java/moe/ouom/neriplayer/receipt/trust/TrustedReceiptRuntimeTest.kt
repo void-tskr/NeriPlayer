@@ -248,6 +248,20 @@ class TrustedReceiptRuntimeTest {
         assertNull(offlinePort.completed)
     }
 
+    @Test fun `local host evidence ref binds ticket attempt identity`() = runTest {
+        val port = Port(localBinding())
+        val runtime = TrustedReceiptRuntime(port = port, notificationSink = { true })
+        val attemptTicket = object : HerDispatchTicket {
+            override val issuer: Any? = null
+            override val dispatchAttemptId: String = "attempt:" + "B".repeat(43)
+        }
+        assertTrue(runtime.dispatchLocal(attemptTicket))
+        val ev = port.completed
+        assertNotNull(ev)
+        assertEquals("local-host-submitted:${attemptTicket.dispatchAttemptId}", ev!!.evidenceRef)
+        assertTrue(runtime.verify(ev, System.currentTimeMillis()))
+    }
+
     @Test fun `local host success records submission evidence without claiming delivered or read`() = runTest {
         val app = RuntimeEnvironment.getApplication()
         val manager = app.getSystemService(NotificationManager::class.java)
