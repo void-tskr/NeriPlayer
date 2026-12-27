@@ -270,23 +270,22 @@ class TrustedReceiptRuntime internal constructor(
     override suspend fun dispatchLocal(ticket: HerDispatchTicket): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
         currentCoroutineContext().ensureActive()
+        val attempt = attemptIdFor(ticket.dispatchAttemptId, LOCAL_ADAPTER, binding)
+        val hostStart = startHost(attempt, LOCAL_ADAPTER, binding)
+            ?: return port.completeDispatch(ticket, HerReceiptOutcome.UNKNOWN, null, null, "host_ticket_failed")
         val rejected: String?
         val submitted: Boolean
         try {
             submitted = if (notificationSink != null) {
                 notificationSink.invoke(binding)
             } else {
-                val context = binding.hostContext ?: return false.also {
-                    port.completeDispatch(
-                        ticket, HerReceiptOutcome.UNKNOWN, null, null, "local_host_context_missing"
-                    )
-                }
+                val context = binding.hostContext ?: return finishHostedLocal(
+                    hostStart, ticket, HerReceiptOutcome.UNKNOWN, null, "local_host_context_missing"
+                )
                 val manager = context.getSystemService(android.app.NotificationManager::class.java)
-                    ?: return false.also {
-                        port.completeDispatch(
-                            ticket, HerReceiptOutcome.UNKNOWN, null, null, "local_host_manager_missing"
-                        )
-                    }
+                    ?: return finishHostedLocal(
+                        hostStart, ticket, HerReceiptOutcome.UNKNOWN, null, "local_host_manager_missing"
+                    )
                 val channelId = "prologue_her_messages"
                 manager.createNotificationChannel(
                     android.app.NotificationChannel(
@@ -303,41 +302,78 @@ class TrustedReceiptRuntime internal constructor(
             }
             rejected = null
         } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                finishHostedLocal(hostStart, ticket, HerReceiptOutcome.UNKNOWN, null, "local_host_cancelled")
+            }
             throw e
         } catch (e: SecurityException) {
-            port.completeDispatch(
-                ticket, HerReceiptOutcome.REJECTED, null, null,
+            return finishHostedLocal(
+                hostStart, ticket, HerReceiptOutcome.REJECTED, null,
                 e.message ?: "local_host_permission_denied"
             )
-            return false
         } catch (e: Throwable) {
-            port.completeDispatch(
-                ticket, HerReceiptOutcome.UNKNOWN, null, null,
+            return finishHostedLocal(
+                hostStart, ticket, HerReceiptOutcome.UNKNOWN, null,
                 e.message ?: "local_host_exception"
             )
-            return false
         }
         if (!submitted) {
-            port.completeDispatch(ticket, HerReceiptOutcome.REJECTED, null, null, "local_host_not_accepted")
-            return false
+            return finishHostedLocal(
+                hostStart, ticket, HerReceiptOutcome.REJECTED, null, "local_host_not_accepted"
+            )
         }
+        val observedAt = System.currentTimeMillis()
+        val lease = hostObservationLease(
+            hostStart, HerEvidenceOutcome.ACCEPTED, observedAt, null, null, false
+        ) ?: return port.completeDispatch(
+            ticket, HerReceiptOutcome.UNKNOWN, null, null, "host_observation_failed"
+        )
         val evidence = issue(
             adapterId = LOCAL_ADAPTER,
             trustedSource = "local_notification_host",
             externalMessageId = null,
-            evidenceRef = ticket.dispatchAttemptId.takeIf { it.isNotBlank() }?.let { "local-host-submitted:$it" }
-                ?: "local-host-submitted:${binding.localMessageId ?: binding.actionIntentId}",
-            observedAt = System.currentTimeMillis(),
+            evidenceRef = "local-host-submitted:$attempt",
+            observedAt = observedAt,
             binding = binding,
             now = System.currentTimeMillis(),
-            dispatchAttemptId = ticket.dispatchAttemptId
+            dispatchAttemptId = attempt,
+            hostTicketId = hostStart.ticket.ticketId,
+            hostLease = lease
         )
         if (evidence == null) {
-            return port.completeDispatch(
+            val completed = port.completeDispatch(
                 ticket, HerReceiptOutcome.UNKNOWN, null, null, "evidence_issue_failed"
             )
+            hostRegistry.applyCoordinatorResult(lease, committed = completed, now = System.currentTimeMillis())
+            return completed
         }
-        return port.completeDispatch(ticket, HerReceiptOutcome.ACCEPTED, evidence, null, null)
+        val completed = port.completeDispatch(ticket, HerReceiptOutcome.ACCEPTED, evidence, null, null)
+        hostRegistry.applyCoordinatorResult(lease, committed = completed, now = System.currentTimeMillis())
+        return completed
+    }
+
+    private suspend fun finishHostedLocal(
+        start: HostStart,
+        ticket: HerDispatchTicket,
+        outcome: HerReceiptOutcome,
+        evidence: HerReceiptEvidence?,
+        detail: String?
+    ): Boolean {
+        val observedAt = System.currentTimeMillis()
+        val hostOutcome = when (outcome) {
+            HerReceiptOutcome.SENT -> HerEvidenceOutcome.SENT
+            HerReceiptOutcome.ACCEPTED -> HerEvidenceOutcome.ACCEPTED
+            HerReceiptOutcome.RETRYABLE -> HerEvidenceOutcome.RETRYABLE
+            HerReceiptOutcome.UNKNOWN -> HerEvidenceOutcome.UNKNOWN
+            HerReceiptOutcome.FAILED -> HerEvidenceOutcome.FAILED
+            HerReceiptOutcome.REJECTED -> HerEvidenceOutcome.REJECTED
+        }
+        val lease = hostObservationLease(start, hostOutcome, observedAt, null, null, false)
+        val completed = port.completeDispatch(ticket, outcome, evidence, null, detail)
+        if (lease != null) {
+            hostRegistry.applyCoordinatorResult(lease, committed = completed, now = System.currentTimeMillis())
+        }
+        return completed
     }
 
     private suspend fun sendQq(binding: HerDispatchBinding): QqResult {
