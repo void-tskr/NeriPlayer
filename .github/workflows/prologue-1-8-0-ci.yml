@@ -78,6 +78,28 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - name: Write R8 smoke script
+        run: |
+          cat > /tmp/smoke-r8.sh <<'SH'
+          set -eux
+          APK="$(find r8-jar -name 'app-release-r8-signed.apk' -print -quit)"
+          test -n "$APK"
+          adb install -r "$APK"
+          adb shell pm grant com.void.prologue android.permission.POST_NOTIFICATIONS || true
+          COMPONENT="$(adb shell cmd package resolve-activity --brief com.void.prologue | tail -1 | tr -d '\r')"
+          echo "launch_component=$COMPONENT"
+          test -n "$COMPONENT"
+          adb shell am start -W -n "$COMPONENT"
+          sleep 8
+          PID="$(adb shell pidof com.void.prologue | tr -d '\r')"
+          echo "app_pid=$PID"
+          test -n "$PID"
+          if adb logcat -d -t 400 | grep -E 'FATAL EXCEPTION|AndroidRuntime' | grep -q 'com.void.prologue'; then
+            adb logcat -d -t 400
+            exit 1
+          fi
+          adb shell am force-stop com.void.prologue
+          SH
       - name: Run signed R8 APK on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -88,24 +110,7 @@ jobs:
           profile: pixel_6
           emulator-boot-timeout: 1200
           disable-animations: true
-          script: |
-            APK="$(find r8-jar -name 'app-release-r8-signed.apk' -print -quit)"
-            test -n "$APK"
-            adb install -r "$APK"
-            adb shell pm grant com.void.prologue android.permission.POST_NOTIFICATIONS || true
-            COMPONENT="$(adb shell cmd package resolve-activity --brief com.void.prologue | tail -1 | tr -d '\r')"
-            echo "launch_component=$COMPONENT"
-            test -n "$COMPONENT"
-            adb shell am start -W -n "$COMPONENT"
-            sleep 8
-            PID="$(adb shell pidof com.void.prologue | tr -d '\r')"
-            echo "app_pid=$PID"
-            test -n "$PID"
-            if adb logcat -d -t 400 | grep -E 'FATAL EXCEPTION|AndroidRuntime' | grep -q 'com.void.prologue'; then
-              adb logcat -d -t 400
-              exit 1
-            fi
-            adb shell am force-stop com.void.prologue
+          script: bash /tmp/smoke-r8.sh
 
   smoke-only:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'smoke-only' }}
@@ -122,6 +127,28 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - name: Write R8 smoke script
+        run: |
+          cat > /tmp/smoke-r8.sh <<'SH'
+          set -eux
+          APK="$(find r8-jar -name 'app-release-r8-signed.apk' -print -quit)"
+          test -n "$APK"
+          adb install -r "$APK"
+          adb shell pm grant com.void.prologue android.permission.POST_NOTIFICATIONS || true
+          COMPONENT="$(adb shell cmd package resolve-activity --brief com.void.prologue | tail -1 | tr -d '\r')"
+          echo "launch_component=$COMPONENT"
+          test -n "$COMPONENT"
+          adb shell am start -W -n "$COMPONENT"
+          sleep 8
+          PID="$(adb shell pidof com.void.prologue | tr -d '\r')"
+          echo "app_pid=$PID"
+          test -n "$PID"
+          if adb logcat -d -t 400 | grep -E 'FATAL EXCEPTION|AndroidRuntime' | grep -q 'com.void.prologue'; then
+            adb logcat -d -t 400
+            exit 1
+          fi
+          adb shell am force-stop com.void.prologue
+          SH
       - name: Run signed R8 APK on Android emulator (TCG)
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -132,24 +159,7 @@ jobs:
           profile: pixel_6
           emulator-boot-timeout: 1200
           disable-animations: true
-          script: |
-            APK="$(find r8-jar -name 'app-release-r8-signed.apk' -print -quit)"
-            test -n "$APK"
-            adb install -r "$APK"
-            adb shell pm grant com.void.prologue android.permission.POST_NOTIFICATIONS || true
-            COMPONENT="$(adb shell cmd package resolve-activity --brief com.void.prologue | tail -1 | tr -d '\r')"
-            echo "launch_component=$COMPONENT"
-            test -n "$COMPONENT"
-            adb shell am start -W -n "$COMPONENT"
-            sleep 8
-            PID="$(adb shell pidof com.void.prologue | tr -d '\r')"
-            echo "app_pid=$PID"
-            test -n "$PID"
-            if adb logcat -d -t 400 | grep -E 'FATAL EXCEPTION|AndroidRuntime' | grep -q 'com.void.prologue'; then
-              adb logcat -d -t 400
-              exit 1
-            fi
-            adb shell am force-stop com.void.prologue
+          script: bash /tmp/smoke-r8.sh
 
   full:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'full' }}
