@@ -10,7 +10,10 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -64,7 +67,12 @@ class TrustedReceiptRuntime internal constructor(
 
     override suspend fun dispatchQq(ticket: HerDispatchTicket): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
-        val result = sendQq(binding)
+        // Hard total transport budget: 20s token + 30s HTTP + 20s refresh + 30s retry = 100s.
+        val result = try {
+            withTimeout(100_000L) { sendQq(binding) }
+        } catch (_: TimeoutCancellationException) {
+            QqResult(HerReceiptOutcome.UNKNOWN, detail = "transport_timeout_100s")
+        }
         if (result.outcome == HerReceiptOutcome.SENT) {
             val id = result.externalId?.takeIf { it.isNotBlank() } ?: return false
             val evidence = issue(
@@ -162,10 +170,11 @@ class TrustedReceiptRuntime internal constructor(
         if (binding.content.isBlank()) {
             return QqResult(HerReceiptOutcome.FAILED, detail = "invalid QQ message")
         }
-        val token = acquireToken(binding, force = false)
-            ?: return QqResult(HerReceiptOutcome.RETRYABLE, detail = "token unavailable")
+        val token = withTimeoutOrNull(20_000L) { acquireToken(binding, force = false) }
+            ?: return QqResult(HerReceiptOutcome.RETRYABLE, detail = "token unavailable or timeout")
         var first: Response = try {
-            execute(buildSendRequest(binding, token))
+            withTimeoutOrNull(30_000L) { execute(buildSendRequest(binding, token)) }
+                ?: return QqResult(HerReceiptOutcome.UNKNOWN, detail = "http_timeout")
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
@@ -177,10 +186,11 @@ class TrustedReceiptRuntime internal constructor(
         var response = first
         if (response.code == 401) {
             response.close()
-            val refreshed = acquireToken(binding, force = true)
-                ?: return QqResult(HerReceiptOutcome.RETRYABLE, detail = "token refresh failed")
+            val refreshed = withTimeoutOrNull(20_000L) { acquireToken(binding, force = true) }
+                ?: return QqResult(HerReceiptOutcome.RETRYABLE, detail = "token refresh failed or timeout")
             response = try {
-                execute(buildSendRequest(binding, refreshed))
+                withTimeoutOrNull(30_000L) { execute(buildSendRequest(binding, refreshed)) }
+                    ?: return QqResult(HerReceiptOutcome.UNKNOWN, detail = "http_retry_timeout")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
