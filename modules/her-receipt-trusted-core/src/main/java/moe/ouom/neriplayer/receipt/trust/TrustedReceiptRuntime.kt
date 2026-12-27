@@ -104,7 +104,12 @@ class TrustedReceiptRuntime internal constructor(
                 binding = binding,
                 now = System.currentTimeMillis(),
                 dispatchAttemptId = ticket.dispatchAttemptId
-            ) ?: return false
+            )
+            if (evidence == null) {
+                return port.completeDispatch(
+                    ticket, HerReceiptOutcome.UNKNOWN, null, null, "evidence_issue_failed"
+                )
+            }
             return port.completeDispatch(
                 ticket, result.outcome, evidence, id, result.detail, result.retryAfterMs
             )
@@ -178,7 +183,12 @@ class TrustedReceiptRuntime internal constructor(
             binding = binding,
             now = System.currentTimeMillis(),
             dispatchAttemptId = ticket.dispatchAttemptId
-        ) ?: return false
+        )
+        if (evidence == null) {
+            return port.completeDispatch(
+                ticket, HerReceiptOutcome.UNKNOWN, null, null, "evidence_issue_failed"
+            )
+        }
         return port.completeDispatch(ticket, HerReceiptOutcome.ACCEPTED, evidence, null, null)
     }
 

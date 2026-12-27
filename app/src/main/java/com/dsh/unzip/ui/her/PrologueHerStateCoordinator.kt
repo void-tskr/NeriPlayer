@@ -1374,6 +1374,11 @@ internal class PrologueHerStateCoordinator(
         if (status != HER_QQ_OUTBOX_STATUS_UNKNOWN) {
             return HerStateCommitResult.PermissionDenied("direct_non_unknown_completion_forbidden")
         }
+        if (ticketStore.hasOutstanding { it.outboxId == id }) {
+            // A trusted transport still owns this attempt; business cannot pre-empt it
+            // with a conservative UNKNOWN write before the Ticket completes.
+            return HerStateCommitResult.PermissionDenied("trusted_transport_active")
+        }
         return completeQqOutboxInternal(
             access, id, HER_QQ_OUTBOX_STATUS_UNKNOWN, externalMessageId, error, retryAfterMs, allowTrustedSent = false
         )
