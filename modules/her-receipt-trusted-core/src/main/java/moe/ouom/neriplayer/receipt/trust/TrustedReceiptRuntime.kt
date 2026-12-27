@@ -373,7 +373,8 @@ class TrustedReceiptRuntime internal constructor(
         if (lease != null) {
             hostRegistry.applyCoordinatorResult(lease, committed = completed, now = System.currentTimeMillis())
         }
-        return completed
+        // Rejection/exception/missing-context paths never report transport acceptance.
+        return false
     }
 
     private suspend fun sendQq(binding: HerDispatchBinding): QqResult {
