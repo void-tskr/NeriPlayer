@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "targeted | build"
+        description: "targeted | build | full"
         required: true
         default: "targeted"
         type: choice
-        options: [targeted, build]
+        options: [targeted, build, full]
   push:
     branches:
       - feature/prologue-1.8.0-inner-motivation
@@ -63,6 +63,50 @@ jobs:
         with:
           name: prologue-1.8.0-focused-tests
           path: app/build/test-results/testDebugUnitTest/
+
+  full:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'full' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ROBOLECTRIC_DEPENDENCY_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2/
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-android-sdks-v1-${{ hashFiles('gradle/libs.versions.toml', 'build-logic/convention/src/main/kotlin/Version.kt', '**/src/test/resources/robolectric.properties') }}
+          restore-keys: robolectric-android-sdks-v1-
+      - uses: ./.github/actions/android-ndk
+      - name: Prepare Gradle wrapper/mirror
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+      - name: Run full unit test suites
+        continue-on-error: true
+        run: |
+          ./gradlew :app:testDebugUnitTest :her-receipt-app-api:testDebugUnitTest :her-receipt-trusted-core:testDebugUnitTest --no-daemon --continue --stacktrace
+      - name: Collect full test failures
+        if: always()
+        run: |
+          grep -R -h '<failure' app/build/test-results/testDebugUnitTest modules/her-receipt-app-api/build/test-results/testDebugUnitTest modules/her-receipt-trusted-core/build/test-results/testDebugUnitTest 2>/dev/null | wc -l || true
+      - name: Upload full test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prologue-1-8-0-full-tests
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            modules/her-receipt-app-api/build/test-results/testDebugUnitTest/
+            modules/her-receipt-trusted-core/build/test-results/testDebugUnitTest/
 
   build:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'build' }}
