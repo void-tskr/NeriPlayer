@@ -24,6 +24,8 @@ import moe.ouom.neriplayer.receipt.HerQqTokenSource
 import moe.ouom.neriplayer.receipt.HerReceiptEvidence
 import moe.ouom.neriplayer.receipt.HerReceiptOutcome
 import moe.ouom.neriplayer.receipt.HerTicketRedeemPort
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceV2Codec
+import java.security.MessageDigest
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -97,6 +99,30 @@ class TrustedReceiptRuntimeTest {
             assertTrue(runtime.verify(ev, System.currentTimeMillis()))
             assertEquals("real-msg-1", port.external)
             assertEquals(1, port.completeCalls)
+        } finally { server.close() }
+    }
+
+    @Test fun `host lifecycle supplies real lease and tx hashes to production evidence`() = runTest {
+        val server = newServer()
+        try {
+            server.enqueue(MockResponse.Builder().code(200).body("""{"id":"host-id-1"}""").build())
+            val port = Port(qqBinding(server.url("/").toString().trimEnd('/')))
+            val runtime = TrustedReceiptRuntime(port = port)
+            assertTrue(runtime.dispatchQq(ticket))
+            val ev = port.completed
+            assertNotNull(ev)
+            assertTrue(ev!!.receiptHandle!!.startsWith("v2."))
+            val signed = HerEvidenceV2Codec.decodeSigned(ev.receiptHandle!!)
+            assertNotNull(signed)
+            val attempt = signed!!.dispatchAttemptId
+            fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+            fun synthetic(prefix: String): String = hex(
+                MessageDigest.getInstance("SHA-256").digest("$prefix:$attempt".toByteArray())
+            )
+            assertTrue(hex(signed.ticketIdHash) != synthetic("ticket"))
+            assertTrue(hex(signed.ticketLeaseIdHash) != synthetic("lease"))
+            assertTrue(hex(signed.settlementTxIdHash) != synthetic("tx"))
+            assertTrue(runtime.verify(ev, System.currentTimeMillis()))
         } finally { server.close() }
     }
 
