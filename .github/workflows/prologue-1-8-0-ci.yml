@@ -128,24 +128,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Sign x86_64 R8 split APK for emulator
-        run: |
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          TOOLS="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)"
-          test -n "$TOOLS" && test -x "$TOOLS/apksigner"
-          APK="$(find r8-jar -name '*x86_64*release*.apk' -print -quit)"
-          test -n "$APK"
-          KEYSTORE="$HOME/.android/debug.keystore"
-          if [ ! -f "$KEYSTORE" ]; then
-            mkdir -p "$HOME/.android"
-            keytool -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          "$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
-            --out r8-jar/apk/release/app-x86_64-r8-signed.apk "$APK"
-          "$TOOLS/apksigner" verify --verbose r8-jar/apk/release/app-x86_64-r8-signed.apk
-          sha256sum r8-jar/apk/release/app-x86_64-r8-signed.apk
       - name: Write R8 smoke script
         run: |
           cat > /tmp/smoke-r8.sh <<'SH'
