@@ -7,6 +7,7 @@ import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 
 internal sealed interface HerStateReadResult {
@@ -89,6 +90,8 @@ internal class PrologueHerStateRepository(
         } catch (error: Throwable) {
             return HerStateReadResult.Corrupted(error)
         }
+        // Reconcile an interrupted save journal against the actual durable state file.
+        runCatching { reconcileCommitJournal() }
         if (!stateFile.isFile) return HerStateReadResult.NotFound
         val bytes = runCatching { stateFile.readBytes() }.getOrElse {
             return HerStateReadResult.Corrupted(it)
@@ -1861,7 +1864,56 @@ internal class PrologueHerStateRepository(
     }
 
     internal fun savePreparedBlocking(prepared: HerPreparedStateWrite) {
-        writer(stateFile, prepared.encryptedBytes)
+        val txId = UUID.randomUUID().toString()
+        val baseHash = if (stateFile.isFile) sha256Hex(stateFile.readBytes()) else "EMPTY"
+        val nextHash = sha256Hex(prepared.encryptedBytes)
+        appendCommitJournal("INTENT\t$txId\t${prepared.stateRevision}\t$baseHash\t$nextHash")
+        try {
+            writer(stateFile, prepared.encryptedBytes)
+            val readback = sha256Hex(stateFile.readBytes())
+            check(readback == nextHash) { "state readback hash mismatch" }
+            appendCommitJournal("COMMITTED\t$txId\t$nextHash")
+        } catch (error: Throwable) {
+            runCatching { appendCommitJournal("ABORTED\t$txId") }
+            throw error
+        }
+    }
+
+    private fun commitJournalFile(): File =
+        File(stateFile.absoluteFile.parentFile, "state_commit.journal")
+
+    private fun appendCommitJournal(line: String) {
+        val parent = stateFile.absoluteFile.parentFile
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            error("commit journal directory unavailable")
+        }
+        FileOutputStream(commitJournalFile(), true).use { out ->
+            out.write((line + "\n").toByteArray(Charsets.UTF_8))
+            out.flush()
+            out.fd.sync()
+        }
+    }
+
+    private fun reconcileCommitJournal() {
+        val journal = commitJournalFile()
+        if (!journal.isFile) return
+        val lines = journal.readLines(Charsets.UTF_8)
+        val lastIntent = lines.indexOfLast { it.startsWith("INTENT\t") }
+        if (lastIntent < 0) return
+        val fields = lines[lastIntent].split("\t")
+        if (fields.size < 5) return
+        val txId = fields[1]
+        val terminal = lines.drop(lastIntent + 1).any {
+            it.startsWith("COMMITTED\t$txId") || it.startsWith("ABORTED\t$txId")
+        }
+        if (terminal) return
+        val nextHash = fields[4]
+        val actual = if (stateFile.isFile) sha256Hex(stateFile.readBytes()) else "EMPTY"
+        if (actual == nextHash) {
+            appendCommitJournal("COMMITTED\t$txId\t$nextHash\trecovered")
+        } else {
+            appendCommitJournal("ABORTED\t$txId\trecovered")
+        }
     }
 
     internal fun saveBlocking(state: HerState) {
