@@ -135,7 +135,9 @@ jobs:
         run: ./gradlew :app:assembleRelease -PallowUnsignedRelease=true --no-daemon --stacktrace
       - name: Sign R8 minified release APK with debug key for startup verification
         run: |
-          TOOLS="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -1)"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          TOOLS="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)"
+          test -n "$TOOLS" && test -x "$TOOLS/apksigner"
           APK="$(ls app/build/outputs/apk/release/*.apk | grep -v signed | head -1)"
           test -n "$APK"
           KEYSTORE="$HOME/.android/debug.keystore"
