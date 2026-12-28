@@ -184,7 +184,7 @@ class HerTrustedHostCoreTest {
     fun `duplicate committed settlement result is rejected and completes once`() = runTest {
         val (ticket, capability) = issuedAndRedeemed()
         assertEquals(HerHostAttachResult.Attached, registry.attachObservation(capability, observation()))
-        val lease = (registry.beginCompleting(ticket.ticketId) as HerHostLeaseResult.Leased).lease
+        val lease = (registry.beginCompleting(ticket.ticketId) as HerHostBeginResult.LeaseCreated).lease
         assertEquals(HerHostSettlementResult.Completed, registry.applyCoordinatorResult(lease, committed = true))
         val settledCount = journal.lifecycles.count { it.event == "SETTLED" }
         assertEquals(1, settledCount)
