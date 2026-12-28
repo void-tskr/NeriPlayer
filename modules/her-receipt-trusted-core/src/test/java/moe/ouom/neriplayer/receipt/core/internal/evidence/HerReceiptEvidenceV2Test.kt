@@ -1,6 +1,7 @@
 package moe.ouom.neriplayer.receipt.core.internal.evidence
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -78,23 +79,33 @@ class HerReceiptEvidenceV2Test {
 
     @Test
     fun `all nullable fields null canonicalize deterministically and verify`() {
-        val unknown = unsignedQq().copy(
-            outboxId = null,
-            localMessageId = null,
+        val local = unsignedQq().copy(
+            operation = HerEvidenceOperation.LOCAL_NOTIFICATION,
+            adapterId = "local_host_adapter",
+            trustedSource = "local_notification_host",
+            targetKind = HerEvidenceTargetKind.LOCAL_NOTIFICATION_HOST,
             bindingId = null,
+            outboxId = null,
+            localMessageId = "msg-1",
             resultCode = null,
             externalPlatformMessageId = null,
-            messageSeq = null,
-            replyToPlatformMessageId = null,
-            outcome = HerEvidenceOutcome.UNKNOWN,
             platformResponse = false,
-            outcomeReasonCode = HerEvidenceReasonCode.QQ_UNKNOWN
+            outcome = HerEvidenceOutcome.ACCEPTED,
+            outcomeReasonCode = HerEvidenceReasonCode.LOCAL_ACCEPTED_NOT_SEEN,
+            messageSeq = null,
+            replyToPlatformMessageId = null
         )
-        val signed = HerEvidenceV2Codec.sign(unknown, key, 1L, now)
+        val signed = HerEvidenceV2Codec.sign(local, key, 1L, now)
         assertTrue(HerEvidenceV2Codec.verify(signed, key, 1L, now) is HerEvidenceVerification.Valid)
         assertEquals(37, HerEvidenceV2Codec.decodeCanonicalFields(HerEvidenceV2Codec.canonicalFields(signed)).size)
-        assertEquals("transport-observation:$attempt:unknown", signed.evidenceRef)
-        assertEquals(signed, HerEvidenceV2Codec.sign(unknown, key, 1L, now))
+        assertEquals("local-host-submitted:$attempt", signed.evidenceRef)
+        assertNull(signed.outboxId)
+        assertNull(signed.bindingId)
+        assertNull(signed.resultCode)
+        assertNull(signed.externalPlatformMessageId)
+        assertNull(signed.messageSeq)
+        assertNull(signed.replyToPlatformMessageId)
+        assertEquals(signed, HerEvidenceV2Codec.sign(local, key, 1L, now))
     }
 
     @Test
