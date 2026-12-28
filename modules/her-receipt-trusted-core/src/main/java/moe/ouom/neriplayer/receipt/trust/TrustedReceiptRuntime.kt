@@ -371,7 +371,7 @@ class TrustedReceiptRuntime internal constructor(
 
     private fun ticketAttemptId(ticket: Any): String = runCatching {
         ticket.javaClass.methods.firstOrNull {
-            it.name == "getDispatchAttemptId" && it.parameterTypes.isEmpty()
+            it.name.startsWith("getDispatchAttemptId") && it.parameterTypes.isEmpty()
         }?.invoke(ticket) as? String
     }.getOrNull().orEmpty()
 
