@@ -112,6 +112,58 @@ class HerReceiptEvidenceV2Test {
     }
 
     @Test
+    fun `tampering each of the 37 hmac fields is rejected`() {
+        val signed = HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)
+        fun changed(bytes: ByteArray): ByteArray = bytes.copyOf().also { it[0] = (it[0].toInt() xor 0x5a).toByte() }
+        val tampered = listOf(
+            signed.copy(schemaVersion = 3),
+            signed.copy(keyId = "wrong"),
+            signed.copy(keyEpoch = 2L),
+            signed.copy(operation = HerEvidenceOperation.LOCAL_NOTIFICATION),
+            signed.copy(adapterId = "other_adapter"),
+            signed.copy(trustedSource = "other_source"),
+            signed.copy(dispatchAttemptId = "attempt:${"B".repeat(43)}"),
+            signed.copy(actionIntentId = "act-2"),
+            signed.copy(outboxId = "out-2"),
+            signed.copy(localMessageId = "msg-x"),
+            signed.copy(targetKind = HerEvidenceTargetKind.QQ_GROUP),
+            signed.copy(targetId = "target-2"),
+            signed.copy(bindingId = "bind-2"),
+            signed.copy(scopeId = "scope-2"),
+            signed.copy(authorizedRevision = 5L),
+            signed.copy(authorizedAt = signed.authorizedAt + 1L),
+            signed.copy(transportStartedAt = signed.transportStartedAt + 1L),
+            signed.copy(observedAt = signed.observedAt + 1L),
+            signed.copy(outcome = HerEvidenceOutcome.FAILED),
+            signed.copy(platformResponse = false),
+            signed.copy(resultCode = 201),
+            signed.copy(externalPlatformMessageId = "qq-real-2"),
+            signed.copy(resultDigest = changed(signed.resultDigest)),
+            signed.copy(contentDigest = changed(signed.contentDigest)),
+            signed.copy(requestFingerprint = changed(signed.requestFingerprint)),
+            signed.copy(ticketIdHash = changed(signed.ticketIdHash)),
+            signed.copy(ticketLeaseIdHash = changed(signed.ticketLeaseIdHash)),
+            signed.copy(settlementTxIdHash = changed(signed.settlementTxIdHash)),
+            signed.copy(transportObservationDigest = changed(signed.transportObservationDigest)),
+            signed.copy(ticketDeadlineAt = signed.ticketDeadlineAt + 1L),
+            signed.copy(messageSeq = 1L),
+            signed.copy(replyToPlatformMessageId = "reply-1"),
+            signed.copy(outcomeReasonCode = HerEvidenceReasonCode.QQ_UNKNOWN),
+            signed.copy(evidenceRef = "other-ref"),
+            signed.copy(sessionRef = "other-session"),
+            signed.copy(issuedAt = signed.issuedAt + 1L),
+            signed.copy(expiresAt = signed.expiresAt + 1L)
+        )
+        assertEquals(37, tampered.size)
+        tampered.forEachIndexed { index, evidence ->
+            assertTrue(
+                "field ${index + 1} changed but verify accepted",
+                HerEvidenceV2Codec.verify(evidence, key, 1L, now) is HerEvidenceVerification.Invalid
+            )
+        }
+    }
+
+    @Test
     fun `qqt sent requires real platform id and matching ref while non sent hashes identity and null fields`() {
         val signed = HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)
         val bad = signed.copy(externalPlatformMessageId = null)
