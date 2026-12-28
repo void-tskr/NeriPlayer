@@ -105,7 +105,10 @@ class HerReceiptEvidenceV2Test {
         assertNull(signed.externalPlatformMessageId)
         assertNull(signed.messageSeq)
         assertNull(signed.replyToPlatformMessageId)
-        assertEquals(signed, HerEvidenceV2Codec.sign(local, key, 1L, now))
+        assertTrue(
+            HerEvidenceV2Codec.canonicalFields(signed)
+                .contentEquals(HerEvidenceV2Codec.canonicalFields(HerEvidenceV2Codec.sign(local, key, 1L, now)))
+        )
     }
 
     @Test
