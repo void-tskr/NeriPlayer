@@ -45,6 +45,10 @@ internal fun HerStateReadResult.describeFailure(): String = when (this) {
     is HerStateReadResult.MigrationFailed -> "迁移失败：" + (cause.message ?: "未知原因")
 }
 
+private val defaultStateWriter: (File, ByteArray) -> Unit = { file, bytes ->
+    PrologueHerAtomicFile.writeBlocking(file, bytes)
+}
+
 /**
  * State-only persistence: strict read, atomic save, verified backups and safe restore.
  * Kept independent of Android so the failure paths can be JVM-tested with a fake cipher.
@@ -56,9 +60,7 @@ internal class PrologueHerStateRepository(
     private val gson: Gson = GsonBuilder().disableHtmlEscaping().create(),
     private val maxBackups: Int = 10,
     private val maxBackupBytes: Long = 64L * 1024L * 1024L,
-    private val writer: (File, ByteArray) -> Unit = { file, bytes ->
-        PrologueHerAtomicFile.writeBlocking(file, bytes)
-    },
+    private val writer: (File, ByteArray) -> Unit = defaultStateWriter,
     private val migrationAuditStore: PrologueHerMigrationAuditStore =
         PrologueHerMigrationAuditStore(
             journalFile = File(stateFile.absoluteFile.parentFile, "migration.enc"),
@@ -71,6 +73,45 @@ internal class PrologueHerStateRepository(
             cipher = cipher
         )
 ) {
+    private val unifiedStateStore: Boolean get() = writer === defaultStateWriter
+
+    private data class UnifiedAck(
+        val state: String,
+        val txId: String,
+        val revision: Long,
+        val stateHash: String,
+        val reason: String
+    )
+
+    private fun unifiedCommit(txId: String, baseRevision: Long, bytes: ByteArray): UnifiedAck {
+        val clazz = Class.forName("moe.ouom.neriplayer.receipt.trust.HerStateStoreBridge")
+        val method = clazz.getMethod(
+            "commitState", String::class.java, String::class.java, String::class.java,
+            java.lang.Long.TYPE, ByteArray::class.java
+        )
+        val raw = method.invoke(
+            null, stateFile.absolutePath, commitJournalFile().absolutePath, txId, baseRevision, bytes
+        ) as String
+        return parseUnifiedAck(raw)
+    }
+
+    private fun unifiedRecover(): UnifiedAck {
+        val clazz = Class.forName("moe.ouom.neriplayer.receipt.trust.HerStateStoreBridge")
+        val method = clazz.getMethod(
+            "recoverState", String::class.java, String::class.java
+        )
+        val raw = method.invoke(
+            null, stateFile.absolutePath, commitJournalFile().absolutePath
+        ) as String
+        return parseUnifiedAck(raw)
+    }
+
+    private fun parseUnifiedAck(raw: String): UnifiedAck {
+        val parts = raw.split('|', limit = 5)
+        require(parts.size == 5) { "invalid unified state store ack" }
+        return UnifiedAck(parts[0], parts[1], parts[2].toLongOrNull() ?: 0L, parts[3], parts[4])
+    }
+
     suspend fun load(): HerStateReadResult =
         withContext(Dispatchers.IO) { loadBlocking() }
 
@@ -91,7 +132,9 @@ internal class PrologueHerStateRepository(
             return HerStateReadResult.Corrupted(error)
         }
         // Reconcile an interrupted save journal against the actual durable state file.
-        runCatching { reconcileCommitJournal() }
+        runCatching {
+            if (unifiedStateStore) unifiedRecover() else reconcileCommitJournal()
+        }
         if (!stateFile.isFile) return HerStateReadResult.NotFound
         val bytes = runCatching { stateFile.readBytes() }.getOrElse {
             return HerStateReadResult.Corrupted(it)
@@ -1864,6 +1907,13 @@ internal class PrologueHerStateRepository(
     }
 
     internal fun savePreparedBlocking(prepared: HerPreparedStateWrite) {
+        if (unifiedStateStore) {
+            val txId = UUID.randomUUID().toString()
+            val nextHash = sha256Hex(prepared.encryptedBytes)
+            val ack = unifiedCommit(txId, prepared.stateRevision, prepared.encryptedBytes)
+            if (ack.state == "COMMITTED" && ack.stateHash == nextHash) return
+            throw IllegalStateException("unified_state_store_${ack.state}:${ack.reason}")
+        }
         val txId = UUID.randomUUID().toString()
         val baseHash = if (stateFile.isFile) sha256Hex(stateFile.readBytes()) else "EMPTY"
         val nextHash = sha256Hex(prepared.encryptedBytes)
@@ -1969,6 +2019,28 @@ internal class PrologueHerStateRepository(
             null
         }
 
+        if (unifiedStateStore) {
+            val txId = UUID.randomUUID().toString()
+            val ack = unifiedCommit(txId, 0L, bytes)
+            val expectedHash = sha256Hex(bytes)
+            if (ack.state != "COMMITTED" || ack.stateHash != expectedHash) {
+                runCatching {
+                    if (previousBytes != null) unifiedCommit(UUID.randomUUID().toString(), 0L, previousBytes)
+                    else stateFile.delete()
+                }
+                throw IllegalStateException("unified restore commit failed: ${ack.state}:${ack.reason}")
+            }
+            val verified = runCatching { verifyDecodable(stateFile.readBytes()) }
+            if (verified.isFailure) {
+                runCatching {
+                    if (previousBytes != null) unifiedCommit(UUID.randomUUID().toString(), 0L, previousBytes)
+                    else stateFile.delete()
+                }
+                throw IllegalStateException("restored state verification failed", verified.exceptionOrNull())
+            }
+            if (safety != null) runCatching { safety.delete() }
+            return
+        }
         val restoreTx = UUID.randomUUID().toString()
         val baseHash = if (previousBytes != null) sha256Hex(previousBytes) else "EMPTY"
         appendCommitJournal(
