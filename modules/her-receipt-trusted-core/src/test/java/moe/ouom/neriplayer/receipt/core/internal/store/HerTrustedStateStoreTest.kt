@@ -69,6 +69,10 @@ class HerTrustedStateStoreTest {
     fun `temp and journal failures before rename are provably not committed`() = runTest {
         val fs = FakeFs(initial)
         val store = HerTrustedStateStore(fs)
+        fs.failOn = "writeTemp"
+        val writeAck = store.commit("tx-write", 0L, next)
+        assertEquals(HerCommitState.NOT_COMMITTED, writeAck.state)
+        assertEquals("state-v1", String(fs.state!!))
         fs.failOn = "fsyncTemp"
         val ack = store.commit("tx-1", 0L, next)
         assertEquals(HerCommitState.NOT_COMMITTED, ack.state)
