@@ -80,8 +80,8 @@ class HerTrustedHostCoreTest {
         val (ticket, _) = issuedAndRedeemed()
         now += 120_001L
         val cleanup = registry.cleanupExpired() as HerHostCleanupResult.Summary
-        assertEquals(0, cleanup.expired)
-        assertEquals(1, cleanup.recovered)
+        assertEquals(0, cleanup.expiredPending)
+        assertEquals(1, cleanup.recoveredInactive)
         assertEquals(HerHostTicketState.RECOVERY_REQUIRED, registry.stateOf(ticket.ticketId))
         assertEquals(1, journal.recoveries.size)
         assertEquals(0, journal.observations.size)
