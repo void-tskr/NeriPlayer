@@ -98,6 +98,34 @@ class PrologueHerOwnerUnknownCapabilityTest {
     }
 
     @Test
+    fun `valid owner capability records reason scope expiry nonce and audit`() = runTest {
+        val (coordinator, access, actionId) = fixture()
+        val now = base + 1_000L
+        val auth = issue(coordinator, access, actionId, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED, now)
+        assertEquals("manual_review", auth.reason)
+        assertEquals(coordinator.currentRevision(), auth.stateRevision)
+        assertTrue(auth.scopeId.isNotBlank())
+        assertEquals(auth.scopeId, (coordinator.snapshot() as HerStateReadResult.Success)
+            .state.behavior.intents.getValue(actionId).scopeId)
+        assertEquals(now + 60_000L, auth.expiresAt)
+        assertTrue(auth.nonce.length > 20)
+        val revision = coordinator.currentRevision()!!
+        assertTrue(
+            coordinator.reviewUnknownByOwner(access, auth, revision, now)
+                is HerStateCommitResult.Committed
+        )
+        val state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val action = state.behavior.intents.getValue(actionId)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, action.status)
+        assertEquals(HER_UNKNOWN_REVIEW_UNRESOLVED, action.unknownGovernance?.reviewState)
+        assertEquals("manual_review", action.unknownGovernance?.reviewReasonCode)
+        assertTrue(action.unknownGovernance?.audit?.any {
+            it.event == "review_unresolved" && it.reasonCode == "manual_review" &&
+                it.at == now && it.actor == "owner:${auth.ownerKey}"
+        } == true)
+    }
+
+    @Test
     fun `owner capability is one-time and replay is rejected`() = runTest {
         val (coordinator, access, actionId) = fixture()
         val now = base + 1_000L
