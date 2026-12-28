@@ -16,9 +16,9 @@ import org.junit.Test
  */
 class PrologueHerReceiptBoundaryTest {
     private val denyingPort = object : HerTicketRedeemPort {
-        override suspend fun redeemDispatch(ticket: HerDispatchTicket) = null
+        override suspend fun redeemDispatch(ticket: Any) = null
         override suspend fun completeDispatch(
-            ticket: HerDispatchTicket, outcome: moe.ouom.neriplayer.receipt.HerReceiptOutcome,
+            ticket: Any, outcome: moe.ouom.neriplayer.receipt.HerReceiptOutcome,
             evidence: HerReceiptEvidence?, externalMessageId: String?, error: String?,
             retryAfterMs: Long?
         ) = false

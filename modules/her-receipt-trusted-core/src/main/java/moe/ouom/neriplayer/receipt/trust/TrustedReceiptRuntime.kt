@@ -20,7 +20,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import moe.ouom.neriplayer.receipt.HerDispatchBinding
-import moe.ouom.neriplayer.receipt.HerDispatchTicket
 import moe.ouom.neriplayer.receipt.HerReceiptEvidence
 import moe.ouom.neriplayer.receipt.HerReceiptOutcome
 import moe.ouom.neriplayer.receipt.HerTicketRedeemPort
@@ -128,9 +127,9 @@ class TrustedReceiptRuntime internal constructor(
         return hostJournal.appendLifecycle(record).isSuccess
     }
 
-    suspend fun dispatchQq(ticket: HerDispatchTicket): Boolean {
+    suspend fun dispatchQq(ticket: Any): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
-        val attempt = attemptIdFor(ticket.dispatchAttemptId, QQ_ADAPTER, binding)
+        val attempt = attemptIdFor(ticketAttemptId(ticket), QQ_ADAPTER, binding)
         val hostStart = startHost(attempt, QQ_ADAPTER, binding)
             ?: return port.completeDispatch(
                 ticket, HerReceiptOutcome.UNKNOWN, null, null, "host_ticket_failed"
@@ -370,6 +369,12 @@ class TrustedReceiptRuntime internal constructor(
         return (begun as? HerHostBeginResult.LeaseCreated)?.lease
     }
 
+    private fun ticketAttemptId(ticket: Any): String = runCatching {
+        ticket.javaClass.methods.firstOrNull {
+            it.name == "getDispatchAttemptId" && it.parameterTypes.isEmpty()
+        }?.invoke(ticket) as? String
+    }.getOrNull().orEmpty()
+
     private fun attemptIdFor(raw: String, adapterId: String, binding: HerDispatchBinding): String =
         raw.takeIf { it.matches(Regex("attempt:[A-Za-z0-9_-]{43}")) }
             ?: "attempt:" + b64(sha256("$adapterId\u0000${binding.scopeId}\u0000${binding.actionIntentId}\u0000${binding.targetId}"))
@@ -379,10 +384,10 @@ class TrustedReceiptRuntime internal constructor(
             "${binding.replyToMsgId.orEmpty()}|${binding.content}"
     )
 
-    suspend fun dispatchLocal(ticket: HerDispatchTicket): Boolean {
+    suspend fun dispatchLocal(ticket: Any): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
         currentCoroutineContext().ensureActive()
-        val attempt = attemptIdFor(ticket.dispatchAttemptId, LOCAL_ADAPTER, binding)
+        val attempt = attemptIdFor(ticketAttemptId(ticket), LOCAL_ADAPTER, binding)
         val hostStart = startHost(attempt, LOCAL_ADAPTER, binding)
             ?: return port.completeDispatch(ticket, HerReceiptOutcome.UNKNOWN, null, null, "host_ticket_failed")
         val rejected: String?

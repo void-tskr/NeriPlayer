@@ -3,6 +3,11 @@ package moe.ouom.neriplayer.receipt
 import java.security.SecureRandom
 import java.util.Base64
 
+internal interface HerDispatchTicket {
+    val issuer: Any?
+    val dispatchAttemptId: String get() = ""
+}
+
 internal class HerRedeemedDispatch constructor(
     val binding: HerDispatchBinding,
     val payload: Any?

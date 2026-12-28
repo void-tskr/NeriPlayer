@@ -17,18 +17,6 @@ data class HerReceiptEvidence(
     val receiptHandle: String? = null
 )
 
-/**
- * Opaque one-time Coordinator capability. Only HerDispatchTicketStore can
- * construct a value that the store accepts; external implementations can never
- * redeem against the production store.
- */
-interface HerDispatchTicket {
-    /** Opaque routing reference supplied by the issuing store; implementations cannot redeem without store possession. */
-    val issuer: Any?
-    /** Unforgeable per-attempt identity bound into Evidence sessionRef; empty only for legacy/forged tickets. */
-    val dispatchAttemptId: String get() = ""
-}
-
 enum class HerReceiptOutcome { SENT, FAILED, RETRYABLE, ACCEPTED, REJECTED, UNKNOWN }
 
 /** Supplies a QQ access token; forceRefresh is used after HTTP 401. */
@@ -60,10 +48,10 @@ data class HerDispatchBinding(
 /** Only the Coordinator/settlement implementation may redeem tickets and accept completed evidence. */
 interface HerTicketRedeemPort {
     /** Atomically consumes ticket once after re-validating current state and returns the bound context. */
-    suspend fun redeemDispatch(ticket: HerDispatchTicket): HerDispatchBinding?
+    suspend fun redeemDispatch(ticket: Any): HerDispatchBinding?
     /** Receives a Trust-module result; must re-validate binding and one-time attempt state. */
     suspend fun completeDispatch(
-        ticket: HerDispatchTicket,
+        ticket: Any,
         outcome: HerReceiptOutcome,
         evidence: HerReceiptEvidence?,
         externalMessageId: String?,

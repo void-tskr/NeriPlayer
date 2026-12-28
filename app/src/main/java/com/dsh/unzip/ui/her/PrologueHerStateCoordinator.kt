@@ -85,22 +85,24 @@ internal class PrologueHerStateCoordinator(
     companion object {
         private val productionPort = object : moe.ouom.neriplayer.receipt.HerTicketRedeemPort {
             override suspend fun redeemDispatch(
-                ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
+                ticket: Any
             ): moe.ouom.neriplayer.receipt.HerDispatchBinding? {
-                val owner = ticket.issuer as? PrologueHerStateCoordinator ?: return null
-                return owner.redeemPrivate(ticket)
+                val typed = ticket as? moe.ouom.neriplayer.receipt.HerDispatchTicket ?: return null
+                val owner = typed.issuer as? PrologueHerStateCoordinator ?: return null
+                return owner.redeemPrivate(typed)
             }
 
             override suspend fun completeDispatch(
-                ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket,
+                ticket: Any,
                 outcome: moe.ouom.neriplayer.receipt.HerReceiptOutcome,
                 evidence: moe.ouom.neriplayer.receipt.HerReceiptEvidence?,
                 externalMessageId: String?,
                 error: String?,
                 retryAfterMs: Long?
             ): Boolean {
-                val owner = ticket.issuer as? PrologueHerStateCoordinator ?: return false
-                return owner.completePrivate(ticket, outcome, evidence, externalMessageId, error, retryAfterMs)
+                val typed = ticket as? moe.ouom.neriplayer.receipt.HerDispatchTicket ?: return false
+                val owner = typed.issuer as? PrologueHerStateCoordinator ?: return false
+                return owner.completePrivate(typed, outcome, evidence, externalMessageId, error, retryAfterMs)
             }
         }
 

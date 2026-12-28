@@ -19,7 +19,6 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import moe.ouom.neriplayer.receipt.HerDispatchBinding
-import moe.ouom.neriplayer.receipt.HerDispatchTicket
 import moe.ouom.neriplayer.receipt.HerQqTokenSource
 import moe.ouom.neriplayer.receipt.HerReceiptEvidence
 import moe.ouom.neriplayer.receipt.HerReceiptOutcome
@@ -43,6 +42,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 
+private interface HerDispatchTicket {
+    val issuer: Any?
+    val dispatchAttemptId: String get() = ""
+}
+
 @RunWith(RobolectricTestRunner::class)
 class TrustedReceiptRuntimeTest {
     private open class Port(
@@ -56,13 +60,13 @@ class TrustedReceiptRuntimeTest {
         var error: String? = null
         var retryAfter: Long? = null
         var completeCalls = 0
-        override suspend fun redeemDispatch(ticket: HerDispatchTicket): HerDispatchBinding? {
+        override suspend fun redeemDispatch(ticket: Any): HerDispatchBinding? {
             if (redemptions.get() >= redeemCount) return null
             redemptions.incrementAndGet()
             return binding
         }
         override suspend fun completeDispatch(
-            ticket: HerDispatchTicket, outcome: HerReceiptOutcome,
+            ticket: Any, outcome: HerReceiptOutcome,
             evidence: HerReceiptEvidence?, externalMessageId: String?, error: String?,
             retryAfterMs: Long?
         ): Boolean {
@@ -504,7 +508,7 @@ class TrustedReceiptRuntimeTest {
 
     @Test fun `local host cancellation propagates without completion`() = runBlocking {
         val port = object : Port(localBinding()) {
-            override suspend fun redeemDispatch(ticket: HerDispatchTicket): HerDispatchBinding? {
+            override suspend fun redeemDispatch(ticket: Any): HerDispatchBinding? {
                 delay(1_000); return localBinding()
             }
         }
