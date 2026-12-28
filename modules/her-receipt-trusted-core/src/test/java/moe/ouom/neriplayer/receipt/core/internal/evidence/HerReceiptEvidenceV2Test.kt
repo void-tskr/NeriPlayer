@@ -165,6 +165,35 @@ class HerReceiptEvidenceV2Test {
         assertTrue(rejected)
     }
 
+    private fun assertSignRejected(e: HerReceiptEvidenceV2) {
+        var rejected = false
+        try {
+            HerEvidenceV2Codec.sign(e, key, 1L, now)
+        } catch (_: Throwable) {
+            rejected = true
+        }
+        assertTrue("expected rejection: $e", rejected)
+    }
+
+    @Test
+    fun `empty required fields are rejected while optional fields remain nullable`() {
+        assertSignRejected(unsignedQq().copy(actionIntentId = ""))
+        assertSignRejected(unsignedQq().copy(targetId = ""))
+        assertSignRejected(unsignedQq().copy(scopeId = ""))
+        assertSignRejected(unsignedQq().copy(outboxId = ""))
+        assertSignRejected(unsignedQq().copy(bindingId = ""))
+        assertSignRejected(unsignedQq().copy(externalPlatformMessageId = "", evidenceRef = ""))
+    }
+
+    @Test
+    fun `invalid adapter source target kind operation and outcome reason rejected`() {
+        assertSignRejected(unsignedQq().copy(adapterId = "other_adapter"))
+        assertSignRejected(unsignedQq().copy(trustedSource = "other_source"))
+        assertSignRejected(unsignedQq().copy(targetKind = HerEvidenceTargetKind.QQ_GROUP))
+        assertSignRejected(unsignedQq().copy(operation = HerEvidenceOperation.LOCAL_NOTIFICATION))
+        assertSignRejected(unsignedQq().copy(outcomeReasonCode = HerEvidenceReasonCode.QQ_FAILED))
+    }
+
     @Test
     fun `time windows skew issue ttl and transport 100s enforced`() {
         val signed = HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)
