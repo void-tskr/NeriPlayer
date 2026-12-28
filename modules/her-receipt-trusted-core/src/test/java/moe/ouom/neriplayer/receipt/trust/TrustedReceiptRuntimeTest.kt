@@ -321,6 +321,37 @@ class TrustedReceiptRuntimeTest {
         }
     }
 
+    @Test fun `runtime replay allows new dispatch after only issued pending ticket`() = runTest {
+        val file = File.createTempFile("her-runtime-pending", ".bin")
+        file.delete()
+        val binding = localBinding()
+        val fingerprint = MessageDigest.getInstance("SHA-256").digest(
+            ("${binding.apiBaseUrl}|${binding.targetKind}|${binding.targetId}|${binding.messageSeq}|" +
+                "${binding.replyToMsgId.orEmpty()}|${binding.content}").toByteArray(Charsets.UTF_8)
+        ).joinToString("") { "%02x".format(it) }
+        val journal = HerFileHostJournal(file)
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("ISSUED", "ticket-pending", "attempt:pending", fingerprint, "", 1_000L)
+        ).getOrThrow()
+        val key = "moe.ouom.neriplayer.receipt.host.journal.path"
+        val previous = System.getProperty(key)
+        System.setProperty(key, file.absolutePath)
+        try {
+            val port = Port(binding)
+            val runtime = TrustedReceiptRuntime(port = port, notificationSink = { true })
+            val ticket = object : HerDispatchTicket {
+                override val issuer: Any? = null
+                override val dispatchAttemptId: String = "attempt:" + "G".repeat(43)
+            }
+            assertTrue(runtime.dispatchLocal(ticket))
+            assertEquals(HerReceiptOutcome.ACCEPTED, port.outcome)
+            assertEquals(1, journal.readSnapshot().getOrThrow().observationCount)
+        } finally {
+            if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
+            file.delete()
+        }
+    }
+
     @Test fun `runtime epoch fence invalidates prior unresolved journal records`() = runTest {
         val file = File.createTempFile("her-runtime-epoch", ".bin")
         file.delete()

@@ -247,7 +247,8 @@ class TrustedReceiptRuntime internal constructor(
         val unresolved = mutableSetOf<String>()
         var blockAll = false
         for ((_, state) in states) {
-            if (state.first == "SETTLED") continue
+            // ISSUED without REDEEMED never crossed the transport boundary and may be expired.
+            if (state.first != "REDEEMED") continue
             if (state.second.isBlank()) blockAll = true else unresolved += state.second
         }
         for (observation in replay.observations) {
@@ -255,8 +256,8 @@ class TrustedReceiptRuntime internal constructor(
             val k = key(observation.ticketIdHash, observation.dispatchAttemptId)
             val state = states[k]
             if (state?.first == "SETTLED") continue
-            if (state == null) {
-                // Legacy journal records without lifecycle proof cannot be bound safely.
+            if (state == null || state.first == "ISSUED") {
+                // Legacy journal or an impossible observation without a redeemed attempt: fail closed.
                 blockAll = true
             } else if (state.first != "SETTLED") {
                 if (state.second.isBlank()) blockAll = true else unresolved += state.second
@@ -267,7 +268,7 @@ class TrustedReceiptRuntime internal constructor(
             val k = key(recovery.ticketIdHash, recovery.dispatchAttemptId)
             val state = states[k]
             if (state?.first == "SETTLED") continue
-            if (state == null) {
+            if (state == null || state.first == "ISSUED") {
                 blockAll = true
             } else if (state.first != "SETTLED") {
                 if (state.second.isBlank()) blockAll = true else unresolved += state.second
