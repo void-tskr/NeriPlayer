@@ -374,6 +374,52 @@ class PrologueHerRestoreFenceTest {
         assertTrue(store.tryBeginRestore())
     }
 
+    @Test
+    fun `restore admission refuses while a consumed ticket is in settlement occupancy`() = runTest {
+        val store = moe.ouom.neriplayer.receipt.HerDispatchTicketStore()
+        val initial = bootstrap()
+        val storage = FenceStorage(initial)
+        val coordinator = PrologueHerStateCoordinator(storage, store)
+        val access = localAccess(coordinator)
+        val binding = moe.ouom.neriplayer.receipt.HerDispatchBinding(
+            actionIntentId = "act-settle",
+            outboxId = "out-settle",
+            localMessageId = "msg-settle",
+            targetId = "target-settle",
+            scopeId = "scope-settle",
+            dispatchRevision = 1L,
+            content = "hello",
+            targetKind = "private"
+        )
+        val ticket = store.issue(binding)
+        assertNotNull(store.redeem(ticket) { _, _ -> true })
+        val handle = store.beginSettlement(ticket)
+        assertNotNull(handle)
+        assertEquals(1, store.settlingCountForTest())
+        val denied = coordinator.restoreWithFence(
+            access = access,
+            reason = "race-while-settling",
+            newState = initial.copy(persona = initial.persona.copy(name = "should-not-commit")),
+            backupPrefix = null
+        )
+        assertTrue(denied is HerStateCommitResult.PermissionDenied)
+        assertEquals("restore_requires_recovery", (denied as HerStateCommitResult.PermissionDenied).reason)
+        assertEquals(initial.identity.globalEpoch, (coordinator.snapshot() as HerStateReadResult.Success).state.identity.globalEpoch)
+        assertTrue(initial.persona.name == (coordinator.snapshot() as HerStateReadResult.Success).state.persona.name)
+        assertTrue(store.finishSettlement(handle!!))
+        val committed = coordinator.restoreWithFence(
+            access = access,
+            reason = "after-settlement-finish",
+            newState = initial.copy(persona = initial.persona.copy(name = "restored")),
+            backupPrefix = null
+        )
+        assertTrue(committed is HerStateCommitResult.Committed)
+        val finalState = (committed as HerStateCommitResult.Committed).state
+        assertEquals(initial.identity.globalEpoch + 1L, finalState.identity.globalEpoch)
+        assertEquals("restored", finalState.persona.name)
+        assertEquals(0, store.settlingCountForTest())
+    }
+
     private fun bootstrap(): HerState =
         PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
 

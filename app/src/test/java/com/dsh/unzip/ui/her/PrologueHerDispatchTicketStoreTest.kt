@@ -83,4 +83,20 @@ class PrologueHerDispatchTicketStoreTest {
         assertNotNull(first.redeem(t) { _, _ -> true }); assertTrue(first.hasOutstanding { it.actionIntentId == "act-1" })
         assertNotNull(first.takeConsumed(t)); assertFalse(first.hasOutstanding { it.actionIntentId == "act-1" })
     }
+
+    @Test fun `settlement occupancy stays outstanding until explicit finish`() {
+        val store = HerDispatchTicketStore(); val t = store.issue(b())
+        assertNotNull(store.redeem(t) { _, _ -> true })
+        val handle = store.beginSettlement(t)
+        assertNotNull(handle)
+        assertEquals(0, store.consumedCountForTest())
+        assertEquals(1, store.settlingCountForTest())
+        assertTrue(store.hasOutstanding { it.actionIntentId == "act-1" })
+        assertFalse(store.tryBeginRestore())
+        assertNull(store.beginSettlement(t))
+        assertTrue(store.isSettlementActive(handle!!))
+        assertTrue(store.finishSettlement(handle))
+        assertEquals(0, store.settlingCountForTest())
+        assertTrue(store.tryBeginRestore())
+    }
 }

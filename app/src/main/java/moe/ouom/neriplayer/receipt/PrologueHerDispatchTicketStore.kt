@@ -28,6 +28,7 @@ internal class HerDispatchTicketStore(
     private val lock = Any()
     private val pending = LinkedHashMap<String, Record>()
     private val consumed = HashMap<String, Record>()
+    private val settling = HashMap<String, Record>()
     private var sequence = 0L
     private val random = SecureRandom()
 
@@ -94,6 +95,34 @@ internal class HerDispatchTicketStore(
         }
     }
 
+    /**
+     * Enters the explicit settlement occupancy state. The Ticket remains in the
+     * outstanding set until finishSettlement(), so Restore admission cannot linearize
+     * between ticket consumption and the final State commit.
+     */
+    fun beginSettlement(ticket: HerDispatchTicket?): SettlementHandle? {
+        if (ticket !is TokenTicket) return null
+        synchronized(lock) {
+            if (restoreBlocked) return null
+            val record = consumed.remove(ticket.token) ?: return null
+            settling[ticket.token] = record
+            return SettlementHandle(
+                token = ticket.token,
+                dispatchAttemptId = ticket.dispatchAttemptId,
+                redeemed = HerRedeemedDispatch(record.binding, record.payload)
+            )
+        }
+    }
+
+    fun isSettlementActive(handle: SettlementHandle): Boolean = synchronized(lock) {
+        settling.containsKey(handle.token)
+    }
+
+    /** Explicit terminal release: called only after the final transaction committed or definitively failed. */
+    fun finishSettlement(handle: SettlementHandle): Boolean = synchronized(lock) {
+        settling.remove(handle.token) != null
+    }
+
     /** Revokes all pending tickets matching the predicate; consumed attempts are untouched. */
     fun revokePending(predicate: (HerDispatchBinding) -> Boolean): Int {
         synchronized(lock) {
@@ -115,7 +144,7 @@ internal class HerDispatchTicketStore(
     /** Atomically admits Restore only when no Ticket is pending/consumed and blocks new issue/redeem/complete. */
     fun tryBeginRestore(): Boolean = synchronized(lock) {
         if (restoreBlocked) return false
-        if (pending.isNotEmpty() || consumed.isNotEmpty()) return false
+        if (pending.isNotEmpty() || consumed.isNotEmpty() || settling.isNotEmpty()) return false
         restoreBlocked = true
         true
     }
@@ -128,15 +157,18 @@ internal class HerDispatchTicketStore(
 
     /** Restore fence: invalidate all pending/consumed tickets in one critical section. */
     fun clearForRestore(): Int = synchronized(lock) {
-        val removed = pending.size + consumed.size
+        val removed = pending.size + consumed.size + settling.size
         pending.clear()
         consumed.clear()
+        settling.clear()
         removed
     }
 
     fun hasOutstanding(predicate: (HerDispatchBinding) -> Boolean): Boolean = synchronized(lock) {
         cleanupLocked(clock())
-        pending.values.any { predicate(it.binding) } || consumed.values.any { predicate(it.binding) }
+        pending.values.any { predicate(it.binding) } ||
+            consumed.values.any { predicate(it.binding) } ||
+            settling.values.any { predicate(it.binding) }
     }
 
     private fun cleanupLocked(now: Long) {
@@ -146,6 +178,13 @@ internal class HerDispatchTicketStore(
 
     internal fun pendingCountForTest(): Int = synchronized(lock) { pending.size }
     internal fun consumedCountForTest(): Int = synchronized(lock) { consumed.size }
+    internal fun settlingCountForTest(): Int = synchronized(lock) { settling.size }
     internal fun clockForTest(): Long = clock()
-    internal fun clearForTest() = synchronized(lock) { pending.clear(); consumed.clear() }
+    internal fun clearForTest() = synchronized(lock) { pending.clear(); consumed.clear(); settling.clear() }
+
+    internal class SettlementHandle internal constructor(
+        internal val token: String,
+        val dispatchAttemptId: String,
+        internal val redeemed: HerRedeemedDispatch
+    )
 }
