@@ -83,12 +83,33 @@ class HerTrustedHostCoreTest {
         )
         assertTrue(wrongFingerprint is HerHostAttachResult.Rejected)
         assertEquals("binding_mismatch", (wrongFingerprint as HerHostAttachResult.Rejected).reason)
+        fun capabilityWith(
+            targetId: String = capability.targetId,
+            scopeId: String = capability.scopeId,
+            outboxId: String? = capability.outboxId,
+            localMessageId: String? = capability.localMessageId,
+            bindingId: String? = capability.bindingId
+        ) = HerExecutionCapability(
+            capabilityId = capability.capabilityId,
+            ticketId = capability.ticketId,
+            executionId = capability.executionId,
+            dispatchAttemptId = capability.dispatchAttemptId,
+            operation = capability.operation,
+            targetId = targetId,
+            bindingId = bindingId,
+            scopeId = scopeId,
+            outboxId = outboxId,
+            localMessageId = localMessageId,
+            requestFingerprint = capability.requestFingerprint,
+            createdAt = capability.createdAt,
+            expiresAt = capability.expiresAt
+        )
         for (badCapability in listOf(
-            capability.copy(targetId = "other-target"),
-            capability.copy(scopeId = "other-scope"),
-            capability.copy(outboxId = "other-outbox"),
-            capability.copy(localMessageId = "other-message"),
-            capability.copy(bindingId = "other-binding")
+            capabilityWith(targetId = "other-target"),
+            capabilityWith(scopeId = "other-scope"),
+            capabilityWith(outboxId = "other-outbox"),
+            capabilityWith(localMessageId = "other-message"),
+            capabilityWith(bindingId = "other-binding")
         )) {
             val result = registry.attachObservation(badCapability, observation())
             assertTrue(result is HerHostAttachResult.Rejected)
