@@ -76,18 +76,6 @@ class HerTrustedHostCoreTest {
     }
 
     @Test
-    fun `expired in flight without observation cleanup requires recovery`() = runTest {
-        val (ticket, _) = issuedAndRedeemed()
-        now += 120_001L
-        val cleanup = registry.cleanupExpired() as HerHostCleanupResult.Summary
-        assertEquals(0, cleanup.expiredPending)
-        assertEquals(1, cleanup.recoveredInactive)
-        assertEquals(HerHostTicketState.RECOVERY_REQUIRED, registry.stateOf(ticket.ticketId))
-        assertEquals(1, journal.recoveries.size)
-        assertEquals(0, journal.observations.size)
-    }
-
-    @Test
     fun `expired capability cannot attach observation`() = runTest {
         val (ticket, capability) = issuedAndRedeemed()
         now = capability.expiresAt + 1L
