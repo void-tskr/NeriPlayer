@@ -72,19 +72,11 @@ interface HerTicketRedeemPort {
     ): Boolean
 }
 
-interface HerReceiptVerifier {
+interface HerTrustedReceiptRuntime {
+    /** Verify a signed production receipt without exposing signer/key material. */
     fun verify(evidence: HerReceiptEvidence?, now: Long): Boolean
-}
-
-interface HerTrustedReceiptRuntime : HerReceiptVerifier {
     /** Trust module performs the real QQ transport internally and completes through its fixed port. */
     suspend fun dispatchQq(ticket: HerDispatchTicket): Boolean
     /** Trust module performs the real LocalHost notification internally and completes through its fixed port. */
     suspend fun dispatchLocal(ticket: HerDispatchTicket): Boolean
 }
-
-/** Result of atomically redeeming a ticket. */
-class HerRedeemedDispatch constructor(
-    val binding: HerDispatchBinding,
-    val payload: Any?
-)

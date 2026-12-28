@@ -3,6 +3,11 @@ package moe.ouom.neriplayer.receipt
 import java.security.SecureRandom
 import java.util.Base64
 
+internal class HerRedeemedDispatch constructor(
+    val binding: HerDispatchBinding,
+    val payload: Any?
+)
+
 /**
  * One-time, expiring, capacity-bounded, revocable in-memory ticket store.
  * Ticket values are opaque tokens created with 256 bits of SecureRandom entropy.
