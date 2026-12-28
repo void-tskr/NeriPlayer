@@ -181,6 +181,21 @@ class HerTrustedHostCoreTest {
     }
 
     @Test
+    fun `duplicate committed settlement result is rejected and completes once`() = runTest {
+        val (ticket, capability) = issuedAndRedeemed()
+        assertEquals(HerHostAttachResult.Attached, registry.attachObservation(capability, observation()))
+        val lease = (registry.beginCompleting(ticket.ticketId) as HerHostLeaseResult.Leased).lease
+        assertEquals(HerHostSettlementResult.Completed, registry.applyCoordinatorResult(lease, committed = true))
+        val settledCount = journal.lifecycles.count { it.event == "SETTLED" }
+        assertEquals(1, settledCount)
+        val duplicate = registry.applyCoordinatorResult(lease, committed = true)
+        assertTrue(duplicate is HerHostSettlementResult.Rejected)
+        assertEquals("lease_or_tx_mismatch", (duplicate as HerHostSettlementResult.Rejected).reason)
+        assertEquals(HerHostTicketState.COMPLETED, registry.stateOf(ticket.ticketId))
+        assertEquals(1, journal.lifecycles.count { it.event == "SETTLED" })
+    }
+
+    @Test
     fun `not committed after start marker never becomes failed or sent and requires recovery ledger`() = runTest {
         val (ticket, capability) = issuedAndRedeemed()
         now += 100L
