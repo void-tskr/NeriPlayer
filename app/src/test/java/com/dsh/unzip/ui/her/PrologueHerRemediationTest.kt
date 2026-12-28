@@ -16,6 +16,7 @@ import android.app.NotificationManager
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -385,6 +386,58 @@ class PrologueHerRemediationTest {
         assertEquals(HerChatMessageDeliveryStatus.SENT, message.deliveryStatus)
         assertEquals("local_host_accepted_not_seen", message.deliveryDetailCode)
         assertEquals(HER_OUTCOME_PENDING, completed.outcomeState)
+    }
+
+    @Test
+    fun `restore cannot cross local notification final settlement`() = runTest {
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
+        val state0 = snapshot(coordinator)
+        val scopeId = access.scopeId!!
+        val d = desire(scopeId, "想和对方分享今天", 0.95f)
+        assertTrue(coordinator.replace(access, "seed-settlement-race", state0.copy(
+            motivation = state0.motivation.copy(desires = listOf(d))
+        )) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        assertTrue(coordinator.tickMotivation(access, base + 1_000L, base + 1_000L) is HerStateCommitResult.Committed)
+        val scheduled = snapshot(coordinator).behavior.intents.values.firstOrNull {
+            it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE && it.status == HER_ACTION_STATUS_SCHEDULED
+        }
+        assertNotNull(scheduled)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        coordinator.settlementBeforeFinalCommitHook = {
+            entered.complete(Unit)
+            release.await()
+        }
+        val app = RuntimeEnvironment.getApplication()
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val beforeNotifications = shadowOf(manager).allNotifications.size
+        val dispatch = async(Dispatchers.Default) {
+            PrologueHerMotivationRuntime.runModelAndLocal(
+                coordinator = coordinator,
+                access = access,
+                aiConfigured = true,
+                generate = { _, _ -> "final settlement race content" },
+                clock = { base + 2_000L },
+                localHostContext = app
+            )
+        }
+        entered.await()
+        val during = coordinator.restoreWithFence(
+            access = access,
+            reason = "race-during-final-commit",
+            newState = snapshot(coordinator).copy(persona = HerPersona(name = "should-not-commit")),
+            backupPrefix = null
+        )
+        assertTrue(during is HerStateCommitResult.PermissionDenied)
+        assertEquals("restore_requires_recovery", (during as HerStateCommitResult.PermissionDenied).reason)
+        assertEquals((coordinator.snapshot() as HerStateReadResult.Success).state.behavior.intents.getValue(scheduled!!.id).status, HER_ACTION_STATUS_PROCESSING)
+        release.complete(Unit)
+        dispatch.await()
+        val final = snapshot(coordinator)
+        assertEquals(HER_ACTION_STATUS_COMPLETED, final.behavior.intents.getValue(scheduled.id).status)
+        assertEquals(beforeNotifications + 1, shadowOf(manager).allNotifications.size)
     }
 
     @Test
