@@ -362,6 +362,79 @@ class PrologueHerRestoreFenceTest {
     }
 
     @Test
+    fun `restore refuses host replay unresolved outbox even when state gate alone would allow`() = runTest {
+        val initial = bootstrap()
+        val storage = FenceStorage(initial)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(coordinator)
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val outbox = HerQqOutboxRecord(
+            idempotencyKey = "out-host",
+            targetKind = "private",
+            targetId = "target-host",
+            content = "host",
+            status = HER_QQ_OUTBOX_STATUS_UNKNOWN
+        )
+        assertTrue(
+            coordinator.replace(access, "seed-host-outbox", state0.copy(qqOutbox = listOf(outbox)))
+                is HerStateCommitResult.Committed
+        )
+        val now = System.currentTimeMillis()
+        val file = java.io.File.createTempFile("her-host-restore", ".bin")
+        file.delete()
+        fun writeFrame(writer: (java.io.DataOutputStream) -> Unit) {
+            val body = java.io.ByteArrayOutputStream()
+            val data = java.io.DataOutputStream(body)
+            data.writeByte(3)
+            writer(data)
+            data.flush()
+            val bytes = body.toByteArray()
+            java.io.FileOutputStream(file, true).use { out ->
+                val framed = java.io.DataOutputStream(out)
+                framed.writeInt(bytes.size)
+                framed.write(bytes)
+            }
+        }
+        fun str(data: java.io.DataOutputStream, value: String) {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            data.writeInt(bytes.size)
+            data.write(bytes)
+        }
+        for (event in listOf("ISSUED", "REDEEMED")) {
+            writeFrame { data ->
+                str(data, event)
+                str(data, "ticket-host")
+                str(data, "attempt:host")
+                str(data, "fp-host")
+                str(data, "")
+                data.writeLong(now)
+                str(data, "")
+                str(data, "out-host")
+                str(data, "target-host")
+                str(data, "scope-host")
+                data.writeLong(1L)
+            }
+        }
+        val key = "moe.ouom.neriplayer.receipt.host.journal.path"
+        val previous = System.getProperty(key)
+        System.setProperty(key, file.absolutePath)
+        try {
+            val denied = coordinator.restoreWithFence(
+                access = access,
+                reason = "host-replay-block",
+                newState = state0.copy(persona = state0.persona.copy(name = "should-not-restore")),
+                backupPrefix = null
+            )
+            assertTrue(denied is HerStateCommitResult.PermissionDenied)
+            assertEquals("restore_requires_recovery", (denied as HerStateCommitResult.PermissionDenied).reason)
+            assertTrue(storage.savedStates.isEmpty())
+        } finally {
+            if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
+            file.delete()
+        }
+    }
+
+    @Test
     fun `ticket store restore admission is atomic and blocks old ticket redemption`() = runTest {
         val store = moe.ouom.neriplayer.receipt.HerDispatchTicketStore()
         assertTrue(store.tryBeginRestore())
