@@ -369,7 +369,8 @@ class PrologueHerRestoreFenceTest {
         val access = localAccess(coordinator)
         val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
         val outbox = HerQqOutboxRecord(
-            idempotencyKey = "out-host",
+            id = "out-host",
+            idempotencyKey = "idem-host",
             targetKind = "private",
             targetId = "target-host",
             content = "host",
