@@ -380,6 +380,7 @@ class PrologueHerRestoreFenceTest {
             coordinator.replace(access, "seed-host-outbox", state0.copy(qqOutbox = listOf(outbox)))
                 is HerStateCommitResult.Committed
         )
+        val freshAccess = localAccess(coordinator)
         val now = System.currentTimeMillis()
         val file = java.io.File.createTempFile("her-host-restore", ".bin")
         file.delete()
@@ -422,7 +423,7 @@ class PrologueHerRestoreFenceTest {
         try {
             PrologueHerStateCoordinator.rotateProductionRuntimeForTest()
             val denied = coordinator.restoreWithFence(
-                access = access,
+                access = freshAccess,
                 reason = "host-replay-block",
                 newState = state0.copy(persona = state0.persona.copy(name = "should-not-restore")),
                 backupPrefix = null
