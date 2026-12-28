@@ -166,6 +166,38 @@ class PrologueHerOwnerUnknownCapabilityTest {
     }
 
     @Test
+    fun `owner governance does not modify attempt evidence or delivery references`() = runTest {
+        val (coordinator, access, actionId) = fixture()
+        val state0 = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val action = state0.behavior.intents.getValue(actionId).copy(
+            evidenceIds = listOf("ev-1", "ev-2"),
+            attemptCount = 3,
+            delivery = HerActionDeliveryRef(
+                outboxId = "out-owner", localMessageId = "msg-owner"
+            )
+        )
+        assertTrue(coordinator.replace(
+            access, "seed-owner-immutable",
+            state0.copy(behavior = state0.behavior.copy(intents = mapOf(actionId to action)))
+        ) is HerStateCommitResult.Committed)
+        val fresh = localAccess(coordinator)
+        val now = base + 1_000L
+        val auth = issue(coordinator, fresh, actionId, HER_UNKNOWN_REVIEW_OUTCOME_UNRESOLVED, now)
+        assertTrue(
+            coordinator.reviewUnknownByOwner(fresh, auth, coordinator.currentRevision()!!, now)
+                is HerStateCommitResult.Committed
+        )
+        val after = (coordinator.snapshot() as HerStateReadResult.Success)
+            .state.behavior.intents.getValue(actionId)
+        assertEquals(listOf("ev-1", "ev-2"), after.evidenceIds)
+        assertEquals(3, after.attemptCount)
+        assertEquals("out-owner", after.delivery.outboxId)
+        assertEquals("msg-owner", after.delivery.localMessageId)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, after.status)
+        assertEquals(HER_UNKNOWN_REVIEW_UNRESOLVED, after.unknownGovernance?.reviewState)
+    }
+
+    @Test
     fun `owner capability binding rejects wrong scope and receipt impossible stays non-success`() = runTest {
         val (coordinator, access, actionId) = fixture()
         val now = base + 5_000L
