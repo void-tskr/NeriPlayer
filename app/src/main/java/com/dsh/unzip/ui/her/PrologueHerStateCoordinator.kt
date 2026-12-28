@@ -134,6 +134,10 @@ internal class PrologueHerStateCoordinator(
             productionRuntimeInitialized = true
         }
 
+        internal fun rotateProductionRuntimeForTest() {
+            rotateProductionRuntime()
+        }
+
         private fun currentProductionRuntime(): Any? {
             productionRuntime?.let { return it }
             return synchronized(this) {

@@ -420,6 +420,7 @@ class PrologueHerRestoreFenceTest {
         val previous = System.getProperty(key)
         System.setProperty(key, file.absolutePath)
         try {
+            PrologueHerStateCoordinator.rotateProductionRuntimeForTest()
             val denied = coordinator.restoreWithFence(
                 access = access,
                 reason = "host-replay-block",
@@ -431,6 +432,7 @@ class PrologueHerRestoreFenceTest {
             assertTrue(storage.savedStates.isEmpty())
         } finally {
             if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
+            PrologueHerStateCoordinator.rotateProductionRuntimeForTest()
             file.delete()
         }
     }
