@@ -34,6 +34,10 @@ class HerFileHostJournalTest {
             ).isSuccess)
             assertTrue(file.length() > firstLength)
             assertEquals(1, restarted.readSnapshot().getOrThrow().recoveryCount)
+            assertTrue(restarted.appendLifecycle(
+                HerHostLifecycleRecord("ISSUED", "ticket-hash", "attempt:test", "fp", "", 1_004L)
+            ).isSuccess)
+            assertEquals(1, restarted.readReplay().getOrThrow().lifecycles.size)
             // Crash during an append leaves an incomplete trailing frame; it must be detectable.
             val full = file.readBytes()
             file.writeBytes(full.copyOf(full.size - 3))

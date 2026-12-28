@@ -89,16 +89,35 @@ internal data class HerRecoveryLedgerRecord(
     val recordedAt: Long
 )
 
+internal data class HerHostLifecycleRecord(
+    val event: String,
+    val ticketIdHash: String,
+    val dispatchAttemptId: String,
+    val bindingFingerprint: String,
+    val reason: String = "",
+    val recordedAt: Long
+)
+
+internal data class HerHostJournalReplay(
+    val observations: List<HerObservationJournalRecord> = emptyList(),
+    val recoveries: List<HerRecoveryLedgerRecord> = emptyList(),
+    val lifecycles: List<HerHostLifecycleRecord> = emptyList()
+)
+
 internal interface HerHostJournal {
     suspend fun appendObservation(record: HerObservationJournalRecord): Result<Unit>
     suspend fun appendRecovery(record: HerRecoveryLedgerRecord): Result<Unit>
+    suspend fun appendLifecycle(record: HerHostLifecycleRecord): Result<Unit> = Result.success(Unit)
+    suspend fun readReplay(): Result<HerHostJournalReplay> = Result.success(HerHostJournalReplay())
 }
 
 internal class HerInMemoryHostJournal : HerHostJournal {
     val observations = mutableListOf<HerObservationJournalRecord>()
     val recoveries = mutableListOf<HerRecoveryLedgerRecord>()
+    val lifecycles = mutableListOf<HerHostLifecycleRecord>()
     var failNextObservation: Boolean = false
     var failNextRecovery: Boolean = false
+    var failNextLifecycle: Boolean = false
     var appendDelayMs: Long = 0L
 
     override suspend fun appendObservation(record: HerObservationJournalRecord): Result<Unit> {
@@ -120,6 +139,18 @@ internal class HerInMemoryHostJournal : HerHostJournal {
         recoveries += record
         return Result.success(Unit)
     }
+
+    override suspend fun appendLifecycle(record: HerHostLifecycleRecord): Result<Unit> {
+        if (failNextLifecycle) {
+            failNextLifecycle = false
+            return Result.failure(IllegalStateException("lifecycle_journal_failed"))
+        }
+        lifecycles += record
+        return Result.success(Unit)
+    }
+
+    override suspend fun readReplay(): Result<HerHostJournalReplay> =
+        Result.success(HerHostJournalReplay(observations.toList(), recoveries.toList(), lifecycles.toList()))
 }
 
 internal class HerHostLease internal constructor(
@@ -219,6 +250,10 @@ internal class HerHostTicketRegistry(
                 requestFingerprint = binding.requestFingerprint.copyOf()
             ), issuedAt = now, pendingExpiresAt = now + pendingTtlMs
         )
+        val lifecycle = lifecycleRecord(ticket, "ISSUED", now)
+        if (journal.appendLifecycle(lifecycle).isFailure) {
+            return@withLock HerHostIssueResult.Rejected("journal_failed")
+        }
         records[ticket.ticketId] = Record(ticket, HerHostTicketState.PENDING, createdAt = now)
         HerHostIssueResult.Issued(ticket)
     }
@@ -240,6 +275,9 @@ internal class HerHostTicketRegistry(
             requestFingerprint = rec.ticket.binding.requestFingerprint.copyOf(),
             createdAt = now, expiresAt = now + activeDeadlineMs
         )
+        if (journal.appendLifecycle(lifecycleRecord(rec.ticket, "REDEEMED", now)).isFailure) {
+            return@withLock HerHostRedeemResult.Rejected("journal_failed")
+        }
         rec.redeemAt = now
         rec.transportStartedAt = now
         rec.transportActive = true
@@ -361,6 +399,9 @@ internal class HerHostTicketRegistry(
             return@withLock HerHostSettlementResult.Rejected("lease_expired_reconcile_only")
         }
         if (committed) {
+            if (journal.appendLifecycle(lifecycleRecord(rec.ticket, "SETTLED", now, "coordinator_committed")).isFailure) {
+                return@withLock HerHostSettlementResult.LedgerFailed("settlement_journal_fsync_failed")
+            }
             transitionLocked(rec, HerHostTicketState.COMPLETED, now)
             return@withLock HerHostSettlementResult.Completed
         }
@@ -439,6 +480,20 @@ internal class HerHostTicketRegistry(
             rec.capability?.let { activeCapabilities.remove(it.capabilityId) }
         }
     }
+
+    private fun lifecycleRecord(
+        ticket: HerHostTicket,
+        event: String,
+        now: Long,
+        reason: String = ""
+    ) = HerHostLifecycleRecord(
+        event = event,
+        ticketIdHash = sha256Hex("her:ticket-v2\u0000" + ticket.ticketId),
+        dispatchAttemptId = ticket.binding.dispatchAttemptId,
+        bindingFingerprint = ticket.binding.requestFingerprint.joinToString("") { "%02x".format(it) },
+        reason = reason,
+        recordedAt = now
+    )
 
     private fun recoveryRecord(rec: Record, reason: String, digest: String?, now: Long) =
         HerRecoveryLedgerRecord(

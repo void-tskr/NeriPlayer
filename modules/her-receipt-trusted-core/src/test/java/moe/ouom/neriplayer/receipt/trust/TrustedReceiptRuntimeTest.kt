@@ -27,6 +27,7 @@ import moe.ouom.neriplayer.receipt.HerTicketRedeemPort
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceV2Codec
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceOutcome
 import moe.ouom.neriplayer.receipt.core.internal.host.HerFileHostJournal
+import moe.ouom.neriplayer.receipt.core.internal.host.HerHostLifecycleRecord
 import moe.ouom.neriplayer.receipt.core.internal.host.HerObservationJournalRecord
 import java.io.File
 import java.security.MessageDigest
@@ -281,6 +282,62 @@ class TrustedReceiptRuntimeTest {
         assertNull(offlinePort.completed)
     }
 
+    @Test fun `runtime replay blocks unresolved binding from durable host journal`() = runTest {
+        val file = File.createTempFile("her-runtime-replay", ".bin")
+        file.delete()
+        val binding = localBinding()
+        val fingerprint = MessageDigest.getInstance("SHA-256").digest(
+            ("${binding.apiBaseUrl}|${binding.targetKind}|${binding.targetId}|${binding.messageSeq}|" +
+                "${binding.replyToMsgId.orEmpty()}|${binding.content}").toByteArray(Charsets.UTF_8)
+        ).joinToString("") { "%02x".format(it) }
+        val journal = HerFileHostJournal(file)
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("ISSUED", "ticket-old", "attempt:old", fingerprint, "", 1_000L)
+        ).getOrThrow()
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("REDEEMED", "ticket-old", "attempt:old", fingerprint, "", 1_001L)
+        ).getOrThrow()
+        val key = "moe.ouom.neriplayer.receipt.host.journal.path"
+        val previous = System.getProperty(key)
+        System.setProperty(key, file.absolutePath)
+        try {
+            val port = Port(binding)
+            val runtime = TrustedReceiptRuntime(port = port, notificationSink = { true })
+            val ticket = object : HerDispatchTicket {
+                override val issuer: Any? = null
+                override val dispatchAttemptId: String = "attempt:" + "D".repeat(43)
+            }
+            runtime.dispatchLocal(ticket)
+            assertEquals(HerReceiptOutcome.UNKNOWN, port.outcome)
+            assertEquals(0, journal.readSnapshot().getOrThrow().observationCount)
+            assertEquals(2, journal.readSnapshot().getOrThrow().lifecycleCount)
+        } finally {
+            if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
+            file.delete()
+        }
+    }
+
+    @Test fun `runtime replay fails closed on corrupt host journal`() = runTest {
+        val file = File.createTempFile("her-runtime-corrupt", ".bin")
+        file.writeBytes(byteArrayOf(0, 0, 0, 2, 9, 1))
+        val key = "moe.ouom.neriplayer.receipt.host.journal.path"
+        val previous = System.getProperty(key)
+        System.setProperty(key, file.absolutePath)
+        try {
+            val port = Port(localBinding())
+            val runtime = TrustedReceiptRuntime(port = port, notificationSink = { true })
+            val ticket = object : HerDispatchTicket {
+                override val issuer: Any? = null
+                override val dispatchAttemptId: String = "attempt:" + "E".repeat(43)
+            }
+            runtime.dispatchLocal(ticket)
+            assertEquals(HerReceiptOutcome.UNKNOWN, port.outcome)
+        } finally {
+            if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
+            file.delete()
+        }
+    }
+
     @Test fun `local host evidence ref binds ticket attempt identity`() = runTest {
         val port = Port(localBinding())
         val runtime = TrustedReceiptRuntime(port = port, notificationSink = { true })
@@ -306,12 +363,14 @@ class TrustedReceiptRuntimeTest {
                 outcome = HerEvidenceOutcome.SENT, recordedAt = 1_001L
             )
         ).getOrThrow()
-        journal.appendObservation(
-            HerObservationJournalRecord(
-                ticketIdHash = "old-ticket-2", dispatchAttemptId = "attempt:old-2",
-                observationDigest = "old-digest-2", observedAt = 1_002L,
-                outcome = HerEvidenceOutcome.SENT, recordedAt = 1_003L
-            )
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("ISSUED", "old-ticket", "attempt:old", "old-fingerprint", "", 1_002L)
+        ).getOrThrow()
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("REDEEMED", "old-ticket", "attempt:old", "old-fingerprint", "", 1_003L)
+        ).getOrThrow()
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("SETTLED", "old-ticket", "attempt:old", "old-fingerprint", "ok", 1_004L)
         ).getOrThrow()
         val full = file.readBytes()
         file.writeBytes(full.copyOf(full.size - 3))

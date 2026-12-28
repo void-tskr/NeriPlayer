@@ -72,6 +72,10 @@ class TrustedReceiptRuntime internal constructor(
     private val hostJournal = createHostJournal()
     private val hostRegistry = HerHostTicketRegistry(hostJournal)
     private var hostJournalRecovered = false
+    private var hostReplayChecked = false
+    private var hostReplayFailed = false
+    private var hostReplayBlockAll = false
+    private var hostReplayUnresolvedFingerprints: Set<String> = emptySet()
     private data class HostStart(val ticket: HerHostTicket, val capability: HerExecutionCapability)
     private data class QqResult(
         val outcome: HerReceiptOutcome,
@@ -196,18 +200,92 @@ class TrustedReceiptRuntime internal constructor(
         return completed
     }
 
+    private data class HostReplayAnalysis(
+        val blockAll: Boolean = false,
+        val unresolvedFingerprints: Set<String> = emptySet(),
+        val corrupt: Boolean = false
+    )
+
+    private fun analyzeHostReplay(replay: HerHostJournalReplay): HostReplayAnalysis {
+        val states = LinkedHashMap<String, Pair<String, String>>()
+        fun key(ticketHash: String, attempt: String) = "$ticketHash\u0000$attempt"
+        for (event in replay.lifecycles) {
+            val k = key(event.ticketIdHash, event.dispatchAttemptId)
+            val current = states[k]
+            when (event.event) {
+                "ISSUED" -> {
+                    if (current != null) return HostReplayAnalysis(corrupt = true)
+                    states[k] = "ISSUED" to event.bindingFingerprint
+                }
+                "REDEEMED" -> {
+                    if (current?.first != "ISSUED") return HostReplayAnalysis(corrupt = true)
+                    states[k] = "REDEEMED" to event.bindingFingerprint
+                }
+                "SETTLED" -> {
+                    if (current?.first != "REDEEMED") return HostReplayAnalysis(corrupt = true)
+                    states[k] = "SETTLED" to event.bindingFingerprint
+                }
+                else -> return HostReplayAnalysis(corrupt = true)
+            }
+        }
+        val unresolved = mutableSetOf<String>()
+        var blockAll = false
+        for ((_, state) in states) {
+            if (state.first == "SETTLED") continue
+            if (state.second.isBlank()) blockAll = true else unresolved += state.second
+        }
+        for (observation in replay.observations) {
+            val k = key(observation.ticketIdHash, observation.dispatchAttemptId)
+            val state = states[k]
+            if (state?.first == "SETTLED") continue
+            if (state == null) {
+                // Legacy journal records without lifecycle proof cannot be bound safely.
+                blockAll = true
+            } else if (state.first != "SETTLED") {
+                if (state.second.isBlank()) blockAll = true else unresolved += state.second
+            }
+        }
+        for (recovery in replay.recoveries) {
+            val k = key(recovery.ticketIdHash, recovery.dispatchAttemptId)
+            val state = states[k]
+            if (state?.first == "SETTLED") continue
+            if (state == null) {
+                blockAll = true
+            } else if (state.first != "SETTLED") {
+                if (state.second.isBlank()) blockAll = true else unresolved += state.second
+            }
+        }
+        return HostReplayAnalysis(blockAll, unresolved)
+    }
+
+    private suspend fun ensureHostJournalReplay(): Boolean {
+        if (hostReplayChecked) return !hostReplayFailed
+        hostReplayChecked = true
+        val journal = hostJournal as? HerFileHostJournal
+        if (journal != null && journal.recoverTail().isFailure) {
+            hostReplayFailed = true
+            return false
+        }
+        val replay = hostJournal.readReplay().getOrElse {
+            hostReplayFailed = true
+            return false
+        }
+        val analysis = analyzeHostReplay(replay)
+        if (analysis.corrupt) {
+            hostReplayFailed = true
+            return false
+        }
+        hostReplayBlockAll = analysis.blockAll
+        hostReplayUnresolvedFingerprints = analysis.unresolvedFingerprints
+        return true
+    }
+
     private suspend fun startHost(
         attempt: String,
         adapterId: String,
         binding: HerDispatchBinding
     ): HostStart? {
-        if (!hostJournalRecovered) {
-            val journal = hostJournal as? HerFileHostJournal
-            if (journal != null && journal.recoverTail().isFailure) {
-                return null
-            }
-            hostJournalRecovered = true
-        }
+        if (!ensureHostJournalReplay()) return null
         val qq = adapterId == QQ_ADAPTER
         val operation = if (!qq) HerEvidenceOperation.LOCAL_NOTIFICATION
         else if (binding.targetKind == "group") HerEvidenceOperation.QQ_GROUP else HerEvidenceOperation.QQ_PRIVATE
@@ -228,6 +306,10 @@ class TrustedReceiptRuntime internal constructor(
             authorizedRevision = binding.dispatchRevision,
             requestFingerprint = requestFingerprint(binding)
         )
+        val fingerprint = hostBinding.requestFingerprint.joinToString("") { "%02x".format(it) }
+        if (hostReplayBlockAll || hostReplayUnresolvedFingerprints.contains(fingerprint)) {
+            return null
+        }
         val issued = hostRegistry.issue(hostBinding) as? HerHostIssueResult.Issued ?: return null
         val redeemed = hostRegistry.redeem(issued.ticket.ticketId) as? HerHostRedeemResult.Redeemed ?: return null
         return HostStart(issued.ticket, redeemed.capability)

@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceOutcome
 
 /**
  * Durable append-only Host journal: each record is length-prefixed, flushed and
@@ -20,11 +21,18 @@ import kotlinx.coroutines.withContext
 internal data class HerHostJournalSnapshot(
     val observationCount: Int,
     val recoveryCount: Int,
-    val truncatedTail: Boolean
+    val truncatedTail: Boolean,
+    val lifecycleCount: Int = 0
 )
 
 internal class HerFileHostJournal(private val file: File) : HerHostJournal {
     private val lock = Mutex()
+
+    private data class ParsedJournal(
+        val snapshot: HerHostJournalSnapshot,
+        val replay: HerHostJournalReplay,
+        val validBytes: Int
+    )
 
     private suspend fun append(type: Int, writer: (DataOutputStream) -> Unit): Result<Unit> =
         lock.withLock {
@@ -57,10 +65,20 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
         write(bytes)
     }
 
-    private fun parseJournal(bytes: ByteArray): Pair<HerHostJournalSnapshot, Int> {
+    private fun readString(record: DataInputStream): String {
+        val length = record.readInt()
+        if (length < 0 || length > 65_536) error("invalid journal string length")
+        if (length > record.available()) throw EOFException("truncated journal string")
+        val bytes = ByteArray(length)
+        record.readFully(bytes)
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    private fun parseJournal(bytes: ByteArray): ParsedJournal {
         val data = DataInputStream(ByteArrayInputStream(bytes))
-        var observations = 0
-        var recoveries = 0
+        val observations = mutableListOf<HerObservationJournalRecord>()
+        val recoveries = mutableListOf<HerRecoveryLedgerRecord>()
+        val lifecycles = mutableListOf<HerHostLifecycleRecord>()
         var truncated = false
         var validBytes = 0
         while (data.available() > 0) {
@@ -80,21 +98,49 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
             val record = DataInputStream(ByteArrayInputStream(frame))
             when (val type = record.readUnsignedByte()) {
                 1 -> {
-                    skipString(record); skipString(record); skipString(record)
-                    record.readLong(); skipString(record); record.readLong()
-                    observations++
+                    val ticketHash = readString(record)
+                    val attempt = readString(record)
+                    val digest = readString(record)
+                    val observedAt = record.readLong()
+                    val outcomeName = readString(record)
+                    val recordedAt = record.readLong()
+                    val outcome = HerEvidenceOutcome.values().firstOrNull { it.name == outcomeName }
+                        ?: error("invalid observation outcome")
+                    observations += HerObservationJournalRecord(
+                        ticketHash, attempt, digest, observedAt, outcome, recordedAt
+                    )
                 }
                 2 -> {
-                    skipString(record); skipString(record); skipString(record)
-                    skipString(record); record.readLong()
-                    recoveries++
+                    val ticketHash = readString(record)
+                    val attempt = readString(record)
+                    val reason = readString(record)
+                    val digest = readString(record).takeIf { it.isNotEmpty() }
+                    val recordedAt = record.readLong()
+                    recoveries += HerRecoveryLedgerRecord(ticketHash, attempt, reason, digest, recordedAt)
+                }
+                3 -> {
+                    val event = readString(record)
+                    val ticketHash = readString(record)
+                    val attempt = readString(record)
+                    val bindingFingerprint = readString(record)
+                    val reason = readString(record)
+                    val recordedAt = record.readLong()
+                    lifecycles += HerHostLifecycleRecord(
+                        event, ticketHash, attempt, bindingFingerprint, reason, recordedAt
+                    )
                 }
                 else -> error("unknown journal frame type $type")
             }
             if (record.available() != 0) error("journal frame trailing bytes")
             validBytes += 4 + length
         }
-        return HerHostJournalSnapshot(observations, recoveries, truncated) to validBytes
+        return ParsedJournal(
+            snapshot = HerHostJournalSnapshot(
+                observations.size, recoveries.size, truncated, lifecycles.size
+            ),
+            replay = HerHostJournalReplay(observations.toList(), recoveries.toList(), lifecycles.toList()),
+            validBytes = validBytes
+        )
     }
 
     /** Reads and structurally validates append-framed records; a crash-truncated tail is reported. */
@@ -102,7 +148,19 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
         withContext(Dispatchers.IO) {
             runCatching {
                 if (!file.exists()) return@runCatching HerHostJournalSnapshot(0, 0, false)
-                parseJournal(file.readBytes()).first
+                parseJournal(file.readBytes()).snapshot
+            }
+        }
+    }
+
+    /** Reads complete replay records; a truncated/corrupt journal is rejected rather than guessed. */
+    override suspend fun readReplay(): Result<HerHostJournalReplay> = lock.withLock {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!file.exists()) return@runCatching HerHostJournalReplay()
+                val parsed = parseJournal(file.readBytes())
+                require(!parsed.snapshot.truncatedTail) { "journal truncated; recover tail before replay" }
+                parsed.replay
             }
         }
     }
@@ -116,30 +174,17 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
             runCatching {
                 if (!file.exists()) return@runCatching HerHostJournalSnapshot(0, 0, false)
                 val bytes = file.readBytes()
-                val (snapshot, validBytes) = parseJournal(bytes)
-                if (snapshot.truncatedTail) {
-                    if (validBytes <= 0) {
-                        RandomAccessFile(file, "rw").use { raf ->
-                            raf.setLength(0L); raf.fd.sync()
-                        }
-                    } else {
-                        RandomAccessFile(file, "rw").use { raf ->
-                            raf.setLength(validBytes.toLong()); raf.fd.sync()
-                        }
+                val parsed = parseJournal(bytes)
+                if (parsed.snapshot.truncatedTail) {
+                    RandomAccessFile(file, "rw").use { raf ->
+                        raf.setLength(parsed.validBytes.toLong()); raf.fd.sync()
                     }
                 }
-                val verified = parseJournal(file.readBytes()).first
-                require(!verified.truncatedTail) { "journal tail still truncated after repair" }
-                verified
+                val verified = parseJournal(file.readBytes())
+                require(!verified.snapshot.truncatedTail) { "journal tail still truncated after repair" }
+                verified.snapshot
             }
         }
-    }
-
-    private fun skipString(record: DataInputStream) {
-        val length = record.readInt()
-        if (length < 0 || length > 65_536) error("invalid journal string length")
-        if (length > record.available()) throw EOFException("truncated journal string")
-        record.skipBytes(length)
     }
 
     override suspend fun appendObservation(record: HerObservationJournalRecord): Result<Unit> =
@@ -158,6 +203,16 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
             data.writeStringValue(record.dispatchAttemptId)
             data.writeStringValue(record.reason)
             data.writeStringValue(record.observationDigest.orEmpty())
+            data.writeLong(record.recordedAt)
+        }
+
+    override suspend fun appendLifecycle(record: HerHostLifecycleRecord): Result<Unit> =
+        append(3) { data ->
+            data.writeStringValue(record.event)
+            data.writeStringValue(record.ticketIdHash)
+            data.writeStringValue(record.dispatchAttemptId)
+            data.writeStringValue(record.bindingFingerprint)
+            data.writeStringValue(record.reason)
             data.writeLong(record.recordedAt)
         }
 }
