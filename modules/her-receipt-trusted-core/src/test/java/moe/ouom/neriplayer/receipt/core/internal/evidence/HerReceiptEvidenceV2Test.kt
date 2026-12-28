@@ -195,6 +195,37 @@ class HerReceiptEvidenceV2Test {
     }
 
     @Test
+    fun `valid unicode strings verify while lone surrogate and oversize rejected`() {
+        val unicode = unsignedQq().copy(
+            actionIntentId = "动作-😀",
+            targetId = "目标-é",
+            scopeId = "范围-ß"
+        )
+        val signed = HerEvidenceV2Codec.sign(unicode, key, 1L, now)
+        assertTrue(HerEvidenceV2Codec.verify(signed, key, 1L, now) is HerEvidenceVerification.Valid)
+        assertSignRejected(unsignedQq().copy(actionIntentId = "bad\uD800"))
+        assertSignRejected(unsignedQq().copy(actionIntentId = "x".repeat(65_536)))
+    }
+
+    @Test
+    fun `canonical parser rejects oversized length prefix`() {
+        val bytes = HerEvidenceV2Codec.canonicalFields(HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now))
+        val oversized = bytes.copyOf()
+        // first field: 2-byte number + 1-byte tag + 4-byte length
+        oversized[3] = 0x7f
+        oversized[4] = 0xff.toByte()
+        oversized[5] = 0xff.toByte()
+        oversized[6] = 0xff.toByte()
+        var rejected = false
+        try {
+            HerEvidenceV2Codec.decodeCanonicalFields(oversized)
+        } catch (_: Throwable) {
+            rejected = true
+        }
+        assertTrue(rejected)
+    }
+
+    @Test
     fun `time windows skew issue ttl and transport 100s enforced`() {
         val signed = HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)
         assertTrue(HerEvidenceV2Codec.verify(signed, key, 1L, now + 300_000L + 30_001L) is HerEvidenceVerification.Invalid)
