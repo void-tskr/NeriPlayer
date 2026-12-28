@@ -84,7 +84,7 @@ internal class PrologueHerStateRepository(
     )
 
     private fun unifiedCommit(txId: String, baseRevision: Long, bytes: ByteArray): UnifiedAck {
-        val clazz = Class.forName("moe.ouom.neriplayer.receipt.trust.HerStateStoreBridge")
+        val clazz = Class.forName("moe.ouom.neriplayer.receipt.core.internal.store.HerStateStoreBridge")
         val method = clazz.getMethod(
             "commitState", String::class.java, String::class.java, String::class.java,
             java.lang.Long.TYPE, ByteArray::class.java
@@ -96,7 +96,7 @@ internal class PrologueHerStateRepository(
     }
 
     private fun unifiedRecover(): UnifiedAck {
-        val clazz = Class.forName("moe.ouom.neriplayer.receipt.trust.HerStateStoreBridge")
+        val clazz = Class.forName("moe.ouom.neriplayer.receipt.core.internal.store.HerStateStoreBridge")
         val method = clazz.getMethod(
             "recoverState", String::class.java, String::class.java
         )
