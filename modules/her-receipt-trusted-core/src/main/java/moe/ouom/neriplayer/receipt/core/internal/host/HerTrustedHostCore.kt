@@ -305,7 +305,8 @@ internal class HerHostTicketRegistry(
             return@withLock HerHostAttachResult.Rejected("capability_mismatch")
         }
         val binding = rec.ticket.binding
-        if (capability.dispatchAttemptId != binding.dispatchAttemptId ||
+        if (capability.ticketId != ticketId ||
+            capability.dispatchAttemptId != binding.dispatchAttemptId ||
             observation.dispatchAttemptId != binding.dispatchAttemptId ||
             observation.operation != binding.operation ||
             capability.operation != binding.operation ||

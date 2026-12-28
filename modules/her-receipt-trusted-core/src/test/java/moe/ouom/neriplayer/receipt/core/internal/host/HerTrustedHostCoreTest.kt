@@ -84,6 +84,7 @@ class HerTrustedHostCoreTest {
         assertTrue(wrongFingerprint is HerHostAttachResult.Rejected)
         assertEquals("binding_mismatch", (wrongFingerprint as HerHostAttachResult.Rejected).reason)
         fun capabilityWith(
+            ticketId: String = capability.ticketId,
             targetId: String = capability.targetId,
             scopeId: String = capability.scopeId,
             outboxId: String? = capability.outboxId,
@@ -91,7 +92,7 @@ class HerTrustedHostCoreTest {
             bindingId: String? = capability.bindingId
         ) = HerExecutionCapability(
             capabilityId = capability.capabilityId,
-            ticketId = capability.ticketId,
+            ticketId = ticketId,
             executionId = capability.executionId,
             dispatchAttemptId = capability.dispatchAttemptId,
             operation = capability.operation,
@@ -105,6 +106,7 @@ class HerTrustedHostCoreTest {
             expiresAt = capability.expiresAt
         )
         for (badCapability in listOf(
+            capabilityWith(ticketId = "other-ticket"),
             capabilityWith(targetId = "other-target"),
             capabilityWith(scopeId = "other-scope"),
             capabilityWith(outboxId = "other-outbox"),
