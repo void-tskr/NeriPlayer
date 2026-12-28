@@ -70,7 +70,19 @@ class HerTrustedHostCoreTest {
         assertEquals("inactive_or_forged_capability",
             (registry.attachObservation(forgedCapability, observation()) as HerHostAttachResult.Rejected).reason)
         val mismatched = observation().copy(dispatchAttemptId = "attempt:${"B".repeat(43)}")
-        assertTrue(registry.attachObservation(capability, mismatched) is HerHostAttachResult.Rejected)
+        val wrongAttempt = registry.attachObservation(capability, mismatched)
+        assertTrue(wrongAttempt is HerHostAttachResult.Rejected)
+        assertEquals("binding_mismatch", (wrongAttempt as HerHostAttachResult.Rejected).reason)
+        val wrongOperation = registry.attachObservation(
+            capability, observation().copy(operation = HerEvidenceOperation.LOCAL_NOTIFICATION)
+        )
+        assertTrue(wrongOperation is HerHostAttachResult.Rejected)
+        assertEquals("binding_mismatch", (wrongOperation as HerHostAttachResult.Rejected).reason)
+        val wrongFingerprint = registry.attachObservation(
+            capability, observation().copy(requestFingerprint = ByteArray(32) { 7 })
+        )
+        assertTrue(wrongFingerprint is HerHostAttachResult.Rejected)
+        assertEquals("binding_mismatch", (wrongFingerprint as HerHostAttachResult.Rejected).reason)
         assertEquals(HerHostTicketState.IN_FLIGHT, registry.stateOf(ticket.ticketId))
         assertTrue(journal.observations.isEmpty())
     }
