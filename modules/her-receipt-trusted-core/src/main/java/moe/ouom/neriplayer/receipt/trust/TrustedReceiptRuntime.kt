@@ -471,7 +471,7 @@ class TrustedReceiptRuntime internal constructor(
 
     private suspend fun finishHostedLocal(
         start: HostStart,
-        ticket: HerDispatchTicket,
+        ticket: Any,
         outcome: HerReceiptOutcome,
         evidence: HerReceiptEvidence?,
         detail: String?
