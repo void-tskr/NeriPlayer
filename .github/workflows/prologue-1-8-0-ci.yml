@@ -56,13 +56,17 @@ jobs:
       - name: Run focused 1.8 tests
         run: |
           ./gradlew :app:testDebugUnitTest --tests 'com.dsh.unzip.ui.her.*' --no-daemon --stacktrace
-          ./gradlew :her-receipt-app-api:testDebugUnitTest :her-receipt-trusted-core:testDebugUnitTest --no-daemon --stacktrace
+          ./gradlew :her-receipt-app-api:testDebugUnitTest :her-receipt-trusted-core:testDebugUnitTest :her-receipt-integration-tests:testDebugUnitTest --no-daemon --stacktrace
       - name: Upload focused test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: prologue-1.8.0-focused-tests
-          path: app/build/test-results/testDebugUnitTest/
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            modules/her-receipt-app-api/build/test-results/testDebugUnitTest/
+            modules/her-receipt-trusted-core/build/test-results/testDebugUnitTest/
+            modules/her-receipt-integration-tests/build/test-results/testDebugUnitTest/
 
   smoke:
     needs: build
@@ -198,7 +202,7 @@ jobs:
       - name: Run full unit test suites
         continue-on-error: true
         run: |
-          ./gradlew :app:testDebugUnitTest :her-receipt-app-api:testDebugUnitTest :her-receipt-trusted-core:testDebugUnitTest --no-daemon --continue --stacktrace
+          ./gradlew :app:testDebugUnitTest :her-receipt-app-api:testDebugUnitTest :her-receipt-trusted-core:testDebugUnitTest :her-receipt-integration-tests:testDebugUnitTest --no-daemon --continue --stacktrace
       - name: Collect full test failures
         if: always()
         run: |
@@ -212,6 +216,7 @@ jobs:
             app/build/test-results/testDebugUnitTest/
             modules/her-receipt-app-api/build/test-results/testDebugUnitTest/
             modules/her-receipt-trusted-core/build/test-results/testDebugUnitTest/
+            modules/her-receipt-integration-tests/build/test-results/testDebugUnitTest/
 
   build:
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'build' || inputs.mode == 'smoke') }}
