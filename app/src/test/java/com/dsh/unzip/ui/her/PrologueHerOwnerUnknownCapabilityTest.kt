@@ -76,6 +76,28 @@ class PrologueHerOwnerUnknownCapabilityTest {
     }
 
     @Test
+    fun `close unsent without proof is rejected and stays unknown`() = runTest {
+        val (coordinator, access, actionId) = fixture()
+        val now = base + 1_000L
+        val result = coordinator.issueOwnerUnknownAuthorization(
+            access, actionId, "CLOSE_UNSENT", "manual_review",
+            coordinator.currentRevision()!!, now
+        )
+        assertTrue(result is HerOwnerUnknownIssueResult.Rejected)
+        val denied = (result as HerOwnerUnknownIssueResult.Rejected).result
+        assertTrue(denied is HerStateCommitResult.PermissionDenied)
+        assertEquals(
+            "close_unsent_proof_unavailable",
+            (denied as HerStateCommitResult.PermissionDenied).reason
+        )
+        val state = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val action = state.behavior.intents.getValue(actionId)
+        assertEquals(HER_ACTION_STATUS_UNKNOWN, action.status)
+        assertEquals(HER_UNKNOWN_REVIEW_NONE, action.unknownGovernance?.reviewState)
+        assertTrue(state.messages.none { it.deliveryStatus == HerChatMessageDeliveryStatus.SENT })
+    }
+
+    @Test
     fun `owner capability is one-time and replay is rejected`() = runTest {
         val (coordinator, access, actionId) = fixture()
         val now = base + 1_000L
