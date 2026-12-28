@@ -321,6 +321,74 @@ class TrustedReceiptRuntimeTest {
         }
     }
 
+    @Test fun `runtime replay blocks observed but unsettled attempt and allows settled attempt`() = runTest {
+        val file = File.createTempFile("her-runtime-observed", ".bin")
+        file.delete()
+        val binding = localBinding()
+        val fingerprint = MessageDigest.getInstance("SHA-256").digest(
+            ("${binding.apiBaseUrl}|${binding.targetKind}|${binding.targetId}|${binding.messageSeq}|" +
+                "${binding.replyToMsgId.orEmpty()}|${binding.content}").toByteArray(Charsets.UTF_8)
+        ).joinToString("") { "%02x".format(it) }
+        val journal = HerFileHostJournal(file)
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("ISSUED", "ticket-obs", "attempt:obs", fingerprint, "", 1_000L)
+        ).getOrThrow()
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("REDEEMED", "ticket-obs", "attempt:obs", fingerprint, "", 1_001L)
+        ).getOrThrow()
+        journal.appendObservation(
+            HerObservationJournalRecord(
+                ticketIdHash = "ticket-obs", dispatchAttemptId = "attempt:obs",
+                observationDigest = "obs-digest", observedAt = 1_002L,
+                outcome = HerEvidenceOutcome.ACCEPTED, recordedAt = 1_003L
+            )
+        ).getOrThrow()
+        val key = "moe.ouom.neriplayer.receipt.host.journal.path"
+        val previous = System.getProperty(key)
+        System.setProperty(key, file.absolutePath)
+        try {
+            val blockedPort = Port(binding)
+            val blocked = TrustedReceiptRuntime(port = blockedPort, notificationSink = { true })
+            val ticket = object : HerDispatchTicket {
+                override val issuer: Any? = null
+                override val dispatchAttemptId: String = "attempt:" + "H".repeat(43)
+            }
+            blocked.dispatchLocal(ticket)
+            assertEquals(HerReceiptOutcome.UNKNOWN, blockedPort.outcome)
+            assertEquals(1, journal.readSnapshot().getOrThrow().observationCount)
+        } finally {
+            if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
+            file.delete()
+        }
+        val file2 = File.createTempFile("her-runtime-settled", ".bin")
+        file2.delete()
+        val journal2 = HerFileHostJournal(file2)
+        journal2.appendLifecycle(
+            HerHostLifecycleRecord("ISSUED", "ticket-done", "attempt:done", fingerprint, "", 1_000L)
+        ).getOrThrow()
+        journal2.appendLifecycle(
+            HerHostLifecycleRecord("REDEEMED", "ticket-done", "attempt:done", fingerprint, "", 1_001L)
+        ).getOrThrow()
+        journal2.appendLifecycle(
+            HerHostLifecycleRecord("SETTLED", "ticket-done", "attempt:done", fingerprint, "ok", 1_002L)
+        ).getOrThrow()
+        System.setProperty(key, file2.absolutePath)
+        try {
+            val okPort = Port(binding)
+            val okRuntime = TrustedReceiptRuntime(port = okPort, notificationSink = { true })
+            val ticket = object : HerDispatchTicket {
+                override val issuer: Any? = null
+                override val dispatchAttemptId: String = "attempt:" + "I".repeat(43)
+            }
+            assertTrue(okRuntime.dispatchLocal(ticket))
+            assertEquals(HerReceiptOutcome.ACCEPTED, okPort.outcome)
+            assertEquals(1, journal2.readSnapshot().getOrThrow().observationCount)
+        } finally {
+            if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
+            file2.delete()
+        }
+    }
+
     @Test fun `runtime replay allows new dispatch after only issued pending ticket`() = runTest {
         val file = File.createTempFile("her-runtime-pending", ".bin")
         file.delete()
