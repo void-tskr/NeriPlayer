@@ -381,6 +381,7 @@ class PrologueHerRestoreFenceTest {
                 is HerStateCommitResult.Committed
         )
         val freshAccess = localAccess(coordinator)
+        val savesBeforeRestore = storage.savedStates.size
         val now = System.currentTimeMillis()
         val file = java.io.File.createTempFile("her-host-restore", ".bin")
         file.delete()
@@ -430,7 +431,7 @@ class PrologueHerRestoreFenceTest {
             )
             assertTrue(denied is HerStateCommitResult.PermissionDenied)
             assertEquals("restore_requires_recovery", (denied as HerStateCommitResult.PermissionDenied).reason)
-            assertTrue(storage.savedStates.isEmpty())
+            assertEquals(savesBeforeRestore, storage.savedStates.size)
         } finally {
             if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
             PrologueHerStateCoordinator.rotateProductionRuntimeForTest()
