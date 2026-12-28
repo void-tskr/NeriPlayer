@@ -83,6 +83,17 @@ class HerTrustedHostCoreTest {
         )
         assertTrue(wrongFingerprint is HerHostAttachResult.Rejected)
         assertEquals("binding_mismatch", (wrongFingerprint as HerHostAttachResult.Rejected).reason)
+        for (badCapability in listOf(
+            capability.copy(targetId = "other-target"),
+            capability.copy(scopeId = "other-scope"),
+            capability.copy(outboxId = "other-outbox"),
+            capability.copy(localMessageId = "other-message"),
+            capability.copy(bindingId = "other-binding")
+        )) {
+            val result = registry.attachObservation(badCapability, observation())
+            assertTrue(result is HerHostAttachResult.Rejected)
+            assertEquals("binding_mismatch", (result as HerHostAttachResult.Rejected).reason)
+        }
         assertEquals(HerHostTicketState.IN_FLIGHT, registry.stateOf(ticket.ticketId))
         assertTrue(journal.observations.isEmpty())
     }
