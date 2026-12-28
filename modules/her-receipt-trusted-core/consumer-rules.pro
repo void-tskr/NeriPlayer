@@ -16,6 +16,7 @@
 -keepclassmembers class moe.ouom.neriplayer.receipt.trust.TrustedReceiptRuntime {
     public *** verify(...);
     public *** recordEpochFence(...);
+    public *** hostRecoveryRequirements(...);
     public *** dispatchQq(...);
     public *** dispatchLocal(...);
 }

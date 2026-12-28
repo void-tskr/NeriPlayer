@@ -116,6 +116,18 @@ class TrustedReceiptRuntime internal constructor(
         return true
     }
 
+    suspend fun hostRecoveryRequirements(): List<String> {
+        if (!ensureHostJournalReplay()) return listOf("BLOCK_ALL")
+        if (hostReplayBlockAll) return listOf("BLOCK_ALL")
+        return hostReplayRequirements.map { requirement ->
+            listOf(
+                requirement.attemptId, requirement.actionIntentId, requirement.outboxId,
+                requirement.targetId, requirement.scopeId,
+                requirement.dispatchRevision.toString(), requirement.fingerprint
+            ).joinToString("|")
+        }
+    }
+
     suspend fun recordEpochFence(epoch: Long): Boolean {
         val record = moe.ouom.neriplayer.receipt.core.internal.host.HerHostLifecycleRecord(
             event = "EPOCH_FENCE",

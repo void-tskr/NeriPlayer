@@ -4410,7 +4410,8 @@ internal class PrologueHerStateCoordinator(
         val unresolvedOutboxStatuses = setOf(
             HER_QQ_OUTBOX_STATUS_PENDING, HER_QQ_OUTBOX_STATUS_SENDING, HER_QQ_OUTBOX_STATUS_RETRYABLE
         )
-        val hasUnresolved = current.qqOutbox.any { it.status in unresolvedOutboxStatuses } ||
+        val hasUnresolved = hostRecoveryUnresolved(current) ||
+            current.qqOutbox.any { it.status in unresolvedOutboxStatuses } ||
             current.behavior.intents.values.any { it.status == HER_ACTION_STATUS_PROCESSING } ||
             newState.qqOutbox.any { it.status in unresolvedOutboxStatuses } ||
             newState.behavior.intents.values.any {
@@ -4588,6 +4589,39 @@ internal class PrologueHerStateCoordinator(
     private fun abortInterruptedRecovery(result: HerStateCommitResult): HerStateCommitResult {
         // Nothing was changed; retain fail-closed gate if marker is missing/corrupt.
         return result
+    }
+
+    private suspend fun hostRecoveryUnresolved(current: HerState): Boolean {
+        val runtime = currentProductionRuntime() ?: return true
+        val raw = runCatching {
+            invokeRuntimeSuspend(runtime, "hostRecoveryRequirements") as? List<*>
+        }.getOrNull() ?: return true
+        for (entry in raw) {
+            val line = entry as? String ?: return true
+            if (line == "BLOCK_ALL") return true
+            val parts = line.split('|')
+            if (parts.size < 7) return true
+            val actionId = parts[1]
+            val outboxId = parts[2]
+            val action = actionId.takeIf { it.isNotBlank() }?.let { current.behavior.intents[it] }
+            val outbox = outboxId.takeIf { it.isNotBlank() }?.let { id ->
+                current.qqOutbox.firstOrNull { it.id == id }
+            }
+            if (action == null && outbox == null) {
+                if (actionId.isBlank() && outboxId.isBlank()) return true
+                continue
+            }
+            if (action != null && action.status !in setOf(
+                    HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
+                    HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
+                )
+            ) return true
+            if (outbox != null && outbox.status !in setOf(
+                    HER_QQ_OUTBOX_STATUS_SENT, HER_QQ_OUTBOX_STATUS_FAILED
+                )
+            ) return true
+        }
+        return false
     }
 
     private fun forcedDispositionState(input: HerState, now: Long): HerState {
