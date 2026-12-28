@@ -71,8 +71,30 @@ class HerReceiptEvidenceV2Test {
         val signed = HerEvidenceV2Codec.sign(unsignedQq(), key, 1L, now)
         assertTrue(HerEvidenceV2Codec.verify(signed.copy(targetId = "other"), key, 1L, now) is HerEvidenceVerification.Invalid)
         assertTrue(HerEvidenceV2Codec.verify(signed.copy(receiptHandle = ByteArray(32)), key, 1L, now) is HerEvidenceVerification.Invalid)
+        assertTrue(HerEvidenceV2Codec.verify(signed.copy(keyId = "wrong-key-id"), key, 1L, now) is HerEvidenceVerification.Invalid)
         assertTrue(HerEvidenceV2Codec.verify(signed, key, 2L, now) is HerEvidenceVerification.Invalid)
         assertTrue(HerEvidenceV2Codec.verify(signed.copy(evidenceRef = "qq-other"), key, 1L, now) is HerEvidenceVerification.Invalid)
+    }
+
+    @Test
+    fun `all nullable fields null canonicalize deterministically and verify`() {
+        val unknown = unsignedQq().copy(
+            outboxId = null,
+            localMessageId = null,
+            bindingId = null,
+            resultCode = null,
+            externalPlatformMessageId = null,
+            messageSeq = null,
+            replyToPlatformMessageId = null,
+            outcome = HerEvidenceOutcome.UNKNOWN,
+            platformResponse = false,
+            outcomeReasonCode = HerEvidenceReasonCode.QQ_UNKNOWN
+        )
+        val signed = HerEvidenceV2Codec.sign(unknown, key, 1L, now)
+        assertTrue(HerEvidenceV2Codec.verify(signed, key, 1L, now) is HerEvidenceVerification.Valid)
+        assertEquals(37, HerEvidenceV2Codec.decodeCanonicalFields(HerEvidenceV2Codec.canonicalFields(signed)).size)
+        assertEquals("transport-observation:$attempt:unknown", signed.evidenceRef)
+        assertEquals(signed, HerEvidenceV2Codec.sign(unknown, key, 1L, now))
     }
 
     @Test
