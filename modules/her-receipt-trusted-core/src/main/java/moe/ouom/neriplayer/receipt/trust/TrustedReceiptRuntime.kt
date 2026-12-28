@@ -117,6 +117,18 @@ class TrustedReceiptRuntime internal constructor(
         return true
     }
 
+    override suspend fun recordEpochFence(epoch: Long): Boolean {
+        val record = moe.ouom.neriplayer.receipt.core.internal.host.HerHostLifecycleRecord(
+            event = "EPOCH_FENCE",
+            ticketIdHash = "epoch-fence",
+            dispatchAttemptId = "",
+            bindingFingerprint = epoch.toString(),
+            reason = "restore_epoch_fence",
+            recordedAt = System.currentTimeMillis()
+        )
+        return hostJournal.appendLifecycle(record).isSuccess
+    }
+
     override suspend fun dispatchQq(ticket: HerDispatchTicket): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
         val attempt = attemptIdFor(ticket.dispatchAttemptId, QQ_ADAPTER, binding)
@@ -208,9 +220,14 @@ class TrustedReceiptRuntime internal constructor(
     )
 
     private fun analyzeHostReplay(replay: HerHostJournalReplay): HostReplayAnalysis {
+        val lastFenceAt = replay.lifecycles
+            .filter { it.event == "EPOCH_FENCE" }
+            .maxOfOrNull { it.recordedAt } ?: Long.MIN_VALUE
         val states = LinkedHashMap<String, Pair<String, String>>()
         fun key(ticketHash: String, attempt: String) = "$ticketHash\u0000$attempt"
         for (event in replay.lifecycles) {
+            if (event.event == "EPOCH_FENCE") continue
+            if (event.recordedAt <= lastFenceAt) continue
             val k = key(event.ticketIdHash, event.dispatchAttemptId)
             val current = states[k]
             when (event.event) {
@@ -236,6 +253,7 @@ class TrustedReceiptRuntime internal constructor(
             if (state.second.isBlank()) blockAll = true else unresolved += state.second
         }
         for (observation in replay.observations) {
+            if (observation.recordedAt <= lastFenceAt) continue
             val k = key(observation.ticketIdHash, observation.dispatchAttemptId)
             val state = states[k]
             if (state?.first == "SETTLED") continue
@@ -247,6 +265,7 @@ class TrustedReceiptRuntime internal constructor(
             }
         }
         for (recovery in replay.recoveries) {
+            if (recovery.recordedAt <= lastFenceAt) continue
             val k = key(recovery.ticketIdHash, recovery.dispatchAttemptId)
             val state = states[k]
             if (state?.first == "SETTLED") continue

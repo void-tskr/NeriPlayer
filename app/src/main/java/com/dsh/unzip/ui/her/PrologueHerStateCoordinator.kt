@@ -4470,6 +4470,13 @@ internal class PrologueHerStateCoordinator(
             return@withLock HerStateCommitResult.PersistFailed(IllegalStateException("restore epoch marker failed"))
         }
         marker = epochMarker
+        // Host journal epoch fence is durable before any new State epoch commit.
+        val fenceRuntime = currentProductionRuntime()
+        if (fenceRuntime == null || !runCatching { fenceRuntime.recordEpochFence(nextEpoch) }.getOrDefault(false)) {
+            return@withLock HerStateCommitResult.PersistFailed(
+                IllegalStateException("host_epoch_fence_failed")
+            )
+        }
         // Epoch invalidation: any Tickets and old runtime key all become invalid.
         ticketStore.clearForRestore()
         rotateProductionRuntime()
@@ -4526,6 +4533,12 @@ internal class PrologueHerStateCoordinator(
             stateRevision = current.stateRevision + 1,
             identity = current.identity.copy(globalEpoch = nextEpoch)
         )
+        val fenceRuntime = currentProductionRuntime()
+        if (fenceRuntime == null || !runCatching { fenceRuntime.recordEpochFence(nextEpoch) }.getOrDefault(false)) {
+            return@withLock HerStateCommitResult.PersistFailed(
+                IllegalStateException("host_epoch_fence_failed")
+            )
+        }
         val saved = withContext(NonCancellable) { storage.save(next) }
         if (saved.isFailure) {
             return@withLock HerStateCommitResult.PersistFailed(

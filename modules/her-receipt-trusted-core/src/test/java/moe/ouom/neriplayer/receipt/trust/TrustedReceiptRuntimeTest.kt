@@ -317,6 +317,37 @@ class TrustedReceiptRuntimeTest {
         }
     }
 
+    @Test fun `runtime epoch fence invalidates prior unresolved journal records`() = runTest {
+        val file = File.createTempFile("her-runtime-epoch", ".bin")
+        file.delete()
+        val journal = HerFileHostJournal(file)
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("ISSUED", "old-ticket", "attempt:old", "old-fp", "", 1_000L)
+        ).getOrThrow()
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("REDEEMED", "old-ticket", "attempt:old", "old-fp", "", 1_001L)
+        ).getOrThrow()
+        val key = "moe.ouom.neriplayer.receipt.host.journal.path"
+        val previous = System.getProperty(key)
+        System.setProperty(key, file.absolutePath)
+        try {
+            val first = TrustedReceiptRuntime(port = Port(localBinding()), notificationSink = { true })
+            assertTrue(first.recordEpochFence(2L))
+            val port = Port(localBinding())
+            val second = TrustedReceiptRuntime(port = port, notificationSink = { true })
+            val ticket = object : HerDispatchTicket {
+                override val issuer: Any? = null
+                override val dispatchAttemptId: String = "attempt:" + "F".repeat(43)
+            }
+            assertTrue(second.dispatchLocal(ticket))
+            assertEquals(HerReceiptOutcome.ACCEPTED, port.outcome)
+            assertEquals(1, journal.readSnapshot().getOrThrow().observationCount)
+        } finally {
+            if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
+            file.delete()
+        }
+    }
+
     @Test fun `runtime replay fails closed on corrupt host journal`() = runTest {
         val file = File.createTempFile("her-runtime-corrupt", ".bin")
         file.writeBytes(byteArrayOf(0, 0, 0, 2, 9, 1))
