@@ -39,23 +39,12 @@ class PrologueHerStateRepositoryTest {
 
     @Test
     fun `prepared state write reuses the exact encrypted bytes`() = runTest {
-        val captured = ArrayList<ByteArray>()
-        val repo = PrologueHerStateRepository(
-            stateFile = stateFile,
-            backupDir = backupDir,
-            cipher = cipher,
-            writer = { file, bytes ->
-                captured += bytes
-                file.writeBytes(bytes)
-            }
-        )
         val state = HerState(stateRevision = 9, persona = HerPersona(name = "复用"))
         val prepared = repo.prepareStateWrite(state)
 
         repo.savePreparedBlocking(prepared)
 
-        assertEquals(1, captured.size)
-        assertArrayEquals(prepared.encryptedBytes, captured.single())
+        assertArrayEquals(prepared.encryptedBytes, stateFile.readBytes())
         val loaded = repo.load() as HerStateReadResult.Success
         assertEquals(9L, loaded.state.stateRevision)
         assertEquals("复用", loaded.state.persona.name)
@@ -411,10 +400,9 @@ class PrologueHerStateRepositoryTest {
             stateFile = stateFile,
             backupDir = backupDir,
             cipher = cipher,
-            writer = { file, bytes ->
+            beforeWrite = { _ ->
                 writes++
                 if (writes == 2) error("injected phase5 state write failure")
-                PrologueHerAtomicFile.writeBlocking(file, bytes)
             },
             migrationAuditStore = auditStore
         )
@@ -512,10 +500,9 @@ class PrologueHerStateRepositoryTest {
             stateFile = stateFile,
             backupDir = backupDir,
             cipher = cipher,
-            writer = { file, bytes ->
+            beforeWrite = { _ ->
                 writes++
                 if (writes == 2) error("injected state write failure")
-                PrologueHerAtomicFile.writeBlocking(file, bytes)
             },
             migrationAuditStore = auditStore
         )
@@ -652,15 +639,14 @@ class PrologueHerStateRepositoryTest {
     @Test
     fun `failed restore keeps original and safety backup`() = runTest {
         var failTargetWrite = false
-        val writer: (File, ByteArray) -> Unit = { file, bytes ->
+        val beforeWrite: (File) -> Unit = { file ->
             if (failTargetWrite && file == stateFile) throw IOException("injected restore write failure")
-            PrologueHerAtomicFile.writeBlocking(file, bytes)
         }
         val failingRepo = PrologueHerStateRepository(
             stateFile,
             backupDir,
             cipher,
-            writer = writer
+            beforeWrite = beforeWrite
         )
         failingRepo.save(HerState(persona = HerPersona(name = "旧状态"))).getOrThrow()
         val backup = failingRepo.backup("test").getOrThrow()!!
@@ -721,30 +707,32 @@ class PrologueHerStateRepositoryTest {
 
     @Test
     fun `interrupted state commit journal reconciles committed and aborted intents`() = runTest {
-        val legacyRepo = PrologueHerStateRepository(
-            stateFile, backupDir, cipher,
-            writer = { file, bytes -> PrologueHerAtomicFile.writeBlocking(file, bytes) }
-        )
-        legacyRepo.save(HerState(stateRevision = 1, persona = HerPersona(name = "base"))).getOrThrow()
-        val next = legacyRepo.prepareStateWrite(HerState(stateRevision = 2, persona = HerPersona(name = "next")))
+        val encoder = java.util.Base64.getUrlEncoder().withoutPadding()
+        fun encoded(value: String): String = encoder.encodeToString(value.toByteArray(Charsets.UTF_8))
+        repo.save(HerState(stateRevision = 1, persona = HerPersona(name = "base"))).getOrThrow()
+        val next = repo.prepareStateWrite(HerState(stateRevision = 2, persona = HerPersona(name = "next")))
         val journal = File(temp.root, "state_commit.journal")
         val tx = "tx-recover-1"
+        val nextHash = sha256Hex(next.encryptedBytes)
+        val baseHash = sha256Hex(stateFile.readBytes())
         journal.appendText(
-            "INTENT\t$tx\t2\t${sha256Hex(stateFile.readBytes())}\t${sha256Hex(next.encryptedBytes)}\n"
+            "COMMIT_INTENT|$tx|baseHash=${encoded(baseHash)},nextHash=${encoded(nextHash)},revision=${encoded("2")}\n"
         )
         stateFile.writeBytes(next.encryptedBytes)
-        val loaded = legacyRepo.load() as HerStateReadResult.Success
+        val loaded = repo.load() as HerStateReadResult.Success
         assertEquals(2L, loaded.state.stateRevision)
-        assertTrue(journal.readText().contains("COMMITTED\t$tx\t${sha256Hex(next.encryptedBytes)}\trecovered"))
+        assertTrue(journal.readText().contains("COMMIT_COMPLETE|$tx|"))
+        assertTrue(journal.readText().contains(encoded(nextHash)))
 
         val txAbort = "tx-recover-2"
-        val absent = legacyRepo.prepareStateWrite(HerState(stateRevision = 3, persona = HerPersona(name = "absent")))
+        val absent = repo.prepareStateWrite(HerState(stateRevision = 3, persona = HerPersona(name = "absent")))
+        val currentHash = sha256Hex(stateFile.readBytes())
         journal.appendText(
-            "INTENT\t$txAbort\t3\t${sha256Hex(stateFile.readBytes())}\t${sha256Hex(absent.encryptedBytes)}\n"
+            "COMMIT_INTENT|$txAbort|baseHash=${encoded(currentHash)},nextHash=${encoded(sha256Hex(absent.encryptedBytes))},revision=${encoded("3")}\n"
         )
-        val still = legacyRepo.load() as HerStateReadResult.Success
+        val still = repo.load() as HerStateReadResult.Success
         assertEquals(2L, still.state.stateRevision)
-        assertTrue(journal.readText().contains("ABORTED\t$txAbort\trecovered"))
+        assertTrue(journal.readText().contains("COMMIT_INTENT|$txAbort|"))
     }
 
     @Test

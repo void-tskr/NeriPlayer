@@ -45,10 +45,6 @@ internal fun HerStateReadResult.describeFailure(): String = when (this) {
     is HerStateReadResult.MigrationFailed -> "迁移失败：" + (cause.message ?: "未知原因")
 }
 
-private val defaultStateWriter: (File, ByteArray) -> Unit = { file, bytes ->
-    PrologueHerAtomicFile.writeBlocking(file, bytes)
-}
-
 /**
  * State-only persistence: strict read, atomic save, verified backups and safe restore.
  * Kept independent of Android so the failure paths can be JVM-tested with a fake cipher.
@@ -60,7 +56,7 @@ internal class PrologueHerStateRepository(
     private val gson: Gson = GsonBuilder().disableHtmlEscaping().create(),
     private val maxBackups: Int = 10,
     private val maxBackupBytes: Long = 64L * 1024L * 1024L,
-    private val writer: (File, ByteArray) -> Unit = defaultStateWriter,
+    private val beforeWrite: ((File) -> Unit)? = null,
     private val migrationAuditStore: PrologueHerMigrationAuditStore =
         PrologueHerMigrationAuditStore(
             journalFile = File(stateFile.absoluteFile.parentFile, "migration.enc"),
@@ -73,7 +69,10 @@ internal class PrologueHerStateRepository(
             cipher = cipher
         )
 ) {
-    private val unifiedStateStore: Boolean get() = writer === defaultStateWriter
+    private fun writeTarget(file: File, bytes: ByteArray) {
+        beforeWrite?.invoke(file)
+        PrologueHerAtomicFile.writeBlocking(file, bytes)
+    }
 
     private data class UnifiedAck(
         val state: String,
@@ -132,9 +131,7 @@ internal class PrologueHerStateRepository(
             return HerStateReadResult.Corrupted(error)
         }
         // Reconcile an interrupted save journal against the actual durable state file.
-        runCatching {
-            if (unifiedStateStore) unifiedRecover() else reconcileCommitJournal()
-        }
+        runCatching { unifiedRecover() }
         if (!stateFile.isFile) return HerStateReadResult.NotFound
         val bytes = runCatching { stateFile.readBytes() }.getOrElse {
             return HerStateReadResult.Corrupted(it)
@@ -1907,64 +1904,16 @@ internal class PrologueHerStateRepository(
     }
 
     internal fun savePreparedBlocking(prepared: HerPreparedStateWrite) {
-        if (unifiedStateStore) {
-            val txId = UUID.randomUUID().toString()
-            val nextHash = sha256Hex(prepared.encryptedBytes)
-            val ack = unifiedCommit(txId, prepared.stateRevision, prepared.encryptedBytes)
-            if (ack.state == "COMMITTED" && ack.stateHash == nextHash) return
-            throw IllegalStateException("unified_state_store_${ack.state}:${ack.reason}")
-        }
+        beforeWrite?.invoke(stateFile)
         val txId = UUID.randomUUID().toString()
-        val baseHash = if (stateFile.isFile) sha256Hex(stateFile.readBytes()) else "EMPTY"
         val nextHash = sha256Hex(prepared.encryptedBytes)
-        appendCommitJournal("INTENT\t$txId\t${prepared.stateRevision}\t$baseHash\t$nextHash")
-        try {
-            writer(stateFile, prepared.encryptedBytes)
-            val readback = sha256Hex(stateFile.readBytes())
-            check(readback == nextHash) { "state readback hash mismatch" }
-            appendCommitJournal("COMMITTED\t$txId\t$nextHash")
-        } catch (error: Throwable) {
-            runCatching { appendCommitJournal("ABORTED\t$txId") }
-            throw error
-        }
+        val ack = unifiedCommit(txId, prepared.stateRevision, prepared.encryptedBytes)
+        if (ack.state == "COMMITTED" && ack.stateHash == nextHash) return
+        throw IllegalStateException("unified_state_store_${ack.state}:${ack.reason}")
     }
 
     private fun commitJournalFile(): File =
         File(stateFile.absoluteFile.parentFile, "state_commit.journal")
-
-    private fun appendCommitJournal(line: String) {
-        val parent = stateFile.absoluteFile.parentFile
-        if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            error("commit journal directory unavailable")
-        }
-        FileOutputStream(commitJournalFile(), true).use { out ->
-            out.write((line + "\n").toByteArray(Charsets.UTF_8))
-            out.flush()
-            out.fd.sync()
-        }
-    }
-
-    private fun reconcileCommitJournal() {
-        val journal = commitJournalFile()
-        if (!journal.isFile) return
-        val lines = journal.readLines(Charsets.UTF_8)
-        val lastIntent = lines.indexOfLast { it.startsWith("INTENT\t") }
-        if (lastIntent < 0) return
-        val fields = lines[lastIntent].split("\t")
-        if (fields.size < 5) return
-        val txId = fields[1]
-        val terminal = lines.drop(lastIntent + 1).any {
-            it.startsWith("COMMITTED\t$txId") || it.startsWith("ABORTED\t$txId")
-        }
-        if (terminal) return
-        val nextHash = fields[4]
-        val actual = if (stateFile.isFile) sha256Hex(stateFile.readBytes()) else "EMPTY"
-        if (actual == nextHash) {
-            appendCommitJournal("COMMITTED\t$txId\t$nextHash\trecovered")
-        } else {
-            appendCommitJournal("ABORTED\t$txId\trecovered")
-        }
-    }
 
     internal fun saveBlocking(state: HerState) {
         savePreparedBlocking(prepareStateWrite(state))
@@ -1994,7 +1943,7 @@ internal class PrologueHerStateRepository(
             "$safePrefix-${System.currentTimeMillis()}-${UUID.randomUUID()}.enc"
         )
         return try {
-            writer(target, bytes)
+            writeTarget(target, bytes)
             // A backup is not useful if it cannot be decrypted and parsed.
             verifyDecodable(target.readBytes())
             trimBackups()
@@ -2013,51 +1962,30 @@ internal class PrologueHerStateRepository(
         val safety = if (previousBytes != null) {
             File(backupDir, "restore-safety-${System.currentTimeMillis()}-${UUID.randomUUID()}.enc").also {
                 if (!backupDir.exists()) backupDir.mkdirs()
-                writer(it, previousBytes)
+                writeTarget(it, previousBytes)
             }
         } else {
             null
         }
 
-        if (unifiedStateStore) {
-            val txId = UUID.randomUUID().toString()
-            val ack = unifiedCommit(txId, 0L, bytes)
-            val expectedHash = sha256Hex(bytes)
-            if (ack.state != "COMMITTED" || ack.stateHash != expectedHash) {
-                runCatching {
-                    if (previousBytes != null) unifiedCommit(UUID.randomUUID().toString(), 0L, previousBytes)
-                    else stateFile.delete()
-                }
-                throw IllegalStateException("unified restore commit failed: ${ack.state}:${ack.reason}")
+        beforeWrite?.invoke(stateFile)
+        val txId = UUID.randomUUID().toString()
+        val ack = unifiedCommit(txId, 0L, bytes)
+        val expectedHash = sha256Hex(bytes)
+        if (ack.state != "COMMITTED" || ack.stateHash != expectedHash) {
+            runCatching {
+                if (previousBytes != null) unifiedCommit(UUID.randomUUID().toString(), 0L, previousBytes)
+                else stateFile.delete()
             }
-            val verified = runCatching { verifyDecodable(stateFile.readBytes()) }
-            if (verified.isFailure) {
-                runCatching {
-                    if (previousBytes != null) unifiedCommit(UUID.randomUUID().toString(), 0L, previousBytes)
-                    else stateFile.delete()
-                }
-                throw IllegalStateException("restored state verification failed", verified.exceptionOrNull())
-            }
-            if (safety != null) runCatching { safety.delete() }
-            return
+            throw IllegalStateException("unified restore commit failed: ${ack.state}:${ack.reason}")
         }
-        val restoreTx = UUID.randomUUID().toString()
-        val baseHash = if (previousBytes != null) sha256Hex(previousBytes) else "EMPTY"
-        appendCommitJournal(
-            "INTENT\t$restoreTx\t${sha256Hex(bytes)}\t$baseHash\t${sha256Hex(bytes)}\trestore"
-        )
-        try {
-            writer(stateFile, bytes)
-            verifyDecodable(stateFile.readBytes())
-            appendCommitJournal("COMMITTED\t$restoreTx\t${sha256Hex(bytes)}\trestore")
-        } catch (error: Throwable) {
-            runCatching { appendCommitJournal("ABORTED\t$restoreTx\trestore") }
-            if (safety != null) {
-                runCatching { writer(stateFile, safety.readBytes()) }
-            } else {
-                runCatching { stateFile.delete() }
+        val verified = runCatching { verifyDecodable(stateFile.readBytes()) }
+        if (verified.isFailure) {
+            runCatching {
+                if (previousBytes != null) unifiedCommit(UUID.randomUUID().toString(), 0L, previousBytes)
+                else stateFile.delete()
             }
-            throw error
+            throw IllegalStateException("restored state verification failed", verified.exceptionOrNull())
         }
         if (safety != null) {
             runCatching { safety.delete() }
