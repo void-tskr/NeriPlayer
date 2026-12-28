@@ -370,10 +370,12 @@ class TrustedReceiptRuntime internal constructor(
     }
 
     private fun ticketAttemptId(ticket: Any): String = runCatching {
-        ticket.javaClass.methods.firstOrNull {
+        val method = ticket.javaClass.methods.firstOrNull {
             it.name.startsWith("getDispatchAttemptId") && it.parameterTypes.isEmpty()
-        }?.invoke(ticket) as? String
-    }.getOrNull().orEmpty()
+        } ?: return@runCatching ""
+        method.isAccessible = true
+        method.invoke(ticket) as? String ?: ""
+    }.getOrDefault("")
 
     private fun attemptIdFor(raw: String, adapterId: String, binding: HerDispatchBinding): String =
         raw.takeIf { it.matches(Regex("attempt:[A-Za-z0-9_-]{43}")) }
