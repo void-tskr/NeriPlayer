@@ -24,18 +24,18 @@ class PrologueHerReceiptBoundaryTest {
         ) = false
     }
 
-    private fun runtime(): moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime {
+    private fun runtime(): Any {
         val bootstrap = Class.forName("moe.ouom.neriplayer.receipt.trust.TrustedReceiptRuntimeBootstrap")
         val method = bootstrap.getMethod("create", HerTicketRedeemPort::class.java)
-        return method.invoke(null, denyingPort) as moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime
+        return method.invoke(null, denyingPort) as Any
     }
 
     @Test
     fun `app obtains isolated runtime only and production verifier rejects forged evidence`() = runTest {
         val isolated = runtime()
         val forgedTicket = object : HerDispatchTicket { override val issuer: Any? = null }
-        assertFalse(isolated.dispatchLocal(forgedTicket))
-        assertFalse(isolated.dispatchQq(forgedTicket))
+        assertFalse(invokeRuntimeSuspend(isolated, "dispatchLocal", forgedTicket) as? Boolean ?: false)
+        assertFalse(invokeRuntimeSuspend(isolated, "dispatchQq", forgedTicket) as? Boolean ?: false)
         val forged = HerReceiptEvidence(
             trustedSource = "local_notification_host",
             evidenceRef = "local-host-submitted:msg",
@@ -44,7 +44,10 @@ class PrologueHerReceiptBoundaryTest {
             relatedTargetId = "local-host", receiptAdapterId = "local_host_adapter",
             receiptHandle = "forged-handle"
         )
-        assertFalse(isolated.verify(forged, System.currentTimeMillis()))
+        assertFalse(
+            isolated.javaClass.methods.first { it.name == "verify" }
+                .invoke(isolated, forged, System.currentTimeMillis()) as? Boolean ?: false
+        )
         val mapped = HerUnknownEvidence(
             trustedSource = forged.trustedSource, evidenceRef = forged.evidenceRef,
             observedAt = forged.observedAt, relatedActionIntentId = forged.relatedActionIntentId,

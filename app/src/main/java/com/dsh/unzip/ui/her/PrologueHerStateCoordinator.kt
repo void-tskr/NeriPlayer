@@ -6,6 +6,15 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
+
+internal suspend fun invokeRuntimeSuspend(runtime: Any, methodName: String, vararg args: Any?): Any? =
+    suspendCoroutineUninterceptedOrReturn { continuation ->
+        val method = runtime.javaClass.methods.firstOrNull {
+            it.name == methodName && it.parameterTypes.size == args.size + 1
+        } ?: return@suspendCoroutineUninterceptedOrReturn null
+        method.invoke(runtime, *args, continuation)
+    }
 
 internal data class HerRestoreFenceMarker(
     val restoreId: String = "",
@@ -100,10 +109,10 @@ internal class PrologueHerStateCoordinator(
          * the exact bootstrap class is reflection-loaded from the runtimeOnly trust
          * artifact. Restore rotates the runtime, replacing its in-memory key/epoch.
          */
-        @Volatile private var productionRuntime: moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? = null
+        @Volatile private var productionRuntime: Any? = null
         @Volatile private var productionRuntimeInitialized: Boolean = false
 
-        private fun createProductionRuntime(): moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? =
+        private fun createProductionRuntime(): Any? =
             runCatching {
                 val bootstrapClass = listOf(
                     "moe", "ouom", "neriplayer", "receipt", "trust", "TrustedReceiptRuntimeBootstrap"
@@ -113,7 +122,7 @@ internal class PrologueHerStateCoordinator(
                     "create",
                     moe.ouom.neriplayer.receipt.HerTicketRedeemPort::class.java
                 )
-                method.invoke(null, productionPort) as? moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime
+                method.invoke(null, productionPort)
             }.getOrNull()
 
         @Synchronized
@@ -123,7 +132,7 @@ internal class PrologueHerStateCoordinator(
             productionRuntimeInitialized = true
         }
 
-        private fun currentProductionRuntime(): moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime? {
+        private fun currentProductionRuntime(): Any? {
             productionRuntime?.let { return it }
             return synchronized(this) {
                 productionRuntime?.let { return@synchronized it }
@@ -141,21 +150,30 @@ internal class PrologueHerStateCoordinator(
             now: Long
         ): Boolean {
             val runtime = currentProductionRuntime() ?: return false
-            return runCatching { runtime.verify(evidence, now) }.getOrDefault(false)
+            return runCatching {
+                val method = runtime.javaClass.methods.firstOrNull {
+                    it.name == "verify" && it.parameterTypes.size == 2
+                } ?: return@runCatching false
+                method.invoke(runtime, evidence, now) as? Boolean ?: false
+            }.getOrDefault(false)
         }
 
         internal suspend fun dispatchProductionQq(
             ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
         ): Boolean {
             val runtime = currentProductionRuntime() ?: return false
-            return runCatching { runtime.dispatchQq(ticket) }.getOrDefault(false)
+            return runCatching {
+                invokeRuntimeSuspend(runtime, "dispatchQq", ticket) as? Boolean ?: false
+            }.getOrDefault(false)
         }
 
         internal suspend fun dispatchProductionLocal(
             ticket: moe.ouom.neriplayer.receipt.HerDispatchTicket
         ): Boolean {
             val runtime = currentProductionRuntime() ?: return false
-            return runCatching { runtime.dispatchLocal(ticket) }.getOrDefault(false)
+            return runCatching {
+                invokeRuntimeSuspend(runtime, "dispatchLocal", ticket) as? Boolean ?: false
+            }.getOrDefault(false)
         }
     }
 
@@ -4472,7 +4490,10 @@ internal class PrologueHerStateCoordinator(
         marker = epochMarker
         // Host journal epoch fence is durable before any new State epoch commit.
         val fenceRuntime = currentProductionRuntime()
-        if (fenceRuntime == null || !runCatching { fenceRuntime.recordEpochFence(nextEpoch) }.getOrDefault(false)) {
+        if (fenceRuntime == null || !runCatching {
+                invokeRuntimeSuspend(fenceRuntime, "recordEpochFence", nextEpoch) as? Boolean ?: false
+            }.getOrDefault(false)
+        ) {
             return@withLock HerStateCommitResult.PersistFailed(
                 IllegalStateException("host_epoch_fence_failed")
             )
@@ -4534,7 +4555,10 @@ internal class PrologueHerStateCoordinator(
             identity = current.identity.copy(globalEpoch = nextEpoch)
         )
         val fenceRuntime = currentProductionRuntime()
-        if (fenceRuntime == null || !runCatching { fenceRuntime.recordEpochFence(nextEpoch) }.getOrDefault(false)) {
+        if (fenceRuntime == null || !runCatching {
+                invokeRuntimeSuspend(fenceRuntime, "recordEpochFence", nextEpoch) as? Boolean ?: false
+            }.getOrDefault(false)
+        ) {
             return@withLock HerStateCommitResult.PersistFailed(
                 IllegalStateException("host_epoch_fence_failed")
             )

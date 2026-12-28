@@ -72,13 +72,3 @@ interface HerTicketRedeemPort {
     ): Boolean
 }
 
-interface HerTrustedReceiptRuntime {
-    /** Verify a signed production receipt without exposing signer/key material. */
-    fun verify(evidence: HerReceiptEvidence?, now: Long): Boolean
-    /** Persist the Host journal epoch fence before a Restore State commit. */
-    suspend fun recordEpochFence(epoch: Long): Boolean = true
-    /** Trust module performs the real QQ transport internally and completes through its fixed port. */
-    suspend fun dispatchQq(ticket: HerDispatchTicket): Boolean
-    /** Trust module performs the real LocalHost notification internally and completes through its fixed port. */
-    suspend fun dispatchLocal(ticket: HerDispatchTicket): Boolean
-}

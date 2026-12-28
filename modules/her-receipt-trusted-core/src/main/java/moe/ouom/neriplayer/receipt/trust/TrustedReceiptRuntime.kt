@@ -24,7 +24,6 @@ import moe.ouom.neriplayer.receipt.HerDispatchTicket
 import moe.ouom.neriplayer.receipt.HerReceiptEvidence
 import moe.ouom.neriplayer.receipt.HerReceiptOutcome
 import moe.ouom.neriplayer.receipt.HerTicketRedeemPort
-import moe.ouom.neriplayer.receipt.HerTrustedReceiptRuntime
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceOperation
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceOutcome
 import moe.ouom.neriplayer.receipt.core.internal.evidence.HerEvidenceReasonCode
@@ -67,7 +66,7 @@ class TrustedReceiptRuntime internal constructor(
         .callTimeout(30, TimeUnit.SECONDS).build(),
     private val port: HerTicketRedeemPort,
     private val notificationSink: ((HerDispatchBinding) -> Boolean)? = null
-) : HerTrustedReceiptRuntime {
+) {
     private val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
     private val keyEpoch: Long = 1L
     private val hostJournal = createHostJournal()
@@ -86,7 +85,7 @@ class TrustedReceiptRuntime internal constructor(
         val resultCode: Int? = null
     )
 
-    override fun verify(evidence: HerReceiptEvidence?, now: Long): Boolean {
+    fun verify(evidence: HerReceiptEvidence?, now: Long): Boolean {
         if (evidence == null) return false
         val adapterId = evidence.receiptAdapterId ?: return false
         if (adapterId !in activeAdapters) return false
@@ -117,7 +116,7 @@ class TrustedReceiptRuntime internal constructor(
         return true
     }
 
-    override suspend fun recordEpochFence(epoch: Long): Boolean {
+    suspend fun recordEpochFence(epoch: Long): Boolean {
         val record = moe.ouom.neriplayer.receipt.core.internal.host.HerHostLifecycleRecord(
             event = "EPOCH_FENCE",
             ticketIdHash = "epoch-fence",
@@ -129,7 +128,7 @@ class TrustedReceiptRuntime internal constructor(
         return hostJournal.appendLifecycle(record).isSuccess
     }
 
-    override suspend fun dispatchQq(ticket: HerDispatchTicket): Boolean {
+    suspend fun dispatchQq(ticket: HerDispatchTicket): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
         val attempt = attemptIdFor(ticket.dispatchAttemptId, QQ_ADAPTER, binding)
         val hostStart = startHost(attempt, QQ_ADAPTER, binding)
@@ -380,7 +379,7 @@ class TrustedReceiptRuntime internal constructor(
             "${binding.replyToMsgId.orEmpty()}|${binding.content}"
     )
 
-    override suspend fun dispatchLocal(ticket: HerDispatchTicket): Boolean {
+    suspend fun dispatchLocal(ticket: HerDispatchTicket): Boolean {
         val binding = port.redeemDispatch(ticket) ?: return false
         currentCoroutineContext().ensureActive()
         val attempt = attemptIdFor(ticket.dispatchAttemptId, LOCAL_ADAPTER, binding)
@@ -768,7 +767,7 @@ class TrustedReceiptRuntime internal constructor(
 class TrustedReceiptRuntimeBootstrap private constructor() {
     companion object {
         @JvmStatic
-        fun create(port: HerTicketRedeemPort): HerTrustedReceiptRuntime =
+        fun create(port: HerTicketRedeemPort): Any =
             TrustedReceiptRuntime(port = port)
     }
 }
