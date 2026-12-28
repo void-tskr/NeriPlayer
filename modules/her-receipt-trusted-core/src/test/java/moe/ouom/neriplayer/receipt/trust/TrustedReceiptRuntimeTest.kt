@@ -436,6 +436,10 @@ class TrustedReceiptRuntimeTest {
         try {
             val first = TrustedReceiptRuntime(port = Port(localBinding()), notificationSink = { true })
             assertTrue(first.recordEpochFence(2L))
+            assertTrue(
+                "epoch fence must retain old lifecycle audit records",
+                journal.readSnapshot().getOrThrow().lifecycleCount >= 3
+            )
             val port = Port(localBinding())
             val second = TrustedReceiptRuntime(port = port, notificationSink = { true })
             val ticket = object : HerDispatchTicket {
