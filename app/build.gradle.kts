@@ -483,6 +483,7 @@ dependencies {
     }
     implementation(project(":her-receipt-app-api"))
     runtimeOnly(project(":her-receipt-trusted-core"))
+    testRuntimeOnly(project(":her-receipt-trusted-core"))
     implementation(project(":ksp-annotations"))
     implementation(libs.androidx.profileinstaller)
     baselineProfile(project(":baselineprofile"))
