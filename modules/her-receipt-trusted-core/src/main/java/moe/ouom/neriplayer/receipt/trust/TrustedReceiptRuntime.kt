@@ -35,6 +35,7 @@ import moe.ouom.neriplayer.receipt.core.internal.evidence.HerReceiptEvidenceV2
 import moe.ouom.neriplayer.receipt.core.internal.host.HerExecutionCapability
 import moe.ouom.neriplayer.receipt.core.internal.host.HerFileHostJournal
 import moe.ouom.neriplayer.receipt.core.internal.host.HerHostJournal
+import moe.ouom.neriplayer.receipt.core.internal.host.HerHostJournalReplay
 import moe.ouom.neriplayer.receipt.core.internal.host.HerHostAttachResult
 import moe.ouom.neriplayer.receipt.core.internal.host.HerHostBeginResult
 import moe.ouom.neriplayer.receipt.core.internal.host.HerHostDispatchBinding
