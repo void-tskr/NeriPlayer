@@ -95,7 +95,12 @@ internal data class HerHostLifecycleRecord(
     val dispatchAttemptId: String,
     val bindingFingerprint: String,
     val reason: String = "",
-    val recordedAt: Long
+    val recordedAt: Long,
+    val actionIntentId: String = "",
+    val outboxId: String = "",
+    val targetId: String = "",
+    val scopeId: String = "",
+    val dispatchRevision: Long = 0L
 )
 
 internal data class HerHostJournalReplay(
@@ -492,7 +497,12 @@ internal class HerHostTicketRegistry(
         dispatchAttemptId = ticket.binding.dispatchAttemptId,
         bindingFingerprint = ticket.binding.requestFingerprint.joinToString("") { "%02x".format(it) },
         reason = reason,
-        recordedAt = now
+        recordedAt = now,
+        actionIntentId = ticket.binding.actionIntentId,
+        outboxId = ticket.binding.outboxId.orEmpty(),
+        targetId = ticket.binding.targetId,
+        scopeId = ticket.binding.scopeId,
+        dispatchRevision = ticket.binding.authorizedRevision
     )
 
     private fun recoveryRecord(rec: Record, reason: String, digest: String?, now: Long) =

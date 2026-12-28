@@ -74,7 +74,7 @@ class TrustedReceiptRuntime internal constructor(
     private var hostReplayChecked = false
     private var hostReplayFailed = false
     private var hostReplayBlockAll = false
-    private var hostReplayUnresolvedFingerprints: Set<String> = emptySet()
+    private var hostReplayRequirements: List<HostReplayRequirement> = emptyList()
     private data class HostStart(val ticket: HerHostTicket, val capability: HerExecutionCapability)
     private data class QqResult(
         val outcome: HerReceiptOutcome,
@@ -211,9 +211,19 @@ class TrustedReceiptRuntime internal constructor(
         return completed
     }
 
+    private data class HostReplayRequirement(
+        val attemptId: String,
+        val fingerprint: String,
+        val actionIntentId: String,
+        val outboxId: String,
+        val targetId: String,
+        val scopeId: String,
+        val dispatchRevision: Long
+    )
+
     private data class HostReplayAnalysis(
         val blockAll: Boolean = false,
-        val unresolvedFingerprints: Set<String> = emptySet(),
+        val unresolved: List<HostReplayRequirement> = emptyList(),
         val corrupt: Boolean = false
     )
 
@@ -221,8 +231,22 @@ class TrustedReceiptRuntime internal constructor(
         val lastFenceAt = replay.lifecycles
             .filter { it.event == "EPOCH_FENCE" }
             .maxOfOrNull { it.recordedAt } ?: Long.MIN_VALUE
-        val states = LinkedHashMap<String, Pair<String, String>>()
+        data class Attempt(
+            val state: String,
+            val fingerprint: String,
+            val actionIntentId: String,
+            val outboxId: String,
+            val targetId: String,
+            val scopeId: String,
+            val dispatchRevision: Long,
+            val attemptId: String
+        )
+        val states = LinkedHashMap<String, Attempt>()
         fun key(ticketHash: String, attempt: String) = "$ticketHash\u0000$attempt"
+        fun attempt(event: HerHostLifecycleRecord, state: String) = Attempt(
+            state, event.bindingFingerprint, event.actionIntentId, event.outboxId,
+            event.targetId, event.scopeId, event.dispatchRevision, event.dispatchAttemptId
+        )
         for (event in replay.lifecycles) {
             if (event.event == "EPOCH_FENCE") continue
             if (event.recordedAt <= lastFenceAt) continue
@@ -231,47 +255,56 @@ class TrustedReceiptRuntime internal constructor(
             when (event.event) {
                 "ISSUED" -> {
                     if (current != null) return HostReplayAnalysis(corrupt = true)
-                    states[k] = "ISSUED" to event.bindingFingerprint
+                    states[k] = attempt(event, "ISSUED")
                 }
                 "REDEEMED" -> {
-                    if (current?.first != "ISSUED") return HostReplayAnalysis(corrupt = true)
-                    states[k] = "REDEEMED" to event.bindingFingerprint
+                    if (current?.state != "ISSUED") return HostReplayAnalysis(corrupt = true)
+                    states[k] = attempt(event, "REDEEMED")
                 }
                 "SETTLED" -> {
-                    if (current?.first != "REDEEMED") return HostReplayAnalysis(corrupt = true)
-                    states[k] = "SETTLED" to event.bindingFingerprint
+                    if (current?.state != "REDEEMED") return HostReplayAnalysis(corrupt = true)
+                    states[k] = attempt(event, "SETTLED")
                 }
                 else -> return HostReplayAnalysis(corrupt = true)
             }
         }
-        val unresolved = mutableSetOf<String>()
+        val unresolved = mutableListOf<HostReplayRequirement>()
         var blockAll = false
+        fun add(state: Attempt) {
+            if (state.fingerprint.isBlank() && state.actionIntentId.isBlank()) {
+                blockAll = true
+            } else {
+                unresolved += HostReplayRequirement(
+                    state.attemptId, state.fingerprint, state.actionIntentId, state.outboxId,
+                    state.targetId, state.scopeId, state.dispatchRevision
+                )
+            }
+        }
         for ((_, state) in states) {
             // ISSUED without REDEEMED never crossed the transport boundary and may be expired.
-            if (state.first != "REDEEMED") continue
-            if (state.second.isBlank()) blockAll = true else unresolved += state.second
+            if (state.state != "REDEEMED") continue
+            add(state)
         }
         for (observation in replay.observations) {
             if (observation.recordedAt <= lastFenceAt) continue
             val k = key(observation.ticketIdHash, observation.dispatchAttemptId)
             val state = states[k]
-            if (state?.first == "SETTLED") continue
-            if (state == null || state.first == "ISSUED") {
-                // Legacy journal or an impossible observation without a redeemed attempt: fail closed.
+            if (state?.state == "SETTLED") continue
+            if (state == null || state.state == "ISSUED") {
                 blockAll = true
-            } else if (state.first != "SETTLED") {
-                if (state.second.isBlank()) blockAll = true else unresolved += state.second
+            } else if (state.state != "SETTLED") {
+                add(state)
             }
         }
         for (recovery in replay.recoveries) {
             if (recovery.recordedAt <= lastFenceAt) continue
             val k = key(recovery.ticketIdHash, recovery.dispatchAttemptId)
             val state = states[k]
-            if (state?.first == "SETTLED") continue
-            if (state == null || state.first == "ISSUED") {
+            if (state?.state == "SETTLED") continue
+            if (state == null || state.state == "ISSUED") {
                 blockAll = true
-            } else if (state.first != "SETTLED") {
-                if (state.second.isBlank()) blockAll = true else unresolved += state.second
+            } else if (state.state != "SETTLED") {
+                add(state)
             }
         }
         return HostReplayAnalysis(blockAll, unresolved)
@@ -295,7 +328,7 @@ class TrustedReceiptRuntime internal constructor(
             return false
         }
         hostReplayBlockAll = analysis.blockAll
-        hostReplayUnresolvedFingerprints = analysis.unresolvedFingerprints
+        hostReplayRequirements = analysis.unresolved
         return true
     }
 
@@ -326,7 +359,18 @@ class TrustedReceiptRuntime internal constructor(
             requestFingerprint = requestFingerprint(binding)
         )
         val fingerprint = hostBinding.requestFingerprint.joinToString("") { "%02x".format(it) }
-        if (hostReplayBlockAll || hostReplayUnresolvedFingerprints.contains(fingerprint)) {
+        val blockedByIdentity = hostReplayRequirements.any { req ->
+            if (req.actionIntentId.isNotBlank()) {
+                req.actionIntentId == hostBinding.actionIntentId &&
+                    req.outboxId == hostBinding.outboxId.orEmpty() &&
+                    req.targetId == hostBinding.targetId &&
+                    req.scopeId == hostBinding.scopeId &&
+                    req.dispatchRevision == hostBinding.authorizedRevision
+            } else {
+                req.fingerprint == fingerprint
+            }
+        }
+        if (hostReplayBlockAll || blockedByIdentity) {
             return null
         }
         val issued = hostRegistry.issue(hostBinding) as? HerHostIssueResult.Issued ?: return null

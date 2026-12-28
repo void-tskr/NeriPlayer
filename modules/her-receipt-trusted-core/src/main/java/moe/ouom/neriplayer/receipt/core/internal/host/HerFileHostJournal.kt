@@ -125,8 +125,14 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
                     val bindingFingerprint = readString(record)
                     val reason = readString(record)
                     val recordedAt = record.readLong()
+                    val actionIntentId = readString(record)
+                    val outboxId = readString(record)
+                    val targetId = readString(record)
+                    val scopeId = readString(record)
+                    val dispatchRevision = record.readLong()
                     lifecycles += HerHostLifecycleRecord(
-                        event, ticketHash, attempt, bindingFingerprint, reason, recordedAt
+                        event, ticketHash, attempt, bindingFingerprint, reason, recordedAt,
+                        actionIntentId, outboxId, targetId, scopeId, dispatchRevision
                     )
                 }
                 else -> error("unknown journal frame type $type")
@@ -214,5 +220,10 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
             data.writeStringValue(record.bindingFingerprint)
             data.writeStringValue(record.reason)
             data.writeLong(record.recordedAt)
+            data.writeStringValue(record.actionIntentId)
+            data.writeStringValue(record.outboxId)
+            data.writeStringValue(record.targetId)
+            data.writeStringValue(record.scopeId)
+            data.writeLong(record.dispatchRevision)
         }
 }
