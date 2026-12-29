@@ -255,10 +255,10 @@ class HerTrustedHostCoreTest {
         val (ticket, capability) = issuedAndRedeemed()
         now += 100L
         registry.attachObservation(capability, observation())
-        val secondTicket = issuedAndRedeemed().first
+        val secondTicket = (registry.issue(binding("B".repeat(43))) as HerHostIssueResult.Issued).ticket
         val secondCapability = (registry.redeem(secondTicket.ticketId) as HerHostRedeemResult.Redeemed).capability
-        registry.attachObservation(secondCapability, observation(id = "m1"))
-        assertTrue(registry.attachObservation(secondCapability, observation(id = "m2")) is HerHostAttachResult.ConflictRecovery)
+        registry.attachObservation(secondCapability, observation("B".repeat(43), id = "m1"))
+        assertTrue(registry.attachObservation(secondCapability, observation("B".repeat(43), id = "m2")) is HerHostAttachResult.ConflictRecovery)
         registry.beginCompleting(ticket.ticketId)
         now += 10_000_000L
         registry.cleanupExpired()
