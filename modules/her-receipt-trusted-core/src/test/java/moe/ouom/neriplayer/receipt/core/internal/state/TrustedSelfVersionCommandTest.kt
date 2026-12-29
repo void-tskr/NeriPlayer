@@ -89,4 +89,25 @@ class TrustedSelfVersionCommandTest {
         )
         assertEquals(HER_PROVENANCE_UNKNOWN, authority.snapshot().selfVersions.last().provenanceStatus)
     }
+    @Test
+    fun `reflection stores valid sources and runs inner world reflect`() = runTest {
+        val access = TrustedAccessRegistry(clock = { 1_000L })
+        val authority = TrustedStateAuthority(
+            initialState = state(),
+            store = HerTrustedStateStore(FakeFs()),
+            access = access,
+            encode = { Gson().toJson(it).toByteArray() },
+            decode = { runCatching { Gson().fromJson(String(it), HerState::class.java) }.getOrNull() },
+            clock = { 9_000L }
+        )
+        val writer = access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.write")))!!
+        val result = authority.recordReflection(writer, 1_000L, 2_000L, "  reflect  ", listOf("mem-1", "mem-2"), listOf("ev-1", "ev-2"), 0L)
+        assertTrue(result is HerStateAuthorityResult.Committed)
+        val reflection = authority.snapshot().reflections.single()
+        assertEquals("reflect", reflection.content)
+        assertEquals(listOf("mem-1"), reflection.sourceMemoryIds)
+        assertEquals(listOf("ev-1"), reflection.sourceEventIds)
+        assertEquals(com.dsh.unzip.ui.her.HER_PROVENANCE_APPROXIMATE, reflection.provenanceStatus)
+    }
+
 }

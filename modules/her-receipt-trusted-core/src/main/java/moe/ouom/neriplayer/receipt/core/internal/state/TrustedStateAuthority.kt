@@ -23,7 +23,9 @@ import com.dsh.unzip.ui.her.HerMemory
 import com.dsh.unzip.ui.her.HerPersona
 import com.dsh.unzip.ui.her.HerSourceMessageRef
 import com.dsh.unzip.ui.her.newHerId
+import com.dsh.unzip.ui.her.HerReflection
 import com.dsh.unzip.ui.her.HerSelfVersion
+import moe.ouom.neriplayer.receipt.core.internal.innerworld.PrologueHerInnerWorld
 import com.dsh.unzip.ui.her.HerSettings
 import com.dsh.unzip.ui.her.HerState
 import com.dsh.unzip.ui.her.memoryContentHash
@@ -458,6 +460,54 @@ internal class TrustedStateAuthority(
                 provenanceStatus = if (hasEvidence) HER_PROVENANCE_APPROXIMATE else HER_PROVENANCE_UNKNOWN
             )
             current.copy(selfVersions = current.selfVersions + selfVersion)
+        }
+    }
+
+    suspend fun recordReflection(
+        handle: HerAccessHandle,
+        periodStart: Long,
+        periodEnd: Long,
+        content: String,
+        sourceMemoryIds: List<String>,
+        sourceEventIds: List<String>,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult {
+        val scopeId = access.scopeIdOf(handle) ?: return HerStateAuthorityResult.Denied("missing_scope")
+        return commit(handle, expectedRevision, "state.write") { current ->
+            if (!isPrivateScope(current, scopeId)) throw Rejection("private_scope_required")
+            val text = content.trim()
+            if (text.isBlank()) throw Rejection("reflection_content_blank")
+            val validMemories = current.memories.filter {
+                it.id in sourceMemoryIds && it.scopeId == scopeId &&
+                    it.revokedAt == null && it.supersededBy.isNullOrBlank()
+            }
+            val validEvents = current.events.filter {
+                it.id in sourceEventIds && it.scopeId == scopeId
+            }
+            if (validMemories.isEmpty() && validEvents.isEmpty()) return@commit current
+            val channelIds = (
+                validMemories.flatMap { memory ->
+                    listOf(memory.sourceChannelId) + memory.sources.map { it.channelId }
+                } + validEvents.flatMap { event ->
+                    listOf(event.sourceChannelId) + event.sources.map { it.channelId }
+                }
+            ).filter { it.isNotBlank() }.distinct()
+            val reflection = HerReflection(
+                periodStart = periodStart,
+                periodEnd = periodEnd,
+                content = text,
+                sourceMemoryIds = validMemories.map { it.id },
+                sourceEventIds = validEvents.map { it.id },
+                createdAt = clock(),
+                scopeId = scopeId,
+                sourceChannelIds = channelIds,
+                provenanceStatus = HER_PROVENANCE_APPROXIMATE
+            )
+            val withReflection = current.copy(reflections = (current.reflections + reflection).takeLast(30))
+            PrologueHerInnerWorld.reflect(
+                withReflection, scopeId, text, validMemories.map { it.id }, validEvents.map { it.id },
+                clock(), reflection.id
+            ).first
         }
     }
 

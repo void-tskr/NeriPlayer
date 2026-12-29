@@ -137,6 +137,7 @@ data class RecordHerReflection(
     val periodEnd: Long,
     val content: String,
     val sourceMemoryIds: List<String> = emptyList(),
+    val sourceEventIds: List<String> = emptyList(),
     override val expectedRevision: Long? = null
 ) : HerReceiptCommand
 
