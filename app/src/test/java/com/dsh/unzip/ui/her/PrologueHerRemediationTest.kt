@@ -1784,7 +1784,7 @@ class PrologueHerRemediationTest {
         var decideCalls = 0
         var generateCalls = 0
         val app = RuntimeEnvironment.getApplication()
-        val response = """{"send":true,"reason":"等你忙完再联系","delayMinutes":1,"content":"忙完了吗？"}"""
+        val response = """{"send":true,"reason":"等你忙完再联系","delayMinutes":2,"content":"忙完了吗？"}"""
         PrologueHerMotivationRuntime.runModelAndLocal(
             coordinator = coordinator,
             access = access,
@@ -1797,7 +1797,7 @@ class PrologueHerRemediationTest {
         var state = snapshot(coordinator)
         val firstAction = state.behavior.intents.values.single { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE }
         assertEquals(HER_ACTION_STATUS_SCHEDULED, firstAction.status)
-        assertEquals(base + 1_000L + 60_000L, firstAction.dueAt)
+        assertEquals(base + 1_000L + 120_000L, firstAction.dueAt)
         assertEquals("忙完了吗？", firstAction.generatedContent)
         assertEquals(1, decideCalls)
         assertEquals(0, generateCalls)
