@@ -252,11 +252,30 @@ internal object PrologueHerMotivationRuntime {
             .joinToString("\n") { "- " + it.proposition.take(200) + "（强度 " + String.format(Locale.US, "%.2f", it.intensity) + "）" }
             .ifBlank { "（暂无活跃动机）" }
         val currentTime = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(now))
+        val mood = state.dynamicState.mood
+        val relation = state.dynamicState.relationship
+        val settings = state.settings
+        val scopeState = state.behavior.scopes[scopeId]
+        val globalBudget = state.behavior.roleGlobalOutreachBudget
+        val localBudget = scopeState?.scheduler?.localNotificationBudget
+        val qqBudget = scopeState?.scheduler?.qqPrivateBudget
+        val remainingGlobal = (settings.globalDailyLimit - globalBudget.globalOutreachCountToday -
+            globalBudget.globalReservedCountToday).coerceAtLeast(0)
+        val localLimit = settings.localNotificationDailyLimit
+        val qqLimit = settings.qqPrivateDailyLimit
+        val remainingLocal = (localLimit - (localBudget?.outreachCountToday ?: 0) -
+            (localBudget?.reservedCountToday ?: 0)).coerceAtLeast(0)
+        val remainingQq = (qqLimit - (qqBudget?.outreachCountToday ?: 0) -
+            (qqBudget?.reservedCountToday ?: 0)).coerceAtLeast(0)
         return buildString {
             appendLine("你是${persona.name.ifBlank { "她" }}。")
             appendLine("身份：${persona.identity.ifBlank { "（未设置）" }}；性格：${persona.personality.ifBlank { "（未设置）" }}；说话风格：${persona.style.ifBlank { "（未设置）" }}")
-            appendLine("关系设定：${persona.relationship.ifBlank { persona.relationshipPrinciples.ifBlank { "（未设置）" } }}")
+            appendLine("关系设定：${persona.relationship.ifBlank { "（未设置）" }}；关系原则：${persona.relationshipPrinciples.ifBlank { "（未设置）" }}")
+            appendLine("当前心情：${HerMoodLabels[mood.name] ?: mood.name}（${mood.name}，强度 ${mood.intensity}，耐心 ${mood.patience}）")
+            appendLine("当前关系状态：熟悉度 ${relation.familiarity}，信任 ${relation.trust}，亲近度 ${relation.closeness}")
             appendLine("当前时间：$currentTime；当前状态：${state.characterBody.sleep.mode}。")
+            appendLine("主动消息配置：本地主动提醒=${settings.activeEnabled}；QQ 主动消息=${settings.qq.enabled && settings.qq.activeEnabled}；行为总开关=${settings.behaviorEnabled}；安静时段=${settings.activeQuietStart}-${settings.activeQuietEnd}；本地每日上限=$localLimit，QQ 每日上限=$qqLimit，角色每日上限=${settings.globalDailyLimit}，生成配额=${settings.behaviorDailyGenerationLimit}；默认冷却分钟：本地=${settings.localNotificationCooldownMinutes ?: "未设置"}，QQ=${settings.qqPrivateCooldownMinutes ?: "未设置"}；本 Scope 拒绝主动=${scopeState?.policyOutreachOptOut == true}")
+            appendLine("当前预算/冷却：角色今日已用 ${globalBudget.globalOutreachCountToday}/${globalBudget.globalDailyLimit}（剩余 $remainingGlobal），预占 ${globalBudget.globalReservedCountToday}，全局冷却至 ${globalBudget.globalCooldownUntil ?: "无"}；本地今日已用 ${localBudget?.outreachCountToday ?: 0}/$localLimit（剩余 $remainingLocal），预占 ${localBudget?.reservedCountToday ?: 0}，冷却至 ${localBudget?.cooldownUntil ?: "无"}；QQ 今日已用 ${qqBudget?.outreachCountToday ?: 0}/$qqLimit（剩余 $remainingQq），预占 ${qqBudget?.reservedCountToday ?: 0}，冷却至 ${qqBudget?.cooldownUntil ?: "无"}。安静时段内不应主动联系。")
             appendLine("当前内在牵引（desire）：\n$desires")
             appendLine("已确认记忆：\n$memories")
             appendLine("最近对话：\n$recent")

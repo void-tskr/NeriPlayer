@@ -1749,7 +1749,9 @@ class PrologueHerRemediationTest {
     }
 
     @Test
-    fun `ai outreach send reuses existing action generation submission and local dispatch`() = runTest {
+    fun `ai outreach send reuses existing action generation submission and LocalHost dispatch`() = runTest {
+        // This test exercises only the LocalHost notification branch.
+        // Real QQ delivery remains the existing production path and is not exercised here.
         val (coordinator, access) = readyCoordinator()
         var decideCalls = 0
         var generateCalls = 0
@@ -1835,6 +1837,42 @@ class PrologueHerRemediationTest {
         assertEquals(1, decideCalls)
         assertEquals(0, generateCalls)
         assertEquals(1, state.behavior.roleGlobalOutreachBudget.globalOutreachCountToday)
+    }
+
+    @Test
+    fun `decision prompt includes mood relationship proactive settings and budget context`() = runTest {
+        val (coordinator, access) = readyCoordinator()
+        val baseState = snapshot(coordinator)
+        val state = baseState.copy(
+            dynamicState = baseState.dynamicState.copy(
+                mood = HerMood(name = "happy", intensity = 72, patience = 44),
+                relationship = HerRelationship(familiarity = 61, trust = 73, closeness = 55)
+            ),
+            settings = baseState.settings.copy(
+                activeEnabled = true,
+                behaviorEnabled = true,
+                activeQuietStart = 0,
+                activeQuietEnd = 0,
+                localNotificationDailyLimit = 3,
+                qqPrivateDailyLimit = 4,
+                globalDailyLimit = 5,
+                localNotificationCooldownMinutes = 20,
+                qqPrivateCooldownMinutes = 30
+            )
+        )
+        val prompt = PrologueHerMotivationRuntime.buildDecisionPrompt(state, access, base + 1_000L)
+        assertTrue(prompt.contains("当前心情：开心"))
+        assertTrue(prompt.contains("强度 72"))
+        assertTrue(prompt.contains("熟悉度 61"))
+        assertTrue(prompt.contains("信任 73"))
+        assertTrue(prompt.contains("亲近度 55"))
+        assertTrue(prompt.contains("主动消息配置："))
+        assertTrue(prompt.contains("本地每日上限=3"))
+        assertTrue(prompt.contains("QQ 每日上限=4"))
+        assertTrue(prompt.contains("角色每日上限=5"))
+        assertTrue(prompt.contains("默认冷却分钟：本地=20"))
+        assertTrue(prompt.contains("当前预算/冷却："))
+        assertTrue(prompt.contains("全局冷却至"))
     }
 
 }
