@@ -1,6 +1,7 @@
 package moe.ouom.neriplayer.receipt.core.internal.motivation
 
 import com.dsh.unzip.ui.her.*
+import moe.ouom.neriplayer.receipt.core.internal.innerworld.PrologueHerCognition
 
 /** Deterministic normalization for 1.8 character body, motivation and behavior state. */
 internal object PrologueHerMotivationNormalize {
