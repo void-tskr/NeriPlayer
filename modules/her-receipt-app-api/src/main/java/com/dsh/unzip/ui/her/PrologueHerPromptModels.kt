@@ -4,3 +4,4 @@ public data class HerPromptMessage(
     val role: String,
     val content: String,
     val images: List<String> = emptyList()
+)
