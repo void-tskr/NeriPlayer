@@ -81,7 +81,8 @@ class TrustedMemoryCommandsTest {
         assertTrue(revoked is HerStateAuthorityResult.Committed)
         val memory = authority.snapshot().memories.single()
         assertEquals(HER_MEMORY_LIFECYCLE_REVOKED, memory.lifecycle)
-        assertEquals("wrong", memory.revokeReason)
+        assertEquals(5_000L, memory.revokedAt)
+        assertEquals("wrong", authority.snapshot().memoryRevisions.last().reason)
     }
 
     @Test
