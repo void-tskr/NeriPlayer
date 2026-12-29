@@ -20,3 +20,12 @@
     public *** dispatchQq(...);
     public *** dispatchLocal(...);
 }
+
+
+# Fixed safe runtime bootstrap (app-api reflection entry)
+-keep class moe.ouom.neriplayer.receipt.core.TrustedReceiptCoreBootstrap {
+    public static *** create(android.content.Context);
+}
+-keepclassmembers class moe.ouom.neriplayer.receipt.core.TrustedReceiptCoreBootstrap {
+    public static *** create(android.content.Context);
+}

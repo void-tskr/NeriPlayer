@@ -6,6 +6,16 @@ package moe.ouom.neriplayer.receipt
  */
 interface HerAccessHandle
 
+/** Role requested for a trusted-core access handle. */
+enum class HerAccessRole { BUSINESS, OWNER, SYSTEM }
+
+/** Safe access-request DTO; trusted-core decides whether role/scope/permissions are issuable. */
+data class HerAccessRequest(
+    val role: HerAccessRole,
+    val scopeId: String,
+    val permissions: Set<String> = emptySet()
+)
+
 /** Redacted read-only evidence display DTO; never participates in verification or settlement. */
 data class HerReceiptEvidenceView(
     val actionIntentId: String? = null,

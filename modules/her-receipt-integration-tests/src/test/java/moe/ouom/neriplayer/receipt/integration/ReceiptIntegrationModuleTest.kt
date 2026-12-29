@@ -10,4 +10,24 @@ class ReceiptIntegrationModuleTest {
         assertTrue(Class.forName("moe.ouom.neriplayer.receipt.HerReceiptOutcome").javaClass != null)
         assertTrue(Class.forName("moe.ouom.neriplayer.receipt.trust.TrustedReceiptRuntime").javaClass != null)
     }
+
+    @Test
+    fun `runtime access resolves trusted-core singleton and opaque handle`() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val a = moe.ouom.neriplayer.receipt.HerReceiptRuntimeAccess.get(context)
+        val b = moe.ouom.neriplayer.receipt.HerReceiptRuntimeAccess.get(context)
+        org.junit.Assert.assertSame(a, b)
+        val handle = a.acquireAccess(
+            moe.ouom.neriplayer.receipt.HerAccessRequest(
+                moe.ouom.neriplayer.receipt.HerAccessRole.BUSINESS,
+                "scope-integration",
+                setOf("state.read")
+            )
+        )
+        org.junit.Assert.assertNotNull(handle)
+        org.junit.Assert.assertTrue(b.isAccessValid(handle!!))
+        b.invalidateAllAccess()
+        org.junit.Assert.assertFalse(a.isAccessValid(handle))
+    }
+
 }
