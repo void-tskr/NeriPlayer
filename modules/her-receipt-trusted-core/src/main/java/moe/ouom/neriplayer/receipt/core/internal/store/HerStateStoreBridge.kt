@@ -37,7 +37,7 @@ internal object HerStateStoreBridge {
             .joinToString("|") { it.replace("|", "/").replace("\n", " ") }
 }
 
-private class PathStateFileSystem(
+internal class PathStateFileSystem(
     private val stateFile: File,
     private val journalFile: File
 ) : HerStateFileSystem {
