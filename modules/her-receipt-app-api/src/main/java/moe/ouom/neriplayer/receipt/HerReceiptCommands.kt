@@ -126,6 +126,9 @@ data class RecordHerSelfVersion(
     val content: String,
     val note: String,
     val sourceMemoryIds: List<String> = emptyList(),
+    val sourceEventIds: List<String> = emptyList(),
+    val sourceDiaryId: String? = null,
+    val sourceMessageIds: List<String> = emptyList(),
     override val expectedRevision: Long? = null
 ) : HerReceiptCommand
 

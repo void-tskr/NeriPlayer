@@ -23,6 +23,7 @@ import com.dsh.unzip.ui.her.HerMemory
 import com.dsh.unzip.ui.her.HerPersona
 import com.dsh.unzip.ui.her.HerSourceMessageRef
 import com.dsh.unzip.ui.her.newHerId
+import com.dsh.unzip.ui.her.HerSelfVersion
 import com.dsh.unzip.ui.her.HerSettings
 import com.dsh.unzip.ui.her.HerState
 import com.dsh.unzip.ui.her.memoryContentHash
@@ -410,6 +411,53 @@ internal class TrustedStateAuthority(
                 diaries = (current.diaries.filterNot { it.date == day && it.scopeId == scopeId } + diary)
                     .sortedByDescending { it.date }
             )
+        }
+    }
+
+    suspend fun recordSelfVersion(
+        handle: HerAccessHandle,
+        content: String,
+        note: String,
+        sourceMemoryIds: List<String>,
+        sourceEventIds: List<String>,
+        sourceDiaryId: String?,
+        sourceMessageIds: List<String>,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult {
+        val scopeId = access.scopeIdOf(handle) ?: return HerStateAuthorityResult.Denied("missing_scope")
+        return commit(handle, expectedRevision, "state.write") { current ->
+            if (!isPrivateScope(current, scopeId)) throw Rejection("private_scope_required")
+            val text = content.trim()
+            if (text.isBlank()) throw Rejection("self_content_blank")
+            val validMemories = sourceMemoryIds.filter { id ->
+                current.memories.any {
+                    it.id == id && it.scopeId == scopeId && it.revokedAt == null && it.supersededBy.isNullOrBlank()
+                }
+            }.distinct()
+            val validEvents = sourceEventIds.filter { id ->
+                current.events.any { it.id == id && it.scopeId == scopeId }
+            }.distinct()
+            val validMessages = TrustedExtractionSources.resolve(
+                sourceMessageIds,
+                current.messages.filter { it.scopeId == scopeId }
+            ).messageIds
+            val validDiaryId = sourceDiaryId?.takeIf { id ->
+                current.diaries.any { it.id == id && it.scopeId == scopeId }
+            }
+            val hasEvidence = validMemories.isNotEmpty() || validEvents.isNotEmpty() ||
+                validMessages.isNotEmpty() || validDiaryId != null
+            val selfVersion = HerSelfVersion(
+                content = text,
+                note = note.trim(),
+                createdAt = clock(),
+                scopeId = scopeId,
+                sourceMemoryIds = validMemories,
+                sourceEventIds = validEvents,
+                sourceDiaryId = validDiaryId,
+                sourceMessageIds = validMessages,
+                provenanceStatus = if (hasEvidence) HER_PROVENANCE_APPROXIMATE else HER_PROVENANCE_UNKNOWN
+            )
+            current.copy(selfVersions = current.selfVersions + selfVersion)
         }
     }
 
