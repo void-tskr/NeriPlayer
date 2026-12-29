@@ -6,6 +6,7 @@ android {
     namespace = "moe.ouom.neriplayer.receipt.integration"
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.isReturnDefaultValues = true
     }
 }
 

@@ -59,8 +59,9 @@ class TrustedAccessHandleTest {
         assertTrue(a === b)
         val handle = a.acquireAccess(HerAccessRequest(HerAccessRole.OWNER, "scope-bootstrap", setOf("state.read")))
         assertNotNull(handle)
-        assertTrue(b.isAccessValid(handle))
+        val valid = handle!!
+        assertTrue(b.isAccessValid(valid))
         b.invalidateAllAccess()
-        assertFalse(a.isAccessValid(handle))
+        assertFalse(a.isAccessValid(valid))
     }
 }
