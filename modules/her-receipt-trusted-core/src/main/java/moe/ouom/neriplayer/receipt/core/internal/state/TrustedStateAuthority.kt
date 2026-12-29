@@ -578,11 +578,8 @@ internal class TrustedStateAuthority(
     ): HerStateAuthorityResult {
         var payload: String? = null
         val result = commit(handle, expectedRevision, "state.admin") { current ->
-            val localChannelId = current.identity.channels.firstOrNull {
-                it.characterInstanceId == current.characterInstanceId && it.channelType == com.dsh.unzip.ui.her.HER_CHANNEL_LOCAL
-            }?.id
             val (next, outcome) = PrologueHerQqPairing.redeem(
-                current, localChannelId, rawContent, externalAccountId, clock()
+                current, rawContent, externalAccountId, clock()
             )
             when (outcome) {
                 is HerPairingRedeemOutcome.PendingActivation -> {
