@@ -242,4 +242,28 @@ class HerTrustedHostCoreTest {
         assertEquals(HerHostTicketState.IN_FLIGHT, registry.stateOf(ticket.ticketId))
     }
 
+    @Test
+    fun `active in flight ticket is not expired by cleanup past 120 seconds`() = runTest {
+        val (ticket, _) = issuedAndRedeemed()
+        now += 120_000L + 1L
+        registry.cleanupExpired()
+        assertEquals(HerHostTicketState.IN_FLIGHT, registry.stateOf(ticket.ticketId))
+    }
+
+    @Test
+    fun `cleanup never removes completing or recovery tickets`() = runTest {
+        val (ticket, capability) = issuedAndRedeemed()
+        now += 100L
+        registry.attachObservation(capability, observation())
+        val secondTicket = issuedAndRedeemed().first
+        val secondCapability = (registry.redeem(secondTicket.ticketId) as HerHostRedeemResult.Redeemed).capability
+        registry.attachObservation(secondCapability, observation(id = "m1"))
+        assertTrue(registry.attachObservation(secondCapability, observation(id = "m2")) is HerHostAttachResult.ConflictRecovery)
+        registry.beginCompleting(ticket.ticketId)
+        now += 10_000_000L
+        registry.cleanupExpired()
+        assertEquals(HerHostTicketState.COMPLETING, registry.stateOf(ticket.ticketId))
+        assertEquals(HerHostTicketState.RECOVERY_REQUIRED, registry.stateOf(secondTicket.ticketId))
+    }
+
 }
