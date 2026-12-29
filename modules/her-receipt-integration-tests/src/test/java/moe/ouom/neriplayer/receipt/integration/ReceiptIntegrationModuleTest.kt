@@ -62,4 +62,15 @@ class ReceiptIntegrationModuleTest {
         first.invalidateAllAccess()
     }
 
+    @Test
+    fun `fake service loader provider on test classpath is ignored by fixed bootstrap`() {
+        val loaded = java.util.ServiceLoader.load(moe.ouom.neriplayer.receipt.HerReceiptRuntimeApi::class.java).toList()
+        org.junit.Assert.assertTrue(loaded.any { it is FakeReceiptRuntimeProvider })
+        val runtime = moe.ouom.neriplayer.receipt.HerReceiptRuntimeAccess.get(
+            org.robolectric.RuntimeEnvironment.getApplication()
+        )
+        org.junit.Assert.assertFalse(runtime is FakeReceiptRuntimeProvider)
+        org.junit.Assert.assertTrue(runtime.javaClass.name.contains("TrustedReceiptCoreRuntimeApi"))
+    }
+
 }

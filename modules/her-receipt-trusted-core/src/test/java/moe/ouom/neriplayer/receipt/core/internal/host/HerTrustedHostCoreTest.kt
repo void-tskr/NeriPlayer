@@ -266,4 +266,16 @@ class HerTrustedHostCoreTest {
         assertEquals(HerHostTicketState.RECOVERY_REQUIRED, registry.stateOf(secondTicket.ticketId))
     }
 
+    @Test
+    fun `consumed capability after settlement cannot attach observation`() = runTest {
+        val (ticket, capability) = issuedAndRedeemed()
+        now += 100L
+        assertTrue(registry.attachObservation(capability, observation()) is HerHostAttachResult.Attached)
+        val lease = (registry.beginCompleting(ticket.ticketId) as HerHostBeginResult.LeaseCreated).lease
+        assertTrue(registry.applyCoordinatorResult(lease, committed = true) is HerHostSettlementResult.Completed)
+        val late = registry.attachObservation(capability, observation(id = "m2"))
+        assertTrue(late is HerHostAttachResult.Rejected)
+        assertEquals("inactive_or_forged_capability", (late as HerHostAttachResult.Rejected).reason)
+    }
+
 }
