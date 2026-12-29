@@ -282,7 +282,6 @@ class PrologueHerQqEndToEndTest {
         assertEquals(action.id, outbox.sourceActionIntentId)
         assertEquals("AI 真实 QQ 链路测试消息", outbox.content)
         assertEquals(HER_QQ_OUTBOX_STATUS_PENDING, outbox.status)
-        assertEquals(1, afterDecision.behavior.roleGlobalOutreachBudget.globalOutreachCountToday)
         assertTrue(afterDecision.qqOutbox.isNotEmpty())
 
         val service = newUnattachedService()
@@ -320,6 +319,7 @@ class PrologueHerQqEndToEndTest {
         assertEquals(HER_DELIVERY_PLATFORM_ACCEPTED, finalAction.deliveryState)
         assertEquals(HER_OUTCOME_PENDING, finalAction.outcomeState)
         assertEquals(action.id, finalOutbox.sourceActionIntentId)
+        assertEquals(1, final.behavior.roleGlobalOutreachBudget.globalOutreachCountToday)
         assertEquals(1, decideCalls)
         assertEquals(0, generateCalls)
         assertEquals(1, final.qqOutbox.size)
