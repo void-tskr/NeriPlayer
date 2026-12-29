@@ -18,8 +18,11 @@ import com.dsh.unzip.ui.her.HER_PROVENANCE_UNKNOWN
 import com.dsh.unzip.ui.her.HER_SCOPE_TYPE_PRIVATE
 import com.dsh.unzip.ui.her.HerBehaviorMigrationState
 import com.dsh.unzip.ui.her.HerBindingAudit
+import com.dsh.unzip.ui.her.HerDiary
 import com.dsh.unzip.ui.her.HerMemory
 import com.dsh.unzip.ui.her.HerPersona
+import com.dsh.unzip.ui.her.HerSourceMessageRef
+import com.dsh.unzip.ui.her.newHerId
 import com.dsh.unzip.ui.her.HerSettings
 import com.dsh.unzip.ui.her.HerState
 import com.dsh.unzip.ui.her.memoryContentHash
@@ -348,6 +351,67 @@ internal class TrustedStateAuthority(
                 it.characterInstanceId == state.characterInstanceId &&
                 it.ownerUserId == state.identity.ownerUserId
         }
+
+    suspend fun upsertDiary(
+        handle: HerAccessHandle,
+        day: String,
+        content: String,
+        sourceMessageIds: List<String>,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult {
+        val scopeId = access.scopeIdOf(handle) ?: return HerStateAuthorityResult.Denied("missing_scope")
+        return commit(handle, expectedRevision, "state.write") { current ->
+            if (!isPrivateScope(current, scopeId)) throw Rejection("private_scope_required")
+            val text = content.trim()
+            if (text.isBlank()) throw Rejection("diary_content_blank")
+            val resolved = TrustedExtractionSources.resolve(
+                sourceMessageIds,
+                current.messages.filter { it.scopeId == scopeId }
+            )
+            val existing = current.diaries.firstOrNull { it.date == day && it.scopeId == scopeId }
+            val oldDetails = existing?.sources.orEmpty().ifEmpty {
+                existing?.sourceMessageIds.orEmpty().map {
+                    HerSourceMessageRef(
+                        messageId = it,
+                        channelId = existing?.sourceChannelId.orEmpty(),
+                        conversationId = existing?.sourceConversationId.orEmpty()
+                    )
+                }
+            }
+            val mergedSources = (oldDetails + resolved.sources).distinctBy { it.messageId }
+            val mergedIds = (existing?.sourceMessageIds.orEmpty() + resolved.messageIds).distinct()
+            val channelIds = mergedSources.map { it.channelId }.filter { it.isNotBlank() }.distinct()
+            val conversationIds = mergedSources.map { it.conversationId }.filter { it.isNotBlank() }.distinct()
+            val channelId = when {
+                channelIds.size == 1 -> channelIds.single()
+                channelIds.isEmpty() -> existing?.sourceChannelId.orEmpty()
+                else -> ""
+            }
+            val conversationId = when {
+                conversationIds.size == 1 -> conversationIds.single()
+                conversationIds.isEmpty() -> existing?.sourceConversationId.orEmpty()
+                else -> ""
+            }
+            val now = clock()
+            val diary = HerDiary(
+                id = existing?.id ?: newHerId("diary"),
+                date = day,
+                content = text,
+                createdAt = existing?.createdAt ?: now,
+                updatedAt = now,
+                scopeId = scopeId,
+                sourceMessageIds = mergedIds,
+                sources = mergedSources,
+                sourceChannelId = channelId,
+                sourceConversationId = conversationId,
+                provenanceStatus = if (mergedIds.isNotEmpty()) HER_PROVENANCE_APPROXIMATE else HER_PROVENANCE_UNKNOWN
+            )
+            current.copy(
+                diaries = (current.diaries.filterNot { it.date == day && it.scopeId == scopeId } + diary)
+                    .sortedByDescending { it.date }
+            )
+        }
+    }
 
     private suspend fun commit(
         handle: HerAccessHandle,

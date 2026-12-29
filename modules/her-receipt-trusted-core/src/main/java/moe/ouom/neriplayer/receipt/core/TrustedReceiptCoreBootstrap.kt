@@ -17,6 +17,7 @@ import moe.ouom.neriplayer.receipt.AddHerMemory
 import moe.ouom.neriplayer.receipt.UpdateHerMemory
 import moe.ouom.neriplayer.receipt.ConfirmHerMemory
 import moe.ouom.neriplayer.receipt.RevokeHerMemory
+import moe.ouom.neriplayer.receipt.UpsertHerDiary
 import moe.ouom.neriplayer.receipt.core.internal.state.HerStateRecoveryResult
 import moe.ouom.neriplayer.receipt.core.internal.state.HerStateAuthorityResult
 import moe.ouom.neriplayer.receipt.core.internal.state.TrustedStateAuthority
@@ -136,6 +137,7 @@ internal class TrustedReceiptCoreRuntimeApi internal constructor(
             is UpdateHerMemory -> authority.updateMemory(handle, command.id, command.content, command.kind, command.importance, command.confirmed, command.expectedRevision)
             is ConfirmHerMemory -> authority.confirmMemory(handle, command.id, command.confirmed, command.expectedRevision)
             is RevokeHerMemory -> authority.revokeMemory(handle, command.id, command.reason, command.expectedRevision)
+            is UpsertHerDiary -> authority.upsertDiary(handle, command.day, command.content, command.sourceMessageIds, command.expectedRevision)
             else -> return HerReceiptCommandResult(false, error = "unsupported_command")
         }
         return when (result) {
