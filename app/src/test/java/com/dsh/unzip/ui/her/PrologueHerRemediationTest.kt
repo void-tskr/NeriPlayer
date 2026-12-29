@@ -1723,4 +1723,118 @@ class PrologueHerRemediationTest {
         }
         override suspend fun backup(prefix: String): Result<Unit> = Result.success(Unit)
     }
+    @Test
+    fun `ai outreach decision no send creates no action and consumes no budget`() = runTest {
+        val (coordinator, access) = readyCoordinator()
+        var decideCalls = 0
+        var generateCalls = 0
+        PrologueHerMotivationRuntime.runModelAndLocal(
+            coordinator = coordinator,
+            access = access,
+            aiConfigured = true,
+            generate = { _, _ -> generateCalls++; "unused" },
+            decideOutreach = {
+                decideCalls++
+                """{"send":false,"reason":"现在不适合打扰","delayMinutes":0,"content":""}"""
+            },
+            clock = { base + 1_000L }
+        )
+        val state = snapshot(coordinator)
+        assertEquals(1, decideCalls)
+        assertEquals(0, generateCalls)
+        assertTrue(state.behavior.intents.values.none { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE })
+        assertEquals(0, state.behavior.roleGlobalOutreachBudget.globalOutreachCountToday)
+        assertEquals(0, state.messages.size)
+        assertEquals(0, state.qqOutbox.size)
+    }
+
+    @Test
+    fun `ai outreach send reuses existing action generation submission and local dispatch`() = runTest {
+        val (coordinator, access) = readyCoordinator()
+        var decideCalls = 0
+        var generateCalls = 0
+        val app = RuntimeEnvironment.getApplication()
+        PrologueHerMotivationRuntime.runModelAndLocal(
+            coordinator = coordinator,
+            access = access,
+            aiConfigured = true,
+            generate = { _, _ -> generateCalls++; "unused" },
+            decideOutreach = {
+                decideCalls++
+                """{"send":true,"reason":"想和你聊聊今天","delayMinutes":0,"content":"AI 主动发来的消息"}"""
+            },
+            clock = { base + 1_000L },
+            localHostContext = app
+        )
+        val state = snapshot(coordinator)
+        assertEquals(1, decideCalls)
+        assertEquals(0, generateCalls)
+        val action = state.behavior.intents.values.single { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE }
+        assertEquals("想和你聊聊今天", action.summary)
+        assertEquals("AI 主动发来的消息", action.generatedContent)
+        assertEquals(HER_ACTION_STATUS_COMPLETED, action.status)
+        assertEquals(HER_DELIVERY_LOCAL_POSTED, action.deliveryState)
+        assertEquals(1, state.behavior.roleGlobalOutreachBudget.globalOutreachCountToday)
+        assertEquals("AI 主动发来的消息", state.messages.single { it.id == action.delivery.localMessageId }.content)
+    }
+
+    @Test
+    fun `ai delayed outreach is not duplicated by periodic runtime ticks`() = runTest {
+        val (coordinator, access) = readyCoordinator()
+        var decideCalls = 0
+        var generateCalls = 0
+        val app = RuntimeEnvironment.getApplication()
+        val response = """{"send":true,"reason":"等你忙完再联系","delayMinutes":1,"content":"忙完了吗？"}"""
+        PrologueHerMotivationRuntime.runModelAndLocal(
+            coordinator = coordinator,
+            access = access,
+            aiConfigured = true,
+            generate = { _, _ -> generateCalls++; "unused" },
+            decideOutreach = { decideCalls++; response },
+            clock = { base + 1_000L },
+            localHostContext = app
+        )
+        var state = snapshot(coordinator)
+        val firstAction = state.behavior.intents.values.single { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE }
+        assertEquals(HER_ACTION_STATUS_SCHEDULED, firstAction.status)
+        assertEquals(base + 1_000L + 60_000L, firstAction.dueAt)
+        assertEquals("忙完了吗？", firstAction.generatedContent)
+        assertEquals(1, decideCalls)
+        assertEquals(0, generateCalls)
+        assertEquals(0, state.behavior.roleGlobalOutreachBudget.globalOutreachCountToday)
+        assertTrue(PrologueHerMotivationEngine.computeNextWakeAt(state, base + 2_000L)!! <= firstAction.dueAt)
+
+        PrologueHerMotivationRuntime.runModelAndLocal(
+            coordinator = coordinator,
+            access = access,
+            aiConfigured = true,
+            generate = { _, _ -> generateCalls++; "unused" },
+            decideOutreach = { decideCalls++; response },
+            clock = { base + 2_000L },
+            localHostContext = app
+        )
+        state = snapshot(coordinator)
+        assertEquals(1, decideCalls)
+        assertEquals(1, state.behavior.intents.values.count { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE })
+        assertEquals(HER_ACTION_STATUS_SCHEDULED,
+            state.behavior.intents.getValue(firstAction.id).status)
+
+        PrologueHerMotivationRuntime.runModelAndLocal(
+            coordinator = coordinator,
+            access = access,
+            aiConfigured = true,
+            generate = { _, _ -> generateCalls++; "unused" },
+            decideOutreach = { decideCalls++; response },
+            clock = { firstAction.dueAt },
+            localHostContext = app
+        )
+        state = snapshot(coordinator)
+        val completed = state.behavior.intents.getValue(firstAction.id)
+        assertEquals(HER_ACTION_STATUS_COMPLETED, completed.status)
+        assertEquals("忙完了吗？", completed.generatedContent)
+        assertEquals(1, decideCalls)
+        assertEquals(0, generateCalls)
+        assertEquals(1, state.behavior.roleGlobalOutreachBudget.globalOutreachCountToday)
+    }
+
 }

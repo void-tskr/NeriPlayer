@@ -46,7 +46,8 @@ internal object PrologueHerMotivationEngine {
         state: HerState,
         now: Long,
         monoNow: Long? = null,
-        bootId: String? = null
+        bootId: String? = null,
+        allowOutreach: Boolean = true
     ): HerMotivationAdvanceResult {
         var next = state
         next = expireDuePreDispatchActions(next, now)
@@ -76,7 +77,9 @@ internal object PrologueHerMotivationEngine {
             next = next.copy(
                 motivation = next.motivation.copy(lastDriveFrame = frame)
             )
-            val chosen = frame.candidates.filter { it.allowed }
+            val chosen = frame.candidates.filter {
+                it.allowed && (allowOutreach || it.actionType != HER_ACTION_TYPE_OUTREACH_PRIVATE)
+            }
                 .sortedWith(compareByDescending<HerDriveCandidate> { it.score }.thenBy { it.actionType })
                 .firstOrNull()
             if (chosen == null) continue
@@ -382,6 +385,10 @@ internal object PrologueHerMotivationEngine {
         }
         for (action in state.behavior.intents.values) {
             if (action.expiresAt > now) add(action.expiresAt)
+            if (action.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
+                action.status == HER_ACTION_STATUS_SCHEDULED &&
+                action.dueAt > now
+            ) add(action.dueAt)
             val gov = action.unknownGovernance ?: continue
             if (gov.capacityState == HER_UNKNOWN_CAPACITY_ACTIVE) add(gov.retentionDeadlineAt)
             if (gov.capacityState == HER_UNKNOWN_CAPACITY_ISOLATED) {

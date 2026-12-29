@@ -1,6 +1,17 @@
 package com.dsh.unzip.ui.her
 
 import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+internal data class HerAiOutreachDecision(
+    val send: Boolean,
+    val reason: String,
+    val delayMinutes: Int,
+    val content: String
+)
 
 /**
  * Runtime coordination for model-backed outreach generation and local host delivery.
@@ -13,6 +24,7 @@ internal object PrologueHerMotivationRuntime {
         access: HerAccessContext,
         aiConfigured: Boolean,
         generate: suspend (HerState, HerActionIntent) -> String,
+        decideOutreach: (suspend (HerState) -> String?)? = null,
         clock: () -> Long = { System.currentTimeMillis() },
         localHostContext: android.content.Context? = null
     ) {
@@ -28,11 +40,13 @@ internal object PrologueHerMotivationRuntime {
         val scheduled = snapshot.behavior.intents.values
             .filter {
                 it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
-                    it.status == HER_ACTION_STATUS_SCHEDULED
+                    it.status == HER_ACTION_STATUS_SCHEDULED &&
+                    (it.dueAt == 0L || it.dueAt <= now)
             }
             .sortedBy { it.createdAt }
             .firstOrNull()
-        if (scheduled != null && aiConfigured &&
+        if (scheduled != null &&
+            (scheduled.generatedContent.isNotBlank() || aiConfigured) &&
             (scheduled.expiresAt == 0L || now < scheduled.expiresAt)
         ) {
             val begin = coordinator.beginMotivationGeneration(
@@ -46,7 +60,8 @@ internal object PrologueHerMotivationRuntime {
                 val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
                 val latestAction = latest.behavior.intents[begin.actionId]
                 if (latestAction != null && latestAction.revision == begin.actionRevision) {
-                    val text = try {
+                    val generated = latestAction.generatedContent
+                    val text = if (generated.isNotBlank()) generated else try {
                         generate(latest, latestAction)
                     } catch (e: CancellationException) {
                         throw e
@@ -95,6 +110,69 @@ internal object PrologueHerMotivationRuntime {
         if (ready != null) {
             coordinator.submitMotivationIntent(access, ready.id, clock())
         }
+        // AI decision replaces only the programmatic OUTREACH_PRIVATE decision.
+        // Existing action generation/submission/transport below remains authoritative.
+        if (decideOutreach != null && aiConfigured) {
+            val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+            if (latest != null) {
+                val scopeId = access.scopeId.orEmpty()
+                val activeId = latest.behavior.scopes[scopeId]?.scheduler?.activeIntentId
+                val terminal = setOf(
+                    HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
+                    HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
+                )
+                val hasOutstanding = latest.behavior.intents.values.any {
+                    it.scopeId == scopeId &&
+                        it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
+                        it.status !in terminal
+                }
+                if (activeId == null && !hasOutstanding && scopeId.isNotBlank()) {
+                    val raw = try {
+                        decideOutreach(latest)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    val decision = raw?.let { parseAiOutreachDecision(it) }
+                    if (decision != null && decision.send && decision.content.isNotBlank()) {
+                        val created = coordinator.createAiOutreachAction(
+                            access = access,
+                            scopeId = scopeId,
+                            reason = decision.reason,
+                            delayMinutes = decision.delayMinutes,
+                            content = decision.content,
+                            now = now
+                        )
+                        if (created is HerStateCommitResult.Committed) {
+                            val afterCreate = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                            val actionId = afterCreate?.behavior?.scopes?.get(scopeId)?.scheduler?.activeIntentId
+                            val action = actionId?.let { afterCreate.behavior.intents[it] }
+                            if (action != null && action.status == HER_ACTION_STATUS_SCHEDULED && action.dueAt <= now) {
+                                val begin = coordinator.beginMotivationGeneration(
+                                    access = access,
+                                    intentId = action.id,
+                                    expectedRevision = action.revision,
+                                    now = now
+                                )
+                                if (begin is HerMotivationGenerationStart.Started) {
+                                    val completed = coordinator.completeMotivationGeneration(
+                                        access = access,
+                                        intentId = begin.actionId,
+                                        generatedText = action.generatedContent,
+                                        expectedRevision = begin.actionRevision,
+                                        now = now
+                                    )
+                                    if (completed is HerMotivationGenerationCompletion.Completed) {
+                                        coordinator.submitMotivationIntent(access, completed.actionId, now)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Local host path uses the same ActionIntent/budget gate, never QQ fallback.
         snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
         val local = snapshot.behavior.intents.values
@@ -135,4 +213,56 @@ internal object PrologueHerMotivationRuntime {
         val motive = desire?.proposition?.take(240) ?: action.summary.take(240)
         return "当前内在牵引：$motive\n最近对话：\n$transcript\n\n请结合当前牵引与最近对话，写一条此刻自然想主动发给对方的话。只输出正文，不要解释。"
     }
+    internal fun parseAiOutreachDecision(raw: String): HerAiOutreachDecision? {
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val json = runCatching { JSONObject(cleaned) }.getOrNull() ?: return null
+        val send = json.optBoolean("send", false)
+        if (!send) return HerAiOutreachDecision(false, "", 0, "")
+        val content = json.optString("content", "").trim()
+        if (content.isBlank()) return null
+        val reason = json.optString("reason", "").trim().ifBlank { "想主动联系你" }
+        val delay = json.optInt("delayMinutes", 0).coerceIn(0, 24 * 60)
+        return HerAiOutreachDecision(true, reason, delay, content.take(8_000))
+    }
+
+    internal fun buildDecisionPrompt(state: HerState, access: HerAccessContext, now: Long): String {
+        val scopeId = access.scopeId.orEmpty()
+        val persona = state.persona
+        val recent = state.messages
+            .filter { it.scopeId == scopeId && it.role in setOf("user", "assistant") }
+            .filter { PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus) }
+            .takeLast(8)
+            .joinToString("\n") { message ->
+                (if (message.role == "user") "对方" else "我") + "：" + message.content.take(300)
+            }.ifBlank { "（暂无最近可见对话）" }
+        val memories = state.memories
+            .filter { it.scopeId == scopeId && it.userConfirmed && it.content.isNotBlank() }
+            .sortedByDescending { it.updatedAt }
+            .take(6)
+            .joinToString("\n") { "- " + it.content.take(200) }
+            .ifBlank { "（暂无已确认记忆）" }
+        val desires = state.motivation.desires
+            .filter { it.scopeId == scopeId && it.status == HerDesireStatus.ACTIVE }
+            .sortedByDescending { it.intensity }
+            .take(3)
+            .joinToString("\n") { "- " + it.proposition.take(200) + "（强度 " + String.format(Locale.US, "%.2f", it.intensity) + "）" }
+            .ifBlank { "（暂无活跃动机）" }
+        val currentTime = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(now))
+        return buildString {
+            appendLine("你是${persona.name.ifBlank { "她" }}。")
+            appendLine("身份：${persona.identity.ifBlank { "（未设置）" }}；性格：${persona.personality.ifBlank { "（未设置）" }}；说话风格：${persona.style.ifBlank { "（未设置）" }}")
+            appendLine("关系设定：${persona.relationship.ifBlank { persona.relationshipPrinciples.ifBlank { "（未设置）" } }}")
+            appendLine("当前时间：$currentTime；当前状态：${state.characterBody.sleep.mode}。")
+            appendLine("当前内在牵引（desire）：\n$desires")
+            appendLine("已确认记忆：\n$memories")
+            appendLine("最近对话：\n$recent")
+            appendLine("行为规则：你可以决定主动联系，也可以决定暂时不联系；不要编造未提供的经历；只在自然、合适时联系。主动联系不得违反安静时段、主动开关、隐私 Scope 或预算限制。")
+            appendLine("只输出一个 JSON 对象，格式：{\"send\": true 或 false, \"reason\": \"联系或不联系的原因\", \"delayMinutes\": 0 到 1440 的整数, \"content\": \"要发的自然消息，若不联系则为空\"}")
+        }
+    }
+
 }

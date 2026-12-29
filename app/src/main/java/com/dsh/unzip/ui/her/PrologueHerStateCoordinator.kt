@@ -2996,14 +2996,15 @@ internal class PrologueHerStateCoordinator(
         access: HerAccessContext,
         now: Long,
         monoNow: Long? = null,
-        bootId: String? = null
+        bootId: String? = null,
+        allowOutreach: Boolean = true
     ): HerStateCommitResult = updateInternal(
         access = access,
         reason = "motivation.tick",
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state ->
         var next = PrologueHerMotivationEngine.applySleepPolicy(state, now, monoNow = monoNow, bootId = bootId)
-        next = PrologueHerMotivationEngine.advance(next, now, monoNow, bootId).state
+        next = PrologueHerMotivationEngine.advance(next, now, monoNow, bootId, allowOutreach).state
         next = PrologueHerMotivationEngine.checkUnknown(next, now).first
         next = PrologueHerMotivationEngine.recoverSleepMaintenanceRequests(next, now)
         val episodeId = next.characterBody.sleep.lastEpisodeId
@@ -3247,6 +3248,103 @@ internal class PrologueHerStateCoordinator(
             behavior = state.behavior.copy(
                 migrationState = if (confirmed) HerBehaviorMigrationState.CONFIRMED
                 else HerBehaviorMigrationState.DECLINED
+            )
+        )
+    }
+
+    /**
+     * Minimal AI decision entry: creates the existing Outreach Action/Intention
+     * shape only. Generation, budget checks, quiet/opt-out checks, submission and
+     * Outbox delivery remain in the existing Coordinator/Runtime pipeline.
+     */
+    internal suspend fun createAiOutreachAction(
+        access: HerAccessContext,
+        scopeId: String,
+        reason: String,
+        delayMinutes: Int,
+        content: String,
+        now: Long
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "behavior.ai.outreach.create",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        if (!state.isPrivateScope(scopeId)) return@updateInternal state
+        val scopeState = state.behavior.scopes[scopeId] ?: HerBehaviorScopeState(scopeId = scopeId)
+        if (scopeState.scheduler.activeIntentId != null) return@updateInternal state
+        val terminal = setOf(
+            HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
+            HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
+        )
+        if (state.behavior.intents.values.any {
+                it.scopeId == scopeId &&
+                    it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
+                    it.status !in terminal
+            }
+        ) return@updateInternal state
+        val target = PrologueHerMotivationEngine.resolveTarget(state, scopeId)
+            ?: return@updateInternal state
+        val delay = delayMinutes.coerceIn(0, 24 * 60)
+        val dueAt = now + delay * 60_000L
+        val expiresAt = dueAt + 24L * 60L * 60L * 1000L
+        val summary = reason.trim().take(240).ifBlank { "想主动联系你" }
+        val topic = normalizeTopicKey(summary)
+        val desire = PrologueHerMotivationEngine.topDesire(state, scopeId)
+        val intentionId = newHerId("intent")
+        val actionId = newHerId("act")
+        val intention = HerIntention(
+            id = intentionId,
+            scopeId = scopeId,
+            summary = summary,
+            normalizedTopicKey = topic,
+            sourceDesireId = desire?.id,
+            evidenceIds = desire?.evidence?.map { it.id }.orEmpty(),
+            priority = 0.7f,
+            motivationStrength = 0.7f,
+            status = HER_INTENTION_STATUS_ACTION_PENDING,
+            eligibleAfter = dueAt,
+            expiresAt = expiresAt,
+            linkedActionIntentId = actionId,
+            createdAt = now,
+            updatedAt = now,
+            revision = 1L
+        )
+        val action = HerActionIntent(
+            id = actionId,
+            scopeId = scopeId,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_SCHEDULED,
+            deliveryState = HER_DELIVERY_NOT_SUBMITTED,
+            outcomeState = HER_OUTCOME_NONE,
+            sourceIntentionId = intentionId,
+            sourceDesireId = desire?.id,
+            evidenceIds = desire?.evidence?.map { it.id }.orEmpty(),
+            targetKind = target.first,
+            targetBindingId = target.second,
+            targetChannel = target.third,
+            summary = summary,
+            topicKey = topic,
+            generatedContent = content.trim().take(8_000),
+            createdAt = now,
+            updatedAt = now,
+            dueAt = dueAt,
+            expiresAt = expiresAt,
+            idempotencyKey = "outreach:$intentionId",
+            revision = 1L
+        )
+        state.copy(
+            behavior = state.behavior.copy(
+                scopes = state.behavior.scopes + (scopeId to scopeState.copy(
+                    scheduler = scopeState.scheduler.copy(
+                        activeIntentId = action.id,
+                        revision = scopeState.scheduler.revision + 1
+                    ),
+                    revision = scopeState.revision + 1
+                )),
+                intents = state.behavior.intents + (action.id to action)
+            ),
+            motivation = state.motivation.copy(
+                intentions = state.motivation.intentions + intention
             )
         )
     }

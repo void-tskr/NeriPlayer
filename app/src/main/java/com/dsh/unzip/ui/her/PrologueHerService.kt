@@ -1606,7 +1606,7 @@ class PrologueHerService : Service() {
                 -1
             ).toString()
         }.getOrNull()
-        coordinator.tickMotivation(access, now, monoNow, bootId)
+        coordinator.tickMotivation(access, now, monoNow, bootId, allowOutreach = false)
         var snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
         // Episode-bound maintenance state machine persisted in State, never a prefs last-ID bypass.
         val sleep = snapshot.characterBody.sleep
@@ -1646,6 +1646,18 @@ class PrologueHerService : Service() {
                     PrologueHerMotivationRuntime.buildPrompt(latest, action),
                     temperature = 0.8,
                     maxTokens = 220
+                )
+            },
+            decideOutreach = { latest ->
+                val persona = latest.persona
+                val system = "你是${persona.name.ifBlank { "她" }}。请根据自己的角色设定、状态、记忆和规则决定此刻是否主动联系对方；可以决定不联系。只输出 JSON，不要 Markdown、不要解释。"
+                PrologueHerAi.complete(
+                    latest,
+                    secrets.apiKey,
+                    system,
+                    PrologueHerMotivationRuntime.buildDecisionPrompt(latest, access, System.currentTimeMillis()),
+                    temperature = 0.5,
+                    maxTokens = 500
                 )
             },
             localHostContext = applicationContext
