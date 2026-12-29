@@ -1668,8 +1668,12 @@ class PrologueHerRemediationTest {
         assertTrue(trustSource.contains("private val key"))
         assertFalse(trustSource.contains("qq-receipt-"))
         assertFalse(Regex("(?m)^\\s*(internal|public)\\s+fun sign\\(").containsMatchIn(trustSource))
-        val contractFile = java.io.File(
+        val appApiContractFile = java.io.File(
             "../modules/her-receipt-app-api/src/main/java/moe/ouom/neriplayer/receipt/HerReceiptContract.kt"
+        )
+        assertFalse(appApiContractFile.exists())
+        val contractFile = java.io.File(
+            "../modules/her-receipt-legacy-api/src/main/java/moe/ouom/neriplayer/receipt/HerReceiptContract.kt"
         )
         val contractSource = contractFile.readText()
         assertFalse(contractSource.contains("HmacSHA256"))
