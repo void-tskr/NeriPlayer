@@ -1,8 +1,8 @@
 package moe.ouom.neriplayer.receipt.core.internal.qq
 
 import kotlinx.coroutines.runBlocking
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -14,8 +14,8 @@ class TrustedQqTokenManagerTest {
         val server = MockWebServer()
         server.start()
         try {
-            server.enqueue(MockResponse().setBody("""{"access_token":"token-1","expires_in":7200}"""))
-            server.enqueue(MockResponse().setBody("""{"access_token":"token-2","expires_in":7200}"""))
+            server.enqueue(MockResponse.Builder().code(200).body("""{"access_token":"token-1","expires_in":7200}""").build())
+            server.enqueue(MockResponse.Builder().code(200).body("""{"access_token":"token-2","expires_in":7200}""").build())
             val store = TrustedQqCredentialStore()
             store.setCredentials("app-id", "app-secret", server.url("/").toString())
             var now = 10_000L
@@ -30,7 +30,7 @@ class TrustedQqTokenManagerTest {
             store.clear()
             assertNull(manager.resolveToken())
         } finally {
-            server.shutdown()
+            server.close()
         }
     }
 }
