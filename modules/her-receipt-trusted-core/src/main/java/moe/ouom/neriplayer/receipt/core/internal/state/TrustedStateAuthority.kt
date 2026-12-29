@@ -531,6 +531,20 @@ internal class TrustedStateAuthority(
         )
     }
 
+    suspend fun eraseMemory(
+        handle: HerAccessHandle,
+        memoryId: String,
+        reason: String,
+        now: Long?,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult {
+        val scopeId = access.scopeIdOf(handle) ?: return HerStateAuthorityResult.Denied("missing_scope")
+        return commit(handle, expectedRevision, "state.write") { current ->
+            if (!isPrivateScope(current, scopeId)) throw Rejection("private_scope_required")
+            eraseMemoryFromState(current, scopeId, memoryId, reason, now ?: clock())
+        }
+    }
+
     private suspend fun commit(
         handle: HerAccessHandle,
         expectedRevision: Long?,

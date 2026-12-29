@@ -98,4 +98,19 @@ class TrustedMemoryCommandsTest {
         val stale = authority.confirmMemory(writer, authority.snapshot().memories.single().id, true, 0L)
         assertTrue(stale is HerStateAuthorityResult.Conflict)
     }
+    @Test
+    fun `erase memory removes target and records content-free tombstone`() = runTest {
+        val access = TrustedAccessRegistry(clock = { 1_000L })
+        val authority = authority(access)
+        val writer = access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.write")))!!
+        assertTrue(authority.addMemory(writer, "secret", "fact", 3, true, 0L) is HerStateAuthorityResult.Committed)
+        val id = authority.snapshot().memories.single().id
+        assertTrue(authority.eraseMemory(writer, id, "user request", 10_000L, 1L) is HerStateAuthorityResult.Committed)
+        assertTrue(authority.snapshot().memories.isEmpty())
+        val tombstone = authority.snapshot().memoryErasureTombstones.single()
+        assertEquals("scope-1", tombstone.scopeId)
+        assertEquals(id, tombstone.memoryId)
+        assertEquals("user request", tombstone.reason)
+    }
+
 }
