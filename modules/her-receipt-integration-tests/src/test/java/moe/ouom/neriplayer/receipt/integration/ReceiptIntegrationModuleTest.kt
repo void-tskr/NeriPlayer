@@ -40,7 +40,7 @@ class ReceiptIntegrationModuleTest {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
         try {
             val tasks = (1..32).map {
-                pool.submit<java.lang.Object> {
+                pool.submit {
                     moe.ouom.neriplayer.receipt.HerReceiptRuntimeAccess.get(context)
                 }
             }
