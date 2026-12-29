@@ -1,6 +1,7 @@
 package moe.ouom.neriplayer.receipt.core.internal.motivation
 
 import com.dsh.unzip.ui.her.*
+import kotlin.math.min
 
 internal object TrustedOutreachSupport {
     fun normalizeBudgetDate(state: HerState, now: Long): HerState {
