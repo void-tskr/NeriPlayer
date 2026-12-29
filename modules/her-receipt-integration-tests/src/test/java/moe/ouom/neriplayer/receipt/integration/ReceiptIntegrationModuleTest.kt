@@ -2,8 +2,11 @@ package moe.ouom.neriplayer.receipt.integration
 
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
 /** Marks the independent receipt integration test module; production app never depends on it. */
+@RunWith(RobolectricTestRunner::class)
 class ReceiptIntegrationModuleTest {
     @Test
     fun `integration module test classpath loads app api and trusted core`() {

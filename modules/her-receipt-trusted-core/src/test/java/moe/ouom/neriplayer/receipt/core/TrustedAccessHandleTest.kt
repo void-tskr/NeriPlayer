@@ -9,7 +9,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+@RunWith(RobolectricTestRunner::class)
 class TrustedAccessHandleTest {
     private class FakeHandle : HerAccessHandle
 
@@ -18,15 +21,16 @@ class TrustedAccessHandleTest {
         val registry = TrustedAccessRegistry(clock = { 1_000L })
         val business = registry.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.read")))
         assertNotNull(business)
-        assertTrue(registry.isValid(business))
+        val businessHandle = business!!
+        assertTrue(registry.isValid(businessHandle))
         assertFalse(registry.isValid(FakeHandle()))
         assertNull(registry.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("access.owner"))))
         assertNull(registry.acquire(HerAccessRequest(HerAccessRole.OWNER, "")))
         val owner = registry.acquire(HerAccessRequest(HerAccessRole.OWNER, "scope-1", setOf("restore.request")))
         assertNotNull(owner)
-        assertTrue(registry.isValid(owner))
-        assertFalse(business.toString().contains("scope"))
-        assertEquals("HerAccessHandle(opaque)", business.toString())
+        assertTrue(registry.isValid(owner!!))
+        assertFalse(businessHandle.toString().contains("scope"))
+        assertEquals("HerAccessHandle(opaque)", businessHandle.toString())
     }
 
     @Test
