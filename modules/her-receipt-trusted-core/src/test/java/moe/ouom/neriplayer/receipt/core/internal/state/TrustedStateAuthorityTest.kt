@@ -1,6 +1,7 @@
 package moe.ouom.neriplayer.receipt.core.internal.state
 
 import com.dsh.unzip.ui.her.HerState
+import com.google.gson.Gson
 import kotlinx.coroutines.test.runTest
 import moe.ouom.neriplayer.receipt.HerAccessRequest
 import moe.ouom.neriplayer.receipt.HerAccessRole
@@ -50,7 +51,8 @@ class TrustedStateAuthorityTest {
             initialState = HerState(),
             store = store,
             access = access,
-            encode = { state -> "revision:${state.stateRevision}".toByteArray() },
+            encode = { state -> Gson().toJson(state).toByteArray() },
+            decode = { bytes -> runCatching { Gson().fromJson(String(bytes), HerState::class.java) }.getOrNull() },
             txIdGenerator = sequenceOf("tx-1", "tx-2", "tx-3", "tx-4", "tx-5").iterator().let { seq -> { seq.next() } }
         )
         return Triple(access, store, authority)
@@ -92,6 +94,36 @@ class TrustedStateAuthorityTest {
         access.invalidateAll()
         assertTrue(authority.updatePersona(invalidated, before.persona, null) is HerStateAuthorityResult.Denied)
         assertEquals(before, authority.snapshot())
+    }
+
+    @Test
+    fun `loadAndReconcile restores authoritative state and rejects undecodable bytes`() = runTest {
+        val fs = FakeFs()
+        val (access, store, authority) = setup(fs)
+        val writer = access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.write")))!!
+        val settings = authority.snapshot().settings.copy(cloud = authority.snapshot().settings.cloud.copy(model = "persisted"))
+        assertTrue(authority.updateSettings(writer, settings, null) is HerStateAuthorityResult.Committed)
+        val recovered = TrustedStateAuthority(
+            initialState = HerState(),
+            store = store,
+            access = access,
+            encode = { state -> Gson().toJson(state).toByteArray() },
+            decode = { bytes -> runCatching { Gson().fromJson(String(bytes), HerState::class.java) }.getOrNull() }
+        )
+        val load = recovered.loadAndReconcile()
+        assertTrue(load is HerStateRecoveryResult.Loaded)
+        assertEquals("persisted", (load as HerStateRecoveryResult.Loaded).state.settings.cloud.model)
+        assertEquals(1L, load.state.stateRevision)
+
+        val bad = TrustedStateAuthority(
+            initialState = HerState(),
+            store = store,
+            access = access,
+            encode = { it -> "x".toByteArray() },
+            decode = { null }
+        )
+        assertTrue(bad.loadAndReconcile() is HerStateRecoveryResult.DecodeFailed)
+        assertEquals(0L, bad.snapshot().stateRevision)
     }
 
     @Test

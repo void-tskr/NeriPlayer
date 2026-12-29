@@ -121,6 +121,9 @@ internal class HerTrustedStateStore(private val fs: HerStateFileSystem) {
         return HerCommitAck(HerCommitState.INDETERMINATE, txId, 0L, state, "state_journal_mismatch")
     }
 
+    /** Reads the current durable State bytes without mutating them (used by core authority recovery). */
+    suspend fun readStateBytes(): ByteArray? = fs.readState()
+
     /** Appends one Restore stage marker with fsync; durable stage must precede next side effect. */
     suspend fun appendRestoreStage(restoreId: String, stage: HerRestoreStage, fields: Map<String, String> = emptyMap()): Boolean {
         if (restoreId.isBlank()) return false

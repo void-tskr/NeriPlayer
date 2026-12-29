@@ -5,6 +5,7 @@ import com.dsh.unzip.ui.her.HerSettings
 import com.dsh.unzip.ui.her.HerState
 import moe.ouom.neriplayer.receipt.HerAccessHandle
 import moe.ouom.neriplayer.receipt.core.TrustedAccessRegistry
+import moe.ouom.neriplayer.receipt.core.internal.store.HerCommitAck
 import moe.ouom.neriplayer.receipt.core.internal.store.HerCommitState
 import moe.ouom.neriplayer.receipt.core.internal.store.HerTrustedStateStore
 import java.util.UUID
@@ -15,6 +16,12 @@ internal sealed interface HerStateAuthorityResult {
     data class Denied(val reason: String) : HerStateAuthorityResult
     data class NotCommitted(val txId: String, val reason: String) : HerStateAuthorityResult
     data class Indeterminate(val txId: String, val reason: String) : HerStateAuthorityResult
+}
+
+internal sealed interface HerStateRecoveryResult {
+    data class Loaded(val state: HerState, val ack: HerCommitAck) : HerStateRecoveryResult
+    data class Indeterminate(val ack: HerCommitAck) : HerStateRecoveryResult
+    data class DecodeFailed(val ack: HerCommitAck) : HerStateRecoveryResult
 }
 
 /**
@@ -29,9 +36,30 @@ internal class TrustedStateAuthority(
     private val store: HerTrustedStateStore,
     private val access: TrustedAccessRegistry,
     private val encode: (HerState) -> ByteArray,
+    private val decode: (ByteArray) -> HerState? = { null },
     private val txIdGenerator: () -> String = { "tx-" + UUID.randomUUID() }
 ) {
     private var state: HerState = initialState
+    private val initial: HerState = initialState
+
+    /**
+     * Startup recovery: reconcile StateStore journal/readback first; only a
+     * non-indeterminate durable decode may become the authoritative snapshot.
+     * Missing State bytes preserve the initial empty snapshot; decode failure is
+     * fail-closed INDETERMINATE and never publishes partial/garbage State.
+     */
+    suspend fun loadAndReconcile(): HerStateRecoveryResult {
+        val ack = store.recover()
+        if (ack.state == HerCommitState.INDETERMINATE) return HerStateRecoveryResult.Indeterminate(ack)
+        val bytes = store.readStateBytes()
+        if (bytes == null) {
+            state = initial
+            return HerStateRecoveryResult.Loaded(initial, ack)
+        }
+        val decoded = decode(bytes) ?: return HerStateRecoveryResult.DecodeFailed(ack)
+        state = decoded
+        return HerStateRecoveryResult.Loaded(decoded, ack)
+    }
 
     fun snapshot(): HerState = state
 
