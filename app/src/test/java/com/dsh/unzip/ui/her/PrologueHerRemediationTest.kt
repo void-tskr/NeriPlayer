@@ -1728,19 +1728,21 @@ class PrologueHerRemediationTest {
         val (coordinator, access) = readyCoordinator()
         var decideCalls = 0
         var generateCalls = 0
-        PrologueHerMotivationRuntime.runModelAndLocal(
-            coordinator = coordinator,
-            access = access,
-            aiConfigured = true,
-            generate = { _, _ -> generateCalls++; "unused" },
-            decideOutreach = {
-                decideCalls++
-                """{"send":false,"reason":"现在不适合打扰","delayMinutes":0,"content":""}"""
-            },
-            clock = { base + 1_000L }
-        )
+        repeat(2) { tick ->
+            PrologueHerMotivationRuntime.runModelAndLocal(
+                coordinator = coordinator,
+                access = access,
+                aiConfigured = true,
+                generate = { _, _ -> generateCalls++; "unused" },
+                decideOutreach = {
+                    decideCalls++
+                    """{"send":false,"reason":"现在不适合打扰","delayMinutes":0,"content":""}"""
+                },
+                clock = { base + 1_000L + tick * 60_000L }
+            )
+        }
         val state = snapshot(coordinator)
-        assertEquals(1, decideCalls)
+        assertEquals(2, decideCalls)
         assertEquals(0, generateCalls)
         assertTrue(state.behavior.intents.values.none { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE })
         assertEquals(0, state.behavior.roleGlobalOutreachBudget.globalOutreachCountToday)
