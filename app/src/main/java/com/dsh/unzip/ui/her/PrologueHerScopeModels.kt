@@ -1,71 +1,71 @@
 package com.dsh.unzip.ui.her
 
-public const val HER_SCOPE_TYPE_CHARACTER = "character"
-public const val HER_SCOPE_TYPE_PRIVATE = "private"
-public const val HER_SCOPE_TYPE_GROUP = "group"
+internal const val HER_SCOPE_TYPE_CHARACTER = "character"
+internal const val HER_SCOPE_TYPE_PRIVATE = "private"
+internal const val HER_SCOPE_TYPE_GROUP = "group"
 
-public const val HER_CHANNEL_LOCAL = "local"
-public const val HER_CHANNEL_QQ_PRIVATE = "qq_private"
-public const val HER_CHANNEL_QQ_GROUP = "qq_group"
+internal const val HER_CHANNEL_LOCAL = "local"
+internal const val HER_CHANNEL_QQ_PRIVATE = "qq_private"
+internal const val HER_CHANNEL_QQ_GROUP = "qq_group"
 
-public const val HER_BINDING_ACTIVE = "active"
-public const val HER_BINDING_PENDING = "pending_verification"
-public const val HER_BINDING_PENDING_ACTIVATION = "pending_activation"
-public const val HER_BINDING_LEGACY_PENDING = "legacy_pending_verification"
-public const val HER_BINDING_SUSPENDED = "suspended"
-public const val HER_BINDING_REVOKED = "revoked"
+internal const val HER_BINDING_ACTIVE = "active"
+internal const val HER_BINDING_PENDING = "pending_verification"
+internal const val HER_BINDING_PENDING_ACTIVATION = "pending_activation"
+internal const val HER_BINDING_LEGACY_PENDING = "legacy_pending_verification"
+internal const val HER_BINDING_SUSPENDED = "suspended"
+internal const val HER_BINDING_REVOKED = "revoked"
 
-public const val HER_SCOPE_CAPABILITY_READ = "read"
-public const val HER_SCOPE_CAPABILITY_WRITE = "write"
+internal const val HER_SCOPE_CAPABILITY_READ = "read"
+internal const val HER_SCOPE_CAPABILITY_WRITE = "write"
 
-public const val HER_ADMIN_QUARANTINE_REVIEW = "quarantine_review"
-public const val HER_ADMIN_QUARANTINE_RESTORE = "quarantine_restore"
-public const val HER_ADMIN_MANAGE = "owner_manage"
+internal const val HER_ADMIN_QUARANTINE_REVIEW = "quarantine_review"
+internal const val HER_ADMIN_QUARANTINE_RESTORE = "quarantine_restore"
+internal const val HER_ADMIN_MANAGE = "owner_manage"
 
-public const val HER_PROVENANCE_VERIFIED = "verified"
-public const val HER_PROVENANCE_LEGACY_QQ_UNVERIFIED = "legacy_qq_unverified"
-public const val HER_PROVENANCE_APPROXIMATE = "approximate"
-public const val HER_PROVENANCE_UNKNOWN = "unknown"
-public const val HER_PROVENANCE_QUARANTINED = "quarantined"
-public const val HER_PROVENANCE_UNAVAILABLE = "source_unavailable"
+internal const val HER_PROVENANCE_VERIFIED = "verified"
+internal const val HER_PROVENANCE_LEGACY_QQ_UNVERIFIED = "legacy_qq_unverified"
+internal const val HER_PROVENANCE_APPROXIMATE = "approximate"
+internal const val HER_PROVENANCE_UNKNOWN = "unknown"
+internal const val HER_PROVENANCE_QUARANTINED = "quarantined"
+internal const val HER_PROVENANCE_UNAVAILABLE = "source_unavailable"
 
-public const val HER_SAMPLE_CLASS_CHARACTER = "character"
-public const val HER_SAMPLE_CLASS_PRIVATE = "private"
-public const val HER_SAMPLE_CLASS_CANDIDATE = "candidate"
-public const val HER_SAMPLE_CLASS_QUARANTINE = "quarantine"
-public const val HER_SAMPLE_CLASS_GROUP = "group"
-public const val HER_SAMPLE_CLASS_UNKNOWN = "unknown"
+internal const val HER_SAMPLE_CLASS_CHARACTER = "character"
+internal const val HER_SAMPLE_CLASS_PRIVATE = "private"
+internal const val HER_SAMPLE_CLASS_CANDIDATE = "candidate"
+internal const val HER_SAMPLE_CLASS_QUARANTINE = "quarantine"
+internal const val HER_SAMPLE_CLASS_GROUP = "group"
+internal const val HER_SAMPLE_CLASS_UNKNOWN = "unknown"
 
-public const val HER_LOCAL_EXTERNAL_ID = "local_device"
-public const val HER_PAIRING_SESSION_OPEN = "open"
-public const val HER_PAIRING_SESSION_CONSUMED = "consumed"
-public const val HER_PAIRING_SESSION_EXPIRED = "expired"
-public const val HER_PAIRING_SESSION_LOCKED = "locked"
-public const val HER_PAIRING_SESSION_CANCELLED = "cancelled"
-public const val HER_PAIRING_MAX_OPEN_SESSIONS = 3
-public const val HER_PAIRING_MAX_CREATIONS_PER_HOUR = 5
-public const val HER_PAIRING_TTL_MS = 10 * 60 * 1000L
-public const val HER_PAIRING_REISSUE_WINDOW_MS = 10 * 60 * 1000L
-public const val HER_PAIRING_REISSUE_MAX = 5
-public const val HER_PAIRING_REISSUE_MIN_INTERVAL_MS = 3_000L
-public const val HER_PAIRING_CHANNEL_WINDOW_MS = 15 * 60 * 1000L
-public const val HER_PAIRING_CHANNEL_MAX_FAILS = 10
-public const val HER_PAIRING_CHANNEL_LOCK_MS = 30 * 60 * 1000L
-public const val HER_PAIRING_GLOBAL_WINDOW_MS = 5 * 60 * 1000L
-public const val HER_PAIRING_GLOBAL_MAX_FAILS = 100
-public const val HER_PAIRING_GLOBAL_LOCK_MS = 5 * 60 * 1000L
-public const val HER_QQ_PAIRING_VERIFICATION_METHOD = "pairing_code+local_owner_confirmation"
-public const val HER_QQ_PAIRING_PENDING_METHOD = "pairing_code"
+internal const val HER_LOCAL_EXTERNAL_ID = "local_device"
+internal const val HER_PAIRING_SESSION_OPEN = "open"
+internal const val HER_PAIRING_SESSION_CONSUMED = "consumed"
+internal const val HER_PAIRING_SESSION_EXPIRED = "expired"
+internal const val HER_PAIRING_SESSION_LOCKED = "locked"
+internal const val HER_PAIRING_SESSION_CANCELLED = "cancelled"
+internal const val HER_PAIRING_MAX_OPEN_SESSIONS = 3
+internal const val HER_PAIRING_MAX_CREATIONS_PER_HOUR = 5
+internal const val HER_PAIRING_TTL_MS = 10 * 60 * 1000L
+internal const val HER_PAIRING_REISSUE_WINDOW_MS = 10 * 60 * 1000L
+internal const val HER_PAIRING_REISSUE_MAX = 5
+internal const val HER_PAIRING_REISSUE_MIN_INTERVAL_MS = 3_000L
+internal const val HER_PAIRING_CHANNEL_WINDOW_MS = 15 * 60 * 1000L
+internal const val HER_PAIRING_CHANNEL_MAX_FAILS = 10
+internal const val HER_PAIRING_CHANNEL_LOCK_MS = 30 * 60 * 1000L
+internal const val HER_PAIRING_GLOBAL_WINDOW_MS = 5 * 60 * 1000L
+internal const val HER_PAIRING_GLOBAL_MAX_FAILS = 100
+internal const val HER_PAIRING_GLOBAL_LOCK_MS = 5 * 60 * 1000L
+internal const val HER_QQ_PAIRING_VERIFICATION_METHOD = "pairing_code+local_owner_confirmation"
+internal const val HER_QQ_PAIRING_PENDING_METHOD = "pairing_code"
 
 
-public data class HerUser(
+internal data class HerUser(
     val id: String = newHerId("user"),
     val displayName: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-public data class HerScope(
+internal data class HerScope(
     val id: String = newHerId("scope"),
     val type: String,
     val characterInstanceId: String = "",
@@ -75,7 +75,7 @@ public data class HerScope(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-public data class HerChannel(
+internal data class HerChannel(
     val id: String = newHerId("chan"),
     val characterInstanceId: String = "",
     val channelType: String,
@@ -86,7 +86,7 @@ public data class HerChannel(
     val lastSeenAt: Long? = null
 )
 
-public data class HerChannelBinding(
+internal data class HerChannelBinding(
     val id: String = newHerId("bind"),
     val channelId: String,
     val characterInstanceId: String = "",
@@ -104,7 +104,7 @@ public data class HerChannelBinding(
     val revokeReason: String? = null
 )
 
-public data class HerBindingAudit(
+internal data class HerBindingAudit(
     val id: String = newHerId("baudit"),
     val bindingId: String,
     val event: String,
@@ -115,7 +115,7 @@ public data class HerBindingAudit(
     val createdAt: Long = System.currentTimeMillis()
 )
 
-public data class HerBindingSession(
+internal data class HerBindingSession(
     val id: String = newHerId("bsess"),
     val sessionToken: String = newHerId("sess"),
     val codeHash: String,
@@ -135,7 +135,7 @@ public data class HerBindingSession(
     val lastReissuedAt: Long? = null
 )
 
-public data class HerPairingThrottle(
+internal data class HerPairingThrottle(
     val id: String = newHerId("thr"),
     val characterInstanceId: String,
     val bucketType: String,
@@ -146,7 +146,7 @@ public data class HerPairingThrottle(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-public data class HerIdentityState(
+internal data class HerIdentityState(
     val ownerUserId: String? = null,
     val users: List<HerUser> = emptyList(),
     val scopes: List<HerScope> = emptyList(),
@@ -158,12 +158,12 @@ public data class HerIdentityState(
     val globalEpoch: Long = 0L
 )
 
-public data class HerScopeGrant(
+internal data class HerScopeGrant(
     val scopeId: String,
     val capabilities: Set<String> = emptySet()
 )
 
-public data class HerAccessContext(
+internal data class HerAccessContext(
     val characterInstanceId: String,
     val channelId: String = "",
     val conversationId: String? = null,
@@ -178,7 +178,7 @@ public data class HerAccessContext(
     val adminCapabilities: Set<String> = emptySet()
 )
 
-public sealed interface HerScopeResolution {
+internal sealed interface HerScopeResolution {
     data class Granted(val access: HerAccessContext) : HerScopeResolution
     data class Unbound(val reason: String) : HerScopeResolution
     data class PendingVerification(val bindingId: String) : HerScopeResolution
@@ -188,7 +188,7 @@ public sealed interface HerScopeResolution {
     data class Denied(val reason: String) : HerScopeResolution
 }
 
-public sealed interface HerAccessValidation {
+internal sealed interface HerAccessValidation {
     data object Valid : HerAccessValidation
     data class Invalid(
         val reason: String,
@@ -201,7 +201,7 @@ public sealed interface HerAccessValidation {
  * owner, character/private scopes, local channel/binding, and any legacy QQ binding.
  * It never creates an ACTIVE QQ private binding.
  */
-public object PrologueHerIdentityBootstrap {
+internal object PrologueHerIdentityBootstrap {
     fun ensureLocalIdentity(state: HerState, now: Long = System.currentTimeMillis()): HerState {
         val identity = state.identity
         val initial = identity.ownerUserId == null || state.characterInstanceId.isBlank()
@@ -344,7 +344,7 @@ public object PrologueHerIdentityBootstrap {
     }
 }
 
-public class PrologueHerScopeResolver(
+internal class PrologueHerScopeResolver(
     private val coordinator: PrologueHerStateCoordinator
 ) {
     suspend fun resolve(
@@ -378,7 +378,7 @@ public class PrologueHerScopeResolver(
         }
 }
 
-public fun resolveScopeInState(
+internal fun resolveScopeInState(
     state: HerState,
     characterInstanceId: String,
     channelType: String,
@@ -548,7 +548,7 @@ public fun resolveScopeInState(
     )
 }
 
-public fun validateAccessInState(
+internal fun validateAccessInState(
     state: HerState,
     access: HerAccessContext
 ): HerAccessValidation {

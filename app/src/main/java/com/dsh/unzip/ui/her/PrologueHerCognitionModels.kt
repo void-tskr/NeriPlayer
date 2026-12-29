@@ -11,38 +11,38 @@ package com.dsh.unzip.ui.her
  * Simulation values are role-behaviour parameters, never claims of real physiology.
  */
 
-public const val HER_COGNITION_SCHEMA_VERSION = 3
-public const val HER_COGNITION_DISCLAIMER = "role_simulation_only"
-public const val HER_PROVENANCE_SCHEMA_VERSION = 1
+internal const val HER_COGNITION_SCHEMA_VERSION = 3
+internal const val HER_COGNITION_DISCLAIMER = "role_simulation_only"
+internal const val HER_PROVENANCE_SCHEMA_VERSION = 1
 
-public const val HER_PROV_MESSAGE = "MESSAGE"
-public const val HER_PROV_MEMORY = "MEMORY"
-public const val HER_PROV_EVENT = "EVENT"
-public const val HER_PROV_REFLECTION = "REFLECTION"
+internal const val HER_PROV_MESSAGE = "MESSAGE"
+internal const val HER_PROV_MEMORY = "MEMORY"
+internal const val HER_PROV_EVENT = "EVENT"
+internal const val HER_PROV_REFLECTION = "REFLECTION"
 
-public const val HER_PROV_EMOTION_LINK = "EMOTION_LINK"
-public const val HER_PROV_RUMINATION = "RUMINATION"
-public const val HER_PROV_CARE = "CARE"
-public const val HER_PROV_HABIT = "HABIT"
-public const val HER_PROV_PREDICTION = "PREDICTION"
-public const val HER_PROV_CONFLICT = "CONFLICT"
-public const val HER_PROV_AGENCY = "AGENCY"
-public const val HER_PROV_AGENCY_LOG = "AGENCY_LOG"
-public const val HER_PROV_KNOWLEDGE = "KNOWLEDGE"
-public const val HER_PROV_CALIBRATION = "CALIBRATION"
-public const val HER_PROV_USED_ACT = "USED_ACT"
-public const val HER_PROV_INNER_INTEREST = "INNER_INTEREST"
-public const val HER_PROV_INNER_BELIEF = "INNER_BELIEF"
-public const val HER_PROV_INNER_GOAL = "INNER_GOAL"
-public const val HER_PROV_INNER_THREAD = "INNER_THREAD"
-public const val HER_PROV_INNER_LINK = "INNER_LINK"
-public const val HER_PROV_INNER_PROPOSAL = "INNER_PROPOSAL"
+internal const val HER_PROV_EMOTION_LINK = "EMOTION_LINK"
+internal const val HER_PROV_RUMINATION = "RUMINATION"
+internal const val HER_PROV_CARE = "CARE"
+internal const val HER_PROV_HABIT = "HABIT"
+internal const val HER_PROV_PREDICTION = "PREDICTION"
+internal const val HER_PROV_CONFLICT = "CONFLICT"
+internal const val HER_PROV_AGENCY = "AGENCY"
+internal const val HER_PROV_AGENCY_LOG = "AGENCY_LOG"
+internal const val HER_PROV_KNOWLEDGE = "KNOWLEDGE"
+internal const val HER_PROV_CALIBRATION = "CALIBRATION"
+internal const val HER_PROV_USED_ACT = "USED_ACT"
+internal const val HER_PROV_INNER_INTEREST = "INNER_INTEREST"
+internal const val HER_PROV_INNER_BELIEF = "INNER_BELIEF"
+internal const val HER_PROV_INNER_GOAL = "INNER_GOAL"
+internal const val HER_PROV_INNER_THREAD = "INNER_THREAD"
+internal const val HER_PROV_INNER_LINK = "INNER_LINK"
+internal const val HER_PROV_INNER_PROPOSAL = "INNER_PROPOSAL"
 
-public data class HerCognitionState(
+internal data class HerCognitionState(
     val schemaVersion: Int = HER_COGNITION_SCHEMA_VERSION,
     /** Character-level state with no private source IDs, private text or Scope data. */
     val global: HerCognitionGlobalState = HerCognitionGlobalState(),
-    /** Authoritative per-Scope public state; never read across Scope authorization. */
+    /** Authoritative per-Scope internal state; never read across Scope authorization. */
     val scopes: Map<String, HerCognitionScopeState> = emptyMap()
 )
 
@@ -51,13 +51,13 @@ public data class HerCognitionState(
  * non-private role baseline shared by projections; everything learned from actual
  * conversations lives in [HerCognitionScopeState].
  */
-public data class HerCognitionGlobalState(
+internal data class HerCognitionGlobalState(
     val schemaVersion: Int = HER_COGNITION_SCHEMA_VERSION,
     val disclaimer: String = HER_COGNITION_DISCLAIMER,
     val neutralBaseline: Boolean = true
 )
 
-public data class HerCognitionScopeState(
+internal data class HerCognitionScopeState(
     val scopeId: String = "",
     val emotion: HerEmotionState = HerEmotionState(),
     val neurochem: HerNeurochemState = HerNeurochemState(),
@@ -75,7 +75,7 @@ public data class HerCognitionScopeState(
     val updatedAt: Long = 0L
 )
 
-public data class HerEmotionState(
+internal data class HerEmotionState(
     val dims: Map<String, Float> = emptyMap(),
     val fastDims: Map<String, Float> = emptyMap(),
     val mood: Float = 0f,
@@ -93,7 +93,7 @@ public data class HerEmotionState(
     val lastTickAt: Long = 0L
 )
 
-public data class HerNeurochemState(
+internal data class HerNeurochemState(
     val transmitters: Map<String, Float> = mapOf(
         HER_CHEM_DA to 0.5f, HER_CHEM_NE to 0.5f,
         HER_CHEM_ACH to 0.5f, HER_CHEM_HT to 0.5f
@@ -111,7 +111,7 @@ public data class HerNeurochemState(
     val lastTickAt: Long = 0L
 )
 
-public data class HerCareItem(
+internal data class HerCareItem(
     val text: String = "",
     val weight: Float = 0.5f,
     val valence: Float = 0f,
@@ -119,7 +119,7 @@ public data class HerCareItem(
     val at: Long = 0L
 )
 
-public data class HerHabitState(
+internal data class HerHabitState(
     val n: Float = 0f,
     val s: Float = 0f,
     val at: Long = 0L,
@@ -133,12 +133,12 @@ public data class HerHabitState(
 )
 
 /** One concrete, verifiable source identity (no inference from text). */
-public data class HerCognitionSourceRef(
+internal data class HerCognitionSourceRef(
     val kind: String = "",
     val id: String = ""
 )
 
-public data class HerCognitionSourceDraft(
+internal data class HerCognitionSourceDraft(
     val sourceKey: String = "",
     val anchors: List<HerCognitionSourceRef> = emptyList()
 )
@@ -150,7 +150,7 @@ public data class HerCognitionSourceDraft(
  * cascades such as Prediction -> Conflict or Prediction -> Calibration and is
  * re-evaluated after direct source contributions are updated.
  */
-public data class HerCognitionEvidence(
+internal data class HerCognitionEvidence(
     val id: String = newHerId("cev"),
     val targetType: String = "",
     val targetId: String = "",
@@ -164,7 +164,7 @@ public data class HerCognitionEvidence(
     val recordedAt: Long = 0L
 )
 
-public data class HerCognitionErasureAudit(
+internal data class HerCognitionErasureAudit(
     val id: String = newHerId("cerase"),
     val tombstoneId: String = "",
     /** PRECISE / PRECISE_WITH_DOWNGRADE / LEGACY_FALLBACK */
@@ -177,7 +177,7 @@ public data class HerCognitionErasureAudit(
     val at: Long = 0L
 )
 
-public data class HerCognitionProvenance(
+internal data class HerCognitionProvenance(
     val schemaVersion: Int = HER_PROVENANCE_SCHEMA_VERSION,
     val evidence: List<HerCognitionEvidence> = emptyList(),
     /** Target keys that existed before provenance tracking; kept until audited downgrade. */
@@ -198,7 +198,7 @@ public data class HerCognitionProvenance(
     val erasureAudits: List<HerCognitionErasureAudit> = emptyList()
 )
 
-public data class HerPsycheState(
+internal data class HerPsycheState(
     val cares: List<HerCareItem> = emptyList(),
     val habits: Map<String, HerHabitState> = emptyMap(),
     val usedActs: Map<String, Int> = emptyMap(),
@@ -208,7 +208,7 @@ public data class HerPsycheState(
     val lastTickAt: Long = 0L
 )
 
-public data class HerAgencyBelief(
+internal data class HerAgencyBelief(
     val name: String = "",
     val label: String = "",
     val expected: Float = 0.5f,
@@ -216,13 +216,13 @@ public data class HerAgencyBelief(
     val hit: Int = 0
 )
 
-public data class HerAgencyLogEntry(
+internal data class HerAgencyLogEntry(
     val text: String = "",
     val at: Long = 0L,
     val id: String = ""
 )
 
-public data class HerNeedsState(
+internal data class HerNeedsState(
     val contactLevel: Float = 0f,
     val contactAt: Long = 0L,
     val understoodLevel: Float = 0f,
@@ -233,7 +233,7 @@ public data class HerNeedsState(
     val lastNeedsAt: Long = 0L
 )
 
-public data class HerKnowledgeCalibration(
+internal data class HerKnowledgeCalibration(
     val bias: Float = 0f,
     val count: Int = 0,
     val right: Int = 0,
@@ -243,7 +243,7 @@ public data class HerKnowledgeCalibration(
     val lastAt: Long = 0L
 )
 
-public data class HerSelfPrediction(
+internal data class HerSelfPrediction(
     val id: String = "",
     val kind: String = "",
     val text: String = "",
@@ -259,12 +259,12 @@ public data class HerSelfPrediction(
     val say: String = ""
 )
 
-public data class HerCalibrationCount(
+internal data class HerCalibrationCount(
     val count: Int = 0,
     val hit: Int = 0
 )
 
-public data class HerCognitiveConflict(
+internal data class HerCognitiveConflict(
     val label: String = "",
     val pull: Float = 0f,
     val at: Long = 0L,
@@ -274,7 +274,7 @@ public data class HerCognitiveConflict(
     val id: String = ""
 )
 
-public data class HerSelfModelState(
+internal data class HerSelfModelState(
     val agency: Map<String, HerAgencyBelief> = emptyMap(),
     val agencyLog: List<HerAgencyLogEntry> = emptyList(),
     val needs: HerNeedsState = HerNeedsState(),
@@ -286,7 +286,7 @@ public data class HerSelfModelState(
     val lastTickAt: Long = 0L
 )
 
-public data class HerEmotionMemoryLink(
+internal data class HerEmotionMemoryLink(
     val id: String = newHerId("emlink"),
     val scopeId: String = "",
     val sourceMessageId: String? = null,
@@ -302,7 +302,7 @@ public data class HerEmotionMemoryLink(
     val updatedAt: Long = 0L
 )
 
-public data class HerCognitiveAppraisal(
+internal data class HerCognitiveAppraisal(
     val feelings: Map<String, Float> = emptyMap(),
     val userFeels: Map<String, Float> = emptyMap(),
     val about: String = "",
@@ -311,7 +311,7 @@ public data class HerCognitiveAppraisal(
     val source: String = "rule"
 )
 
-public data class HerNeurochemEffects(
+internal data class HerNeurochemEffects(
     val wanting: Float = 1f,
     val neSelect: Float = 0f,
     val novelBias: Float = 1f,
@@ -322,7 +322,7 @@ public data class HerNeurochemEffects(
 )
 
 /** DerivedProjection: computed temporarily from one authorized Scope; never written to state. */
-public data class HerCognitionProjection(
+internal data class HerCognitionProjection(
     val scopeId: String,
     val valence: Float,
     val arousal: Float,
@@ -336,7 +336,7 @@ public data class HerCognitionProjection(
     val derived: Boolean = true
 )
 
-public data class HerCognitionTrace(
+internal data class HerCognitionTrace(
     val mood: Float = 0f,
     val valence: Float = 0f,
     val arousal: Float = 0f,
@@ -348,9 +348,9 @@ public data class HerCognitionTrace(
 )
 
 // Simulation parameter names (never presented as real physiology measurements).
-public const val HER_CHEM_DA = "da"
-public const val HER_CHEM_NE = "ne"
-public const val HER_CHEM_ACH = "ach"
-public const val HER_CHEM_HT = "ht"
-public const val HER_CHEM_CORTISOL = "cortisol"
-public const val HER_CHEM_OXYTOCIN = "oxytocin"
+internal const val HER_CHEM_DA = "da"
+internal const val HER_CHEM_NE = "ne"
+internal const val HER_CHEM_ACH = "ach"
+internal const val HER_CHEM_HT = "ht"
+internal const val HER_CHEM_CORTISOL = "cortisol"
+internal const val HER_CHEM_OXYTOCIN = "oxytocin"
