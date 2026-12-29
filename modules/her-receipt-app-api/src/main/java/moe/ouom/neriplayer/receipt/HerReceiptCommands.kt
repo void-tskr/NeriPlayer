@@ -81,7 +81,8 @@ data class AddHerMemory(
     val content: String,
     val kind: String,
     val importance: Int,
-    override val expectedRevision: Long? = null
+    override val expectedRevision: Long? = null,
+    val confirmed: Boolean = false
 ) : HerReceiptCommand
 
 data class UpdateHerMemory(
@@ -89,7 +90,8 @@ data class UpdateHerMemory(
     val content: String,
     val kind: String,
     val importance: Int,
-    override val expectedRevision: Long? = null
+    override val expectedRevision: Long? = null,
+    val confirmed: Boolean = false
 ) : HerReceiptCommand
 
 data class ConfirmHerMemory(

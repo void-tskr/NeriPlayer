@@ -13,6 +13,10 @@ import moe.ouom.neriplayer.receipt.UpdateHerSettings
 import moe.ouom.neriplayer.receipt.RevokeHerBinding
 import moe.ouom.neriplayer.receipt.SetHerBehaviorEnabled
 import moe.ouom.neriplayer.receipt.SetHerMessageDraft
+import moe.ouom.neriplayer.receipt.AddHerMemory
+import moe.ouom.neriplayer.receipt.UpdateHerMemory
+import moe.ouom.neriplayer.receipt.ConfirmHerMemory
+import moe.ouom.neriplayer.receipt.RevokeHerMemory
 import moe.ouom.neriplayer.receipt.core.internal.state.HerStateRecoveryResult
 import moe.ouom.neriplayer.receipt.core.internal.state.HerStateAuthorityResult
 import moe.ouom.neriplayer.receipt.core.internal.state.TrustedStateAuthority
@@ -75,6 +79,12 @@ internal class TrustedAccessRegistry(
     }
 
     @Synchronized
+    fun scopeIdOf(handle: HerAccessHandle?): String? {
+        if (!isValid(handle)) return null
+        return handles[handle]?.scopeId
+    }
+
+    @Synchronized
     fun authorize(handle: HerAccessHandle?, permission: String): Boolean {
         if (!isValid(handle)) return false
         val record = handles[handle] ?: return false
@@ -122,6 +132,10 @@ internal class TrustedReceiptCoreRuntimeApi internal constructor(
             is RevokeHerBinding -> authority.revokeBinding(handle, command.bindingId, command.reason, command.expectedRevision)
             is SetHerBehaviorEnabled -> authority.setBehaviorEnabled(handle, command.enabled, command.expectedRevision)
             is SetHerMessageDraft -> authority.setMessageDraft(handle, command.messageId, command.content, command.expectedRevision)
+            is AddHerMemory -> authority.addMemory(handle, command.content, command.kind, command.importance, command.confirmed, command.expectedRevision)
+            is UpdateHerMemory -> authority.updateMemory(handle, command.id, command.content, command.kind, command.importance, command.confirmed, command.expectedRevision)
+            is ConfirmHerMemory -> authority.confirmMemory(handle, command.id, command.confirmed, command.expectedRevision)
+            is RevokeHerMemory -> authority.revokeMemory(handle, command.id, command.reason, command.expectedRevision)
             else -> return HerReceiptCommandResult(false, error = "unsupported_command")
         }
         return when (result) {

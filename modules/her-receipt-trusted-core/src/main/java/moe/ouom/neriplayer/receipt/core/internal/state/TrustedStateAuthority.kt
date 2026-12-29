@@ -45,6 +45,8 @@ internal class TrustedStateAuthority(
 ) {
     private var state: HerState = initialState
     private val initial: HerState = initialState
+    private val mutex = Mutex()
+    private class Rejection(val reason: String) : RuntimeException(reason)
 
     /**
      * Startup recovery: reconcile StateStore journal/readback first; only a
@@ -147,28 +149,212 @@ internal class TrustedStateAuthority(
         )
     }
 
+    suspend fun addMemory(
+        handle: HerAccessHandle,
+        content: String,
+        kind: String,
+        importance: Int,
+        confirmed: Boolean,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult {
+        val scopeId = access.scopeIdOf(handle) ?: return HerStateAuthorityResult.Denied("missing_scope")
+        return commit(handle, expectedRevision, "state.write") { current ->
+            if (!isPrivateScope(current, scopeId)) throw Rejection("private_scope_required")
+            val text = content.trim()
+            if (text.isBlank()) throw Rejection("memory_content_blank")
+            if (current.memories.size >= HER_MEMORY_MAX_RECORDS) throw Rejection("memory_capacity_exceeded")
+            val normalizedKind = normalizeMemoryKind(kind)
+            val memory = HerMemory(
+                kind = normalizedKind,
+                content = text.take(HER_MEMORY_CONTENT_MAX),
+                importance = importance.coerceIn(1, 5),
+                scopeId = scopeId,
+                provenanceStatus = HER_PROVENANCE_UNKNOWN,
+                userConfirmed = confirmed,
+                createdAt = clock(),
+                updatedAt = clock(),
+                layer = HER_MEMORY_LAYER_L1,
+                lifecycle = if (confirmed) HER_MEMORY_LIFECYCLE_ACTIVE else HER_MEMORY_LIFECYCLE_CANDIDATE,
+                sourceNature = HER_MEMORY_SOURCE_USER_STATEMENT,
+                layerOrigin = "manual",
+                lifecycleChangedAt = clock(),
+                contentHash = memoryContentHash(text.take(HER_MEMORY_CONTENT_MAX), scopeId, HER_MEMORY_LAYER_L1),
+                normalizedKey = memoryNormalizedKey(text.take(HER_MEMORY_CONTENT_MAX), scopeId, HER_MEMORY_LAYER_L1, normalizedKind)
+            )
+            val (revisions, audits) = appendMemoryRevision(
+                current.memoryRevisions,
+                current.memoryRevisionTrimAudits,
+                memory.toTrustedRevision(HER_MEMORY_REVISION_ACTION_CREATE, clock(), "user add"),
+                clock()
+            )
+            current.copy(
+                memories = current.memories + memory,
+                memoryRevisions = revisions,
+                memoryRevisionTrimAudits = audits
+            )
+        }
+    }
+
+    suspend fun updateMemory(
+        handle: HerAccessHandle,
+        id: String,
+        content: String,
+        kind: String,
+        importance: Int,
+        confirmed: Boolean,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult {
+        val scopeId = access.scopeIdOf(handle) ?: return HerStateAuthorityResult.Denied("missing_scope")
+        return commit(handle, expectedRevision, "state.write") { current ->
+            if (!isPrivateScope(current, scopeId)) throw Rejection("private_scope_required")
+            val old = current.memories.firstOrNull { it.id == id && it.scopeId == scopeId }
+                ?: throw Rejection("memory_not_found")
+            if (old.lifecycle == HER_MEMORY_LIFECYCLE_REVOKED || old.lifecycle == HER_MEMORY_LIFECYCLE_EXPIRED) {
+                throw Rejection("memory_revoked_or_expired")
+            }
+            val text = content.trim()
+            if (text.isBlank()) throw Rejection("memory_content_blank")
+            val newKind = normalizeMemoryKind(kind)
+            val newImportance = importance.coerceIn(1, 5)
+            val contentChanged = text != old.content || newKind != old.kind || newImportance != old.importance
+            if (!contentChanged && old.userConfirmed == confirmed) return@commit current
+            val updated = old.copy(
+                content = text.take(HER_MEMORY_CONTENT_MAX),
+                kind = newKind,
+                importance = newImportance,
+                userConfirmed = confirmed,
+                provenanceStatus = if (contentChanged) {
+                    if (old.sourceMessageIds.isNotEmpty()) HER_PROVENANCE_APPROXIMATE else HER_PROVENANCE_UNKNOWN
+                } else old.provenanceStatus,
+                updatedAt = clock(),
+                lifecycle = if (!contentChanged && old.lifecycle == HER_MEMORY_LIFECYCLE_CANDIDATE && confirmed) {
+                    HER_MEMORY_LIFECYCLE_ACTIVE
+                } else old.lifecycle,
+                lifecycleChangedAt = if (!contentChanged && old.lifecycle == HER_MEMORY_LIFECYCLE_CANDIDATE && confirmed) {
+                    clock()
+                } else old.lifecycleChangedAt,
+                contentHash = memoryContentHash(text.take(HER_MEMORY_CONTENT_MAX), scopeId, old.layer),
+                normalizedKey = memoryNormalizedKey(text.take(HER_MEMORY_CONTENT_MAX), scopeId, old.layer, newKind),
+                memoryVersion = old.memoryVersion + 1
+            )
+            val action = if (contentChanged) HER_MEMORY_REVISION_ACTION_UPDATE else HER_MEMORY_REVISION_ACTION_CONFIRM
+            val (revisions, audits) = appendMemoryRevision(
+                current.memoryRevisions,
+                current.memoryRevisionTrimAudits,
+                updated.toTrustedRevision(action, clock(), "user edit"),
+                clock()
+            )
+            current.copy(
+                memories = current.memories.map { if (it.id == id) updated else it },
+                memoryRevisions = revisions,
+                memoryRevisionTrimAudits = audits
+            )
+        }
+    }
+
+    suspend fun confirmMemory(
+        handle: HerAccessHandle,
+        id: String,
+        confirmed: Boolean,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult {
+        val scopeId = access.scopeIdOf(handle) ?: return HerStateAuthorityResult.Denied("missing_scope")
+        return commit(handle, expectedRevision, "state.write") { current ->
+            if (!isPrivateScope(current, scopeId)) throw Rejection("private_scope_required")
+            val old = current.memories.firstOrNull { it.id == id && it.scopeId == scopeId }
+                ?: throw Rejection("memory_not_found")
+            if (old.lifecycle == HER_MEMORY_LIFECYCLE_REVOKED || old.lifecycle == HER_MEMORY_LIFECYCLE_EXPIRED) {
+                throw Rejection("memory_revoked_or_expired")
+            }
+            if (old.userConfirmed == confirmed) return@commit current
+            val activate = confirmed && old.lifecycle == HER_MEMORY_LIFECYCLE_CANDIDATE
+            val updated = old.copy(
+                userConfirmed = confirmed,
+                lifecycle = if (activate) HER_MEMORY_LIFECYCLE_ACTIVE else old.lifecycle,
+                lifecycleChangedAt = if (activate) clock() else old.lifecycleChangedAt,
+                updatedAt = clock(),
+                memoryVersion = old.memoryVersion + 1
+            )
+            val (revisions, audits) = appendMemoryRevision(
+                current.memoryRevisions,
+                current.memoryRevisionTrimAudits,
+                updated.toTrustedRevision(HER_MEMORY_REVISION_ACTION_CONFIRM, clock(), "user confirm"),
+                clock()
+            )
+            current.copy(
+                memories = current.memories.map { if (it.id == id) updated else it },
+                memoryRevisions = revisions,
+                memoryRevisionTrimAudits = audits
+            )
+        }
+    }
+
+    suspend fun revokeMemory(
+        handle: HerAccessHandle,
+        id: String,
+        reason: String,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult {
+        val scopeId = access.scopeIdOf(handle) ?: return HerStateAuthorityResult.Denied("missing_scope")
+        return commit(handle, expectedRevision, "state.write") { current ->
+            if (!isPrivateScope(current, scopeId)) throw Rejection("private_scope_required")
+            val old = current.memories.firstOrNull { it.id == id && it.scopeId == scopeId }
+                ?: throw Rejection("memory_not_found")
+            if (old.lifecycle == HER_MEMORY_LIFECYCLE_REVOKED || old.revokedAt != null) return@commit current
+            val updated = old.copy(
+                revokedAt = clock(),
+                lifecycle = HER_MEMORY_LIFECYCLE_REVOKED,
+                lifecycleChangedAt = clock(),
+                updatedAt = clock(),
+                memoryVersion = old.memoryVersion + 1
+            )
+            val (revisions, audits) = appendMemoryRevision(
+                current.memoryRevisions,
+                current.memoryRevisionTrimAudits,
+                updated.toTrustedRevision(HER_MEMORY_REVISION_ACTION_REVOKE, clock(), reason),
+                clock()
+            )
+            current.copy(
+                memories = current.memories.map { if (it.id == id) updated else it },
+                memoryRevisions = revisions,
+                memoryRevisionTrimAudits = audits
+            )
+        }
+    }
+
+    private fun isPrivateScope(state: HerState, scopeId: String): Boolean =
+        state.identity.scopes.any {
+            it.id == scopeId && it.type == HER_SCOPE_TYPE_PRIVATE &&
+                it.characterInstanceId == state.characterInstanceId &&
+                it.ownerUserId == state.identity.ownerUserId
+        }
+
     private suspend fun commit(
         handle: HerAccessHandle,
         expectedRevision: Long?,
         requiredPermission: String,
         transform: (HerState) -> HerState
-    ): HerStateAuthorityResult {
+    ): HerStateAuthorityResult = mutex.withLock {
         if (!access.authorize(handle, requiredPermission)) {
-            return HerStateAuthorityResult.Denied("access_or_permission_rejected")
+            return@withLock HerStateAuthorityResult.Denied("access_or_permission_rejected")
         }
         val current = state
         if (expectedRevision != null && expectedRevision != current.stateRevision) {
-            return HerStateAuthorityResult.Conflict(current.stateRevision)
+            return@withLock HerStateAuthorityResult.Conflict(current.stateRevision)
         }
-        val nextRaw = transform(current)
+        val nextRaw = try {
+            transform(current)
+        } catch (rejected: Rejection) {
+            return@withLock HerStateAuthorityResult.Denied(rejected.reason)
+        }
         when (val check = HerProtectedStateGuard.check(current, nextRaw, HerStateMutationAuthority.ORDINARY)) {
-            is HerProtectedStateCheck.Denied -> return HerStateAuthorityResult.Denied(check.reason)
+            is HerProtectedStateCheck.Denied -> return@withLock HerStateAuthorityResult.Denied(check.reason)
             HerProtectedStateCheck.Allowed -> Unit
         }
         val next = nextRaw.copy(stateRevision = current.stateRevision + 1L)
         val txId = txIdGenerator()
         val ack = store.commit(txId, current.stateRevision, encode(next))
-        return when (ack.state) {
+        when (ack.state) {
             HerCommitState.COMMITTED -> {
                 state = next
                 HerStateAuthorityResult.Committed(next, next.stateRevision, ack.txId)
