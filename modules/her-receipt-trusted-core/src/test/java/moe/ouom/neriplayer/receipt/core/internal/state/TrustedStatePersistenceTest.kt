@@ -27,7 +27,7 @@ class TrustedStatePersistenceTest {
         val stateFile = File(dir, "state.enc")
         val journal = File(dir, "state_commit.journal")
         val access = TrustedAccessRegistry(clock = { 1_000L })
-        val writer = access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.write")))!!
+        val writer = access.acquire(HerAccessRequest(HerAccessRole.OWNER, "scope-1", setOf("state.write", "state.admin")))!!
         val first = TrustedStatePersistence(stateFile, journal, XorCipher()).createAuthority(access)
         assertTrue(first.loadAndReconcile() is HerStateRecoveryResult.Loaded)
         val before = first.snapshot()

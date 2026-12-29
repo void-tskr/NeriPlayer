@@ -93,7 +93,7 @@ internal class TrustedAccessRegistry(
 
     private companion object {
         val BUSINESS_PERMISSIONS = setOf("state.read", "state.write", "dispatch.request", "unknown.review")
-        val OWNER_PERMISSIONS = BUSINESS_PERMISSIONS + setOf("access.owner", "restore.request", "audit.read")
+        val OWNER_PERMISSIONS = BUSINESS_PERMISSIONS + setOf("access.owner", "restore.request", "audit.read", "state.admin")
     }
 }
 

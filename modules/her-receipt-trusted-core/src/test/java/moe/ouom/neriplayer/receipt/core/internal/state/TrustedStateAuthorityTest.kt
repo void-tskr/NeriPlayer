@@ -61,7 +61,7 @@ class TrustedStateAuthorityTest {
     @Test
     fun `settings and persona commit through core authority with access and revision`() = runTest {
         val (access, _, authority) = setup()
-        val writer = access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.write")))!!
+        val writer = access.acquire(HerAccessRequest(HerAccessRole.OWNER, "scope-1", setOf("state.write", "state.admin")))!!
         val before = authority.snapshot()
         val settings = before.settings.copy(cloud = before.settings.cloud.copy(model = "model-a"))
         val result = authority.updateSettings(writer, settings, before.stateRevision)
@@ -85,12 +85,12 @@ class TrustedStateAuthorityTest {
         val denied = authority.updateSettings(reader, before.settings, null)
         assertTrue(denied is HerStateAuthorityResult.Denied)
         val stale = authority.updateSettings(
-            access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.write")))!!,
+            access.acquire(HerAccessRequest(HerAccessRole.OWNER, "scope-1", setOf("state.write", "state.admin")))!!,
             before.settings,
             99L
         )
         assertTrue(stale is HerStateAuthorityResult.Conflict)
-        val invalidated = access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.write")))!!
+        val invalidated = access.acquire(HerAccessRequest(HerAccessRole.OWNER, "scope-1", setOf("state.write", "state.admin")))!!
         access.invalidateAll()
         assertTrue(authority.updatePersona(invalidated, before.persona, null) is HerStateAuthorityResult.Denied)
         assertEquals(before, authority.snapshot())
@@ -100,7 +100,7 @@ class TrustedStateAuthorityTest {
     fun `loadAndReconcile restores authoritative state and rejects undecodable bytes`() = runTest {
         val fs = FakeFs()
         val (access, store, authority) = setup(fs)
-        val writer = access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.write")))!!
+        val writer = access.acquire(HerAccessRequest(HerAccessRole.OWNER, "scope-1", setOf("state.write", "state.admin")))!!
         val settings = authority.snapshot().settings.copy(cloud = authority.snapshot().settings.cloud.copy(model = "persisted"))
         assertTrue(authority.updateSettings(writer, settings, null) is HerStateAuthorityResult.Committed)
         val recovered = TrustedStateAuthority(
@@ -130,7 +130,7 @@ class TrustedStateAuthorityTest {
     fun `not committed store failure leaves authority snapshot unchanged`() = runTest {
         val fs = FakeFs()
         val (access, _, authority) = setup(fs)
-        val writer = access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.write")))!!
+        val writer = access.acquire(HerAccessRequest(HerAccessRole.OWNER, "scope-1", setOf("state.write", "state.admin")))!!
         val before = authority.snapshot()
         fs.failWriteTemp = true
         val result = authority.updateSettings(

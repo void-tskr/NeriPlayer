@@ -50,7 +50,7 @@ class TrustedReceiptCoreRuntimeTest {
     fun `settings and persona commands execute with permission and stale revision rejection`() = runTest {
         val access = TrustedAccessRegistry(clock = { 1_000L })
         val runtime = runtime(access)
-        val writer = access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.write")))!!
+        val writer = access.acquire(HerAccessRequest(HerAccessRole.OWNER, "scope-1", setOf("state.write", "state.admin")))!!
         val first = runtime.execute(writer, UpdateHerSettings(HerSettings(), 0L))
         assertTrue(first.accepted)
         assertEquals(1L, first.revision)
@@ -73,7 +73,7 @@ class TrustedReceiptCoreRuntimeTest {
         val denied = runtime.execute(reader, UpdateHerSettings(HerSettings(), 0L))
         assertFalse(denied.accepted)
         assertTrue(denied.error!!.startsWith("permission_denied"))
-        val writer = access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.write")))!!
+        val writer = access.acquire(HerAccessRequest(HerAccessRole.OWNER, "scope-1", setOf("state.write", "state.admin")))!!
         access.invalidateAll()
         val invalid = runtime.execute(writer, UpdateHerSettings(HerSettings(), 0L))
         assertFalse(invalid.accepted)

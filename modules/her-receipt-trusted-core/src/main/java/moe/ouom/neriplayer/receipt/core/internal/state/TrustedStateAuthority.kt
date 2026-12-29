@@ -67,7 +67,7 @@ internal class TrustedStateAuthority(
         handle: HerAccessHandle,
         settings: HerSettings,
         expectedRevision: Long?
-    ): HerStateAuthorityResult = commit(handle, expectedRevision) { current ->
+    ): HerStateAuthorityResult = commit(handle, expectedRevision, "state.admin") { current ->
         current.copy(settings = settings)
     }
 
@@ -75,16 +75,17 @@ internal class TrustedStateAuthority(
         handle: HerAccessHandle,
         persona: HerPersona,
         expectedRevision: Long?
-    ): HerStateAuthorityResult = commit(handle, expectedRevision) { current ->
+    ): HerStateAuthorityResult = commit(handle, expectedRevision, "state.admin") { current ->
         current.copy(persona = persona)
     }
 
     private suspend fun commit(
         handle: HerAccessHandle,
         expectedRevision: Long?,
+        requiredPermission: String,
         transform: (HerState) -> HerState
     ): HerStateAuthorityResult {
-        if (!access.authorize(handle, "state.write")) {
+        if (!access.authorize(handle, requiredPermission)) {
             return HerStateAuthorityResult.Denied("access_or_permission_rejected")
         }
         val current = state
