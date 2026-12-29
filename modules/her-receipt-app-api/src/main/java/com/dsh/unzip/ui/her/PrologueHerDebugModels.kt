@@ -1,25 +1,25 @@
 package com.dsh.unzip.ui.her
 
-internal const val HER_DEBUG_MODE_NORMAL = "NORMAL"
-internal const val HER_DEBUG_MODE_DISABLED = "DISABLED"
-internal const val HER_DEBUG_MODE_FIXED = "FIXED"
-internal val HER_DEBUG_MODES = listOf(HER_DEBUG_MODE_NORMAL, HER_DEBUG_MODE_DISABLED, HER_DEBUG_MODE_FIXED)
+public const val HER_DEBUG_MODE_NORMAL = "NORMAL"
+public const val HER_DEBUG_MODE_DISABLED = "DISABLED"
+public const val HER_DEBUG_MODE_FIXED = "FIXED"
+public val HER_DEBUG_MODES = listOf(HER_DEBUG_MODE_NORMAL, HER_DEBUG_MODE_DISABLED, HER_DEBUG_MODE_FIXED)
 
 /** 调试测试模式默认关闭；关闭时聊天链路与正式行为完全一致。 */
-internal data class HerDebugConfig(
+public data class HerDebugConfig(
     val enabled: Boolean = false,
     val mode: String = HER_DEBUG_MODE_NORMAL,
     /** FIXED 模式下手动指定的样本 ID，逗号/空格分隔。 */
     val fixedSampleIds: String = ""
 )
 
-internal data class HerDebugMessage(
+public data class HerDebugMessage(
     val role: String = "",
     val content: String = "",
     val imageCount: Int = 0
 )
 
-internal data class HerDebugSampleCandidate(
+public data class HerDebugSampleCandidate(
     val rank: Int = 0,
     val sampleId: String = "",
     val vectorSimilarity: Float? = null,
@@ -29,7 +29,7 @@ internal data class HerDebugSampleCandidate(
     val starred: Boolean = false
 )
 
-internal data class HerDebugSample(
+public data class HerDebugSample(
     val id: String = "",
     val userText: String = "",
     val herText: String = "",
@@ -42,7 +42,7 @@ internal data class HerDebugSample(
 )
 
 /** 需求中的 mood / targetLength / humorIntensity 与内部字段一一对应。 */
-internal data class HerDebugDecision(
+public data class HerDebugDecision(
     val scenario: String = "",
     val behavior: String = "",
     val posture: String = "",
@@ -56,7 +56,7 @@ internal data class HerDebugDecision(
     val reason: String = ""
 )
 
-internal data class HerDebugPhase(
+public data class HerDebugPhase(
     val name: String = "",
     val startedAt: Long = 0L,
     val durationMs: Long = 0L,
@@ -67,12 +67,12 @@ internal data class HerDebugPhase(
     val firstTokenMs: Long? = null
 )
 
-internal data class HerDebugRecall(
+public data class HerDebugRecall(
     val memories: List<HerMemory> = emptyList(),
     val events: List<HerEvent> = emptyList()
 )
 
-internal data class HerPromptBudgetReport(
+public data class HerPromptBudgetReport(
     val totalBudget: Int = 0,
     val totalChars: Int = 0,
     val systemChars: Int = 0,
@@ -90,13 +90,13 @@ internal data class HerPromptBudgetReport(
     val omittedHistoryMessages: Int = 0
 )
 
-internal data class HerBuiltPrompt(
+public data class HerBuiltPrompt(
     val messages: List<HerPromptMessage>,
     val budget: HerPromptBudgetReport
 )
 
 /** 只记录人格提示词用到的字段，不记录头像 Base64。 */
-internal data class HerDebugPersona(
+public data class HerDebugPersona(
     val name: String = "",
     val identity: String = "",
     val personality: String = "",
@@ -105,7 +105,7 @@ internal data class HerDebugPersona(
     val relationship: String = ""
 )
 
-internal data class HerDebugGenerationRequest(
+public data class HerDebugGenerationRequest(
     val promptVersion: String = "",
     val persona: HerDebugPersona = HerDebugPersona(),
     val dynamicState: HerDynamicState? = null,
@@ -119,7 +119,7 @@ internal data class HerDebugGenerationRequest(
     val imageCount: Int = 0
 )
 
-internal data class HerDebugTrace(
+public data class HerDebugTrace(
     var version: Int = 1,
     var traceId: String = "",
     var startedAt: Long = 0L,
@@ -191,7 +191,7 @@ internal data class HerDebugTrace(
     var relatedSourceMessageIds: List<String> = emptyList()
 )
 
-internal data class HerDebugTraceMeta(
+public data class HerDebugTraceMeta(
     val traceId: String,
     val startedAt: Long,
     val mode: String,
@@ -200,13 +200,13 @@ internal data class HerDebugTraceMeta(
     val scopeId: String = ""
 )
 
-internal fun HerPromptMessage.toDebugMessage(): HerDebugMessage =
+public fun HerPromptMessage.toDebugMessage(): HerDebugMessage =
     HerDebugMessage(role = role, content = content, imageCount = images.size)
 
-internal fun HerChatMessage.toDebugMessage(): HerDebugMessage =
+public fun HerChatMessage.toDebugMessage(): HerDebugMessage =
     HerDebugMessage(role = role, content = content, imageCount = images.orEmpty().size)
 
-internal fun HerDialogueSample.toDebugSample(): HerDebugSample =
+public fun HerDialogueSample.toDebugSample(): HerDebugSample =
     HerDebugSample(
         id = id,
         userText = userText,
@@ -219,7 +219,7 @@ internal fun HerDialogueSample.toDebugSample(): HerDebugSample =
         behavior = behavior
     )
 
-internal fun HerDecision.toDebugDecision(): HerDebugDecision =
+public fun HerDecision.toDebugDecision(): HerDebugDecision =
     HerDebugDecision(
         scenario = scenario,
         behavior = behavior,
@@ -234,7 +234,7 @@ internal fun HerDecision.toDebugDecision(): HerDebugDecision =
         reason = reason
     )
 
-internal fun HerPersona.toDebugPersona(): HerDebugPersona =
+public fun HerPersona.toDebugPersona(): HerDebugPersona =
     HerDebugPersona(
         name = name,
         identity = identity,

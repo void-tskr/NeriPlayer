@@ -5,20 +5,6 @@ package com.dsh.unzip.ui.her
  * against the current State before returning data; blank, unresolved, stale or
  * forged Scopes never mean global access.
  */
-internal fun HerAccessContext.canReadScope(scopeId: String): Boolean =
-    scopeId.isNotBlank() && scopeId != HER_SCOPE_UNRESOLVED && grants.any {
-        it.scopeId == scopeId && HER_SCOPE_CAPABILITY_READ in it.capabilities
-    }
-
-internal fun HerAccessContext.canWriteScope(scopeId: String): Boolean =
-    scopeId.isNotBlank() && scopeId != HER_SCOPE_UNRESOLVED && grants.any {
-        it.scopeId == scopeId && HER_SCOPE_CAPABILITY_WRITE in it.capabilities
-    }
-
-internal fun HerAccessContext.canManageOwner(): Boolean =
-    HER_ADMIN_MANAGE in adminCapabilities
-
-/** True only when the resolved Access targets an authorized PRIVATE Scope. */
 internal fun HerState.isPrivateAccess(access: HerAccessContext?): Boolean {
     if (access == null) return false
     val scopeId = access.scopeId?.takeIf { it.isNotBlank() } ?: return false

@@ -8,27 +8,27 @@ import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
 
-internal const val HER_PRIVACY_UNKNOWN = "unknown"
-internal const val HER_PRIVACY_NO_PRIVATE_FACTS = "no_private_facts"
-internal const val HER_PRIVACY_CONTAINS_PRIVATE_FACTS = "contains_private_facts"
+public const val HER_PRIVACY_UNKNOWN = "unknown"
+public const val HER_PRIVACY_NO_PRIVATE_FACTS = "no_private_facts"
+public const val HER_PRIVACY_CONTAINS_PRIVATE_FACTS = "contains_private_facts"
 
-internal const val HER_SAMPLE_REVIEW_CANDIDATE = "candidate"
-internal const val HER_SAMPLE_REVIEW_APPROVED = "approved"
-internal const val HER_SAMPLE_REVIEW_REJECTED = "rejected"
+public const val HER_SAMPLE_REVIEW_CANDIDATE = "candidate"
+public const val HER_SAMPLE_REVIEW_APPROVED = "approved"
+public const val HER_SAMPLE_REVIEW_REJECTED = "rejected"
 
-internal const val HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION = "OWNER_MANUAL_CREATION"
-internal const val HER_EVIDENCE_SOURCE_OWNER_IMPORT_REVIEW = "OWNER_IMPORT_REVIEW"
+public const val HER_EVIDENCE_SOURCE_OWNER_MANUAL_CREATION = "OWNER_MANUAL_CREATION"
+public const val HER_EVIDENCE_SOURCE_OWNER_IMPORT_REVIEW = "OWNER_IMPORT_REVIEW"
 
-internal const val HER_SAMPLE_SOURCE_LOCAL_MANUAL = "manual"
-internal const val HER_SAMPLE_SOURCE_GENERIC = "generic"
-internal const val HER_SAMPLE_SOURCE_IMPORT = "import"
-internal const val HER_SAMPLE_SOURCE_JSONL = "imported_jsonl"
+public const val HER_SAMPLE_SOURCE_LOCAL_MANUAL = "manual"
+public const val HER_SAMPLE_SOURCE_GENERIC = "generic"
+public const val HER_SAMPLE_SOURCE_IMPORT = "import"
+public const val HER_SAMPLE_SOURCE_JSONL = "imported_jsonl"
 /** Legacy source value persisted by earlier 1.4.x JSONL imports. */
-internal const val HER_SAMPLE_SOURCE_JSONL_LEGACY = "jsonl"
-internal const val HER_SAMPLE_SOURCE_LEGACY_UNKNOWN = "legacy_unknown"
-internal const val HER_SAMPLE_SOURCE_LEGACY_STATE = "legacy_state"
+public const val HER_SAMPLE_SOURCE_JSONL_LEGACY = "jsonl"
+public const val HER_SAMPLE_SOURCE_LEGACY_UNKNOWN = "legacy_unknown"
+public const val HER_SAMPLE_SOURCE_LEGACY_STATE = "legacy_state"
 
-internal val HER_SAMPLE_IMPORTED_SOURCES = setOf(
+public val HER_SAMPLE_IMPORTED_SOURCES = setOf(
     HER_SAMPLE_SOURCE_JSONL,
     HER_SAMPLE_SOURCE_JSONL_LEGACY,
     HER_SAMPLE_SOURCE_LEGACY_UNKNOWN,
@@ -48,7 +48,7 @@ private val HER_SAMPLE_UNPROVEN_SOURCE_MARKERS = setOf(
  * clean identifier shape and are not explicit unproven markers. Generic, blank,
  * unknown, unverified and malformed values remain unproven and stay blocked.
  */
-internal fun isLegacyImportedSampleSource(source: String): Boolean {
+public fun isLegacyImportedSampleSource(source: String): Boolean {
     val normalized = source.trim()
     if (normalized.isEmpty() || normalized in HER_SAMPLE_IMPORTED_SOURCES) return false
     val lower = normalized.lowercase()
@@ -59,18 +59,18 @@ internal fun isLegacyImportedSampleSource(source: String): Boolean {
     return HER_SAMPLE_LEGACY_SOURCE_PATTERN.matches(normalized)
 }
 
-internal fun isImportedSampleSource(source: String): Boolean =
+public fun isImportedSampleSource(source: String): Boolean =
     source in HER_SAMPLE_IMPORTED_SOURCES || isLegacyImportedSampleSource(source)
-internal const val HER_EVIDENCE_STATUS_ACTIVE = "ACTIVE"
-internal const val HER_EVIDENCE_STATUS_REVOKED = "REVOKED"
-internal const val HER_EVIDENCE_VERSION = 1
-internal const val HER_EVIDENCE_ALGORITHM = "HmacSHA256"
-internal const val HER_EVIDENCE_KEY_ALIAS = "prologue_her_sample_evidence_v1"
+public const val HER_EVIDENCE_STATUS_ACTIVE = "ACTIVE"
+public const val HER_EVIDENCE_STATUS_REVOKED = "REVOKED"
+public const val HER_EVIDENCE_VERSION = 1
+public const val HER_EVIDENCE_ALGORITHM = "HmacSHA256"
+public const val HER_EVIDENCE_KEY_ALIAS = "prologue_her_sample_evidence_v1"
 
-internal const val HER_ADMIN_SAMPLE_REVIEW = "sample_review"
-internal const val HER_ADMIN_SAMPLE_CREATE = "sample_create"
+public const val HER_ADMIN_SAMPLE_REVIEW = "sample_review"
+public const val HER_ADMIN_SAMPLE_CREATE = "sample_create"
 
-internal data class HerSampleProvenanceEvidence(
+public data class HerSampleProvenanceEvidence(
     val evidenceId: String = newHerId("ev"),
     val evidenceVersion: Int = HER_EVIDENCE_VERSION,
     val sampleId: String,
@@ -88,12 +88,12 @@ internal data class HerSampleProvenanceEvidence(
     val signature: String = ""
 )
 
-internal interface HerSampleEvidenceSigner {
+public interface HerSampleEvidenceSigner {
     fun sign(payload: ByteArray): ByteArray?
     fun verify(payload: ByteArray, signature: ByteArray): Boolean
 }
 
-internal object HerSampleEvidenceKeystoreSigner : HerSampleEvidenceSigner {
+public object HerSampleEvidenceKeystoreSigner : HerSampleEvidenceSigner {
     private const val KEYSTORE = "AndroidKeyStore"
 
     @Synchronized
@@ -122,7 +122,7 @@ internal object HerSampleEvidenceKeystoreSigner : HerSampleEvidenceSigner {
     }.getOrDefault(false)
 }
 
-internal fun HerSampleProvenanceEvidence.signingPayload(
+public fun HerSampleProvenanceEvidence.signingPayload(
     gson: com.google.gson.Gson = com.google.gson.GsonBuilder().disableHtmlEscaping().create()
 ): ByteArray {
     val canonical = linkedMapOf(
@@ -144,7 +144,7 @@ internal fun HerSampleProvenanceEvidence.signingPayload(
     return gson.toJson(canonical).toByteArray(Charsets.UTF_8)
 }
 
-internal fun HerSampleProvenanceEvidence.copySigned(
+public fun HerSampleProvenanceEvidence.copySigned(
     signer: HerSampleEvidenceSigner,
     gson: com.google.gson.Gson = com.google.gson.GsonBuilder().disableHtmlEscaping().create()
 ): HerSampleProvenanceEvidence {
@@ -153,7 +153,7 @@ internal fun HerSampleProvenanceEvidence.copySigned(
     return unsigned.copy(signature = Base64.getEncoder().encodeToString(signed))
 }
 
-internal fun HerSampleProvenanceEvidence.verifySignature(
+public fun HerSampleProvenanceEvidence.verifySignature(
     signer: HerSampleEvidenceSigner,
     gson: com.google.gson.Gson = com.google.gson.GsonBuilder().disableHtmlEscaping().create()
 ): Boolean {
@@ -161,7 +161,7 @@ internal fun HerSampleProvenanceEvidence.verifySignature(
     return signer.verify(signingPayload(gson), bytes)
 }
 
-internal fun sampleContentSha256(sample: HerDialogueSample): String =
+public fun sampleContentSha256(sample: HerDialogueSample): String =
     sha256Hex(
         listOf(
             sample.userText,

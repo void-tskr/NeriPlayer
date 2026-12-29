@@ -9,9 +9,9 @@ package com.dsh.unzip.ui.her
  * IDs are preserved verbatim (original ownership) and remain unreachable until an
  * explicit migration maps them.
  */
-internal const val HER_SCOPE_UNRESOLVED = "scope:unresolved"
+public const val HER_SCOPE_UNRESOLVED = "scope:unresolved"
 
-internal fun HerScope.hasStableIdentity(): Boolean =
+public fun HerScope.hasStableIdentity(): Boolean =
     id.isNotBlank() && id != HER_SCOPE_UNRESOLVED && characterInstanceId.isNotBlank() && when (type) {
         HER_SCOPE_TYPE_CHARACTER -> true
         HER_SCOPE_TYPE_PRIVATE -> !ownerUserId.isNullOrBlank()
@@ -20,14 +20,14 @@ internal fun HerScope.hasStableIdentity(): Boolean =
     }
 
 /** Canonical identity key (not an unstable raw conversation ID). */
-internal fun HerScope.stableIdentityKey(): String? = if (!hasStableIdentity()) null else when (type) {
+public fun HerScope.stableIdentityKey(): String? = if (!hasStableIdentity()) null else when (type) {
     HER_SCOPE_TYPE_CHARACTER -> "character|$characterInstanceId"
     HER_SCOPE_TYPE_PRIVATE -> "private|$characterInstanceId|$ownerUserId"
     HER_SCOPE_TYPE_GROUP -> "group|$characterInstanceId|$externalGroupId"
     else -> null
 }
 
-internal fun HerChannel.stableIdentityKey(): String? {
+public fun HerChannel.stableIdentityKey(): String? {
     if (id.isBlank() || characterInstanceId.isBlank() || channelType.isBlank() || externalAccountId.isBlank()) {
         return null
     }
@@ -36,7 +36,7 @@ internal fun HerChannel.stableIdentityKey(): String? {
     return "$characterInstanceId|$channelType|$externalAccountId"
 }
 
-internal fun HerState.resolvedScope(scopeId: String?): HerScope? {
+public fun HerState.resolvedScope(scopeId: String?): HerScope? {
     val id = scopeId?.trim().orEmpty()
     if (id.isBlank() || id == HER_SCOPE_UNRESOLVED) return null
     val matches = identity.scopes.filter {
@@ -45,14 +45,14 @@ internal fun HerState.resolvedScope(scopeId: String?): HerScope? {
     return matches.singleOrNull()
 }
 
-internal fun HerState.isResolvedScopeId(scopeId: String?): Boolean = resolvedScope(scopeId) != null
+public fun HerState.isResolvedScopeId(scopeId: String?): Boolean = resolvedScope(scopeId) != null
 
-internal fun HerState.isPrivateOwnerScopeId(scopeId: String?): Boolean {
+public fun HerState.isPrivateOwnerScopeId(scopeId: String?): Boolean {
     val scope = resolvedScope(scopeId) ?: return false
     return scope.type == HER_SCOPE_TYPE_PRIVATE && scope.ownerUserId == identity.ownerUserId
 }
 
-internal fun HerState.scopeMatchesChannel(
+public fun HerState.scopeMatchesChannel(
     scopeId: String?,
     channelId: String?,
     requireActiveBinding: Boolean = true
@@ -91,7 +91,7 @@ internal fun HerState.scopeMatchesChannel(
  * to the non-resolvable marker; unknown non-blank IDs stay unchanged. Array sizes
  * and record contents are preserved, and repeated application is idempotent.
  */
-internal fun HerState.isolateUnresolvedScopes(): HerState {
+public fun HerState.isolateUnresolvedScopes(): HerState {
     fun unresolved(scopeId: String): String =
         if (scopeId.isBlank()) HER_SCOPE_UNRESOLVED else scopeId
     val next = copy(
@@ -120,7 +120,7 @@ internal fun HerState.isolateUnresolvedScopes(): HerState {
 }
 
 /** Storage/management-boundary integrity check; legacy unresolved records remain isolated. */
-internal fun HerState.scopeIntegrityFailure(): String? {
+public fun HerState.scopeIntegrityFailure(): String? {
     val scopes = identity.scopes
     if (scopes.any { it.id.isBlank() }) return "blank scope id in identity"
     if (scopes.map { it.id }.toSet().size != scopes.size) return "duplicate scope id in identity"
