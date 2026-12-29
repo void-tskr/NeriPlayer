@@ -1,6 +1,7 @@
 package moe.ouom.neriplayer.receipt.core
 
 import android.content.Context
+import com.dsh.unzip.ui.her.HerState
 import moe.ouom.neriplayer.receipt.HerAccessHandle
 import moe.ouom.neriplayer.receipt.HerAccessRequest
 import moe.ouom.neriplayer.receipt.HerAccessRole
@@ -135,6 +136,12 @@ internal class TrustedReceiptCoreRuntimeApi internal constructor(
             is HerStateAuthorityResult.Indeterminate ->
                 HerReceiptCommandResult(false, error = "indeterminate:${result.reason}")
         }
+    }
+
+    override suspend fun snapshot(handle: HerAccessHandle): HerState? {
+        if (!access.authorize(handle, "state.read")) return null
+        val authority = ensureAuthority() ?: return null
+        return authority.snapshot()
     }
 
     private suspend fun ensureAuthority(): TrustedStateAuthority? = authorityMutex.withLock {

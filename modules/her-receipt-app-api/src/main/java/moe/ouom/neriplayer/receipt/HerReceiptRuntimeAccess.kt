@@ -15,6 +15,9 @@ interface HerReceiptRuntimeApi {
 
     /** Executes one whitelisted business typed command under a core-validated access handle. */
     suspend fun execute(handle: HerAccessHandle, command: HerReceiptCommand): HerReceiptCommandResult
+
+    /** Returns a read-only core-owned State snapshot; null on invalid handle/unavailable state. */
+    suspend fun snapshot(handle: HerAccessHandle): com.dsh.unzip.ui.her.HerState?
 }
 
 /** Fixed-FQCN, process-singleton, fail-closed reflection access to trusted-core. */
@@ -49,5 +52,6 @@ object HerReceiptRuntimeAccess {
         override fun invalidateAllAccess() = Unit
         override suspend fun execute(handle: HerAccessHandle, command: HerReceiptCommand) =
             HerReceiptCommandResult(accepted = false, error = "runtime_unavailable")
+        override suspend fun snapshot(handle: HerAccessHandle) = null
     }
 }

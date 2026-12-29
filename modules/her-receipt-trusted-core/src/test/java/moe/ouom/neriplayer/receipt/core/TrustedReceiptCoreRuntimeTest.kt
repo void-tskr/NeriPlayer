@@ -75,6 +75,21 @@ class TrustedReceiptCoreRuntimeTest {
     }
 
     @Test
+    fun `snapshot requires read permission and returns core authority state`() = runTest {
+        val access = TrustedAccessRegistry(clock = { 1_000L })
+        val runtime = runtime(access)
+        val reader = access.acquire(HerAccessRequest(HerAccessRole.BUSINESS, "scope-1", setOf("state.read")))!!
+        val initial = runtime.snapshot(reader)
+        assertTrue(initial != null)
+        assertEquals(0L, initial!!.stateRevision)
+        val writer = access.acquire(HerAccessRequest(HerAccessRole.OWNER, "scope-1", setOf("state.read", "state.write", "state.admin")))!!
+        runtime.execute(writer, UpdateHerSettings(HerSettings(), 0L))
+        assertEquals(1L, runtime.snapshot(reader)!!.stateRevision)
+        access.invalidateAll()
+        assertTrue(runtime.snapshot(reader) == null)
+    }
+
+    @Test
     fun `invalid or insufficient handles are rejected`() = runTest {
         val access = TrustedAccessRegistry(clock = { 1_000L })
         val runtime = runtime(access)
