@@ -1,5 +1,7 @@
 package moe.ouom.neriplayer.receipt.core.internal.state
 
+import com.dsh.unzip.ui.her.HER_BINDING_REVOKED
+import com.dsh.unzip.ui.her.HerBindingAudit
 import com.dsh.unzip.ui.her.HerPersona
 import com.dsh.unzip.ui.her.HerSettings
 import com.dsh.unzip.ui.her.HerState
@@ -37,7 +39,8 @@ internal class TrustedStateAuthority(
     private val access: TrustedAccessRegistry,
     private val encode: (HerState) -> ByteArray,
     private val decode: (ByteArray) -> HerState? = { null },
-    private val txIdGenerator: () -> String = { "tx-" + UUID.randomUUID() }
+    private val txIdGenerator: () -> String = { "tx-" + UUID.randomUUID() },
+    private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private var state: HerState = initialState
     private val initial: HerState = initialState
@@ -77,6 +80,42 @@ internal class TrustedStateAuthority(
         expectedRevision: Long?
     ): HerStateAuthorityResult = commit(handle, expectedRevision, "state.admin") { current ->
         current.copy(persona = persona)
+    }
+
+    suspend fun revokeBinding(
+        handle: HerAccessHandle,
+        bindingId: String,
+        reason: String,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult = commit(handle, expectedRevision, "state.admin") { current ->
+        val binding = current.identity.bindings.firstOrNull { it.id == bindingId }
+            ?: return@commit current
+        if (binding.bindingStatus == HER_BINDING_REVOKED) return@commit current
+        val now = clock()
+        current.copy(
+            identity = current.identity.copy(
+                bindings = current.identity.bindings.map {
+                    if (it.id == bindingId) {
+                        it.copy(
+                            bindingStatus = HER_BINDING_REVOKED,
+                            permissionVersion = it.permissionVersion + 1L,
+                            revokedAt = now,
+                            revokeReason = reason,
+                            updatedAt = now
+                        )
+                    } else it
+                },
+                bindingAudit = current.identity.bindingAudit + HerBindingAudit(
+                    bindingId = bindingId,
+                    event = "REVOKED",
+                    actor = "local_owner",
+                    oldStatus = binding.bindingStatus,
+                    newStatus = HER_BINDING_REVOKED,
+                    reason = reason,
+                    createdAt = now
+                )
+            )
+        )
     }
 
     private suspend fun commit(

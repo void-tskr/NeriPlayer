@@ -1,5 +1,8 @@
 package moe.ouom.neriplayer.receipt.core.internal.state
 
+import com.dsh.unzip.ui.her.HER_BINDING_ACTIVE
+import com.dsh.unzip.ui.her.HER_BINDING_REVOKED
+import com.dsh.unzip.ui.her.HerChannelBinding
 import com.dsh.unzip.ui.her.HerState
 import com.google.gson.Gson
 import kotlinx.coroutines.test.runTest
@@ -56,6 +59,36 @@ class TrustedStateAuthorityTest {
             txIdGenerator = sequenceOf("tx-1", "tx-2", "tx-3", "tx-4", "tx-5").iterator().let { seq -> { seq.next() } }
         )
         return Triple(access, store, authority)
+    }
+
+    @Test
+    fun `revoke binding updates lifecycle audit and permission version`() = runTest {
+        val fs = FakeFs()
+        val access = TrustedAccessRegistry(clock = { 1_000L })
+        val store = HerTrustedStateStore(fs)
+        val binding = HerChannelBinding(
+            id = "bind-1", channelId = "channel-1", scopeId = "scope-1",
+            bindingStatus = HER_BINDING_ACTIVE, permissionVersion = 1L
+        )
+        val initialState = HerState(identity = com.dsh.unzip.ui.her.HerIdentityState(bindings = listOf(binding)))
+        val authority = TrustedStateAuthority(
+            initialState = initialState,
+            store = store,
+            access = access,
+            encode = { state -> Gson().toJson(state).toByteArray() },
+            decode = { bytes -> runCatching { Gson().fromJson(String(bytes), HerState::class.java) }.getOrNull() },
+            txIdGenerator = { "tx-revoke" },
+            clock = { 2_000L }
+        )
+        val owner = access.acquire(HerAccessRequest(HerAccessRole.OWNER, "scope-1", setOf("state.admin")))!!
+        val result = authority.revokeBinding(owner, "bind-1", "test revoke", 0L)
+        assertTrue(result is HerStateAuthorityResult.Committed)
+        val revoked = authority.snapshot().identity.bindings.single()
+        assertEquals(HER_BINDING_REVOKED, revoked.bindingStatus)
+        assertEquals(2L, revoked.permissionVersion)
+        assertEquals(2_000L, revoked.revokedAt)
+        assertEquals("test revoke", revoked.revokeReason)
+        assertEquals("REVOKED", authority.snapshot().identity.bindingAudit.last().event)
     }
 
     @Test
