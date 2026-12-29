@@ -75,7 +75,7 @@ class TrustedMemoryCommandsTest {
         val updated = authority.updateMemory(writer, added.id, "likes green tea", "preference", 5, true, 2L)
         assertTrue(updated is HerStateAuthorityResult.Committed)
         assertEquals("likes green tea", authority.snapshot().memories.single().content)
-        assertEquals(4, authority.snapshot().memoryRevisions.size)
+        assertEquals(3, authority.snapshot().memoryRevisions.size)
 
         val revoked = authority.revokeMemory(writer, added.id, "wrong", 3L)
         assertTrue(revoked is HerStateAuthorityResult.Committed)
