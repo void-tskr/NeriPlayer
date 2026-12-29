@@ -26,6 +26,7 @@ import com.dsh.unzip.ui.her.newHerId
 import com.dsh.unzip.ui.her.HerReflection
 import com.dsh.unzip.ui.her.HerSelfVersion
 import moe.ouom.neriplayer.receipt.core.internal.innerworld.PrologueHerInnerWorld
+import moe.ouom.neriplayer.receipt.core.internal.motivation.TrustedOutreachSupport
 import com.dsh.unzip.ui.her.HerSettings
 import com.dsh.unzip.ui.her.HerState
 import com.dsh.unzip.ui.her.memoryContentHash
@@ -509,6 +510,25 @@ internal class TrustedStateAuthority(
                 clock(), reflection.id
             ).first
         }
+    }
+
+    suspend fun setOutreachOptOut(
+        handle: HerAccessHandle,
+        scopeId: String,
+        optOut: Boolean,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult = commit(handle, expectedRevision, "state.admin") { current ->
+        if (!isPrivateScope(current, scopeId)) return@commit current
+        val ownerId = current.identity.scopes.firstOrNull { it.id == scopeId }?.ownerUserId
+        TrustedOutreachSupport.setOutreachOptOut(
+            state = current,
+            scopeId = scopeId,
+            optOut = optOut,
+            source = "owner_command",
+            reason = if (optOut) "outreach_refused" else "outreach_restored",
+            actor = "local_owner:" + (ownerId ?: ""),
+            now = clock()
+        )
     }
 
     private suspend fun commit(

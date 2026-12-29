@@ -20,6 +20,7 @@ import moe.ouom.neriplayer.receipt.RevokeHerMemory
 import moe.ouom.neriplayer.receipt.UpsertHerDiary
 import moe.ouom.neriplayer.receipt.RecordHerSelfVersion
 import moe.ouom.neriplayer.receipt.RecordHerReflection
+import moe.ouom.neriplayer.receipt.SetHerOutreachOptOut
 import moe.ouom.neriplayer.receipt.core.internal.state.HerStateRecoveryResult
 import moe.ouom.neriplayer.receipt.core.internal.state.HerStateAuthorityResult
 import moe.ouom.neriplayer.receipt.core.internal.state.TrustedStateAuthority
@@ -148,6 +149,7 @@ internal class TrustedReceiptCoreRuntimeApi internal constructor(
                 handle, command.periodStart, command.periodEnd, command.content,
                 command.sourceMemoryIds, command.sourceEventIds, command.expectedRevision
             )
+            is SetHerOutreachOptOut -> authority.setOutreachOptOut(handle, command.scopeId, command.optOut, command.expectedRevision)
             else -> return HerReceiptCommandResult(false, error = "unsupported_command")
         }
         return when (result) {

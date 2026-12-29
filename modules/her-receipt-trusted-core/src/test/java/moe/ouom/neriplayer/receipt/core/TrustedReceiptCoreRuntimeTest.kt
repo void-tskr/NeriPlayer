@@ -8,6 +8,7 @@ import moe.ouom.neriplayer.receipt.AddHerMemory
 import moe.ouom.neriplayer.receipt.SetHerBehaviorEnabled
 import moe.ouom.neriplayer.receipt.SetHerMessageDraft
 import moe.ouom.neriplayer.receipt.SetHerOutreachOptOut
+import moe.ouom.neriplayer.receipt.ReviewHerUnknownByOwner
 import com.dsh.unzip.ui.her.HerChatMessage
 import com.dsh.unzip.ui.her.HerChatMessageDeliveryStatus
 import com.dsh.unzip.ui.her.HerBehaviorMigrationState
@@ -70,7 +71,9 @@ class TrustedReceiptCoreRuntimeTest {
         assertTrue(behavior.accepted)
         val drafted = runtime.execute(writer, SetHerMessageDraft("missing", "draft", 3L))
         assertTrue(drafted.accepted)
-        val unsupported = runtime.execute(writer, SetHerOutreachOptOut("scope-1", true, 4L))
+        val outreach = runtime.execute(writer, SetHerOutreachOptOut("scope-1", true, 4L))
+        assertTrue(outreach.accepted)
+        val unsupported = runtime.execute(writer, ReviewHerUnknownByOwner("action-1", "UNKNOWN_REVIEW", "UNRESOLVED", "test", 5L))
         assertFalse(unsupported.accepted)
         assertEquals("unsupported_command", unsupported.error)
     }
