@@ -27,6 +27,9 @@ import com.dsh.unzip.ui.her.HerReflection
 import com.dsh.unzip.ui.her.HerSelfVersion
 import moe.ouom.neriplayer.receipt.core.internal.innerworld.PrologueHerInnerWorld
 import moe.ouom.neriplayer.receipt.core.internal.motivation.TrustedOutreachSupport
+import moe.ouom.neriplayer.receipt.core.internal.pairing.HerPairingCreateOutcome
+import moe.ouom.neriplayer.receipt.core.internal.pairing.HerPairingRedeemOutcome
+import moe.ouom.neriplayer.receipt.core.internal.pairing.PrologueHerQqPairing
 import com.dsh.unzip.ui.her.HerSettings
 import com.dsh.unzip.ui.her.HerState
 import com.dsh.unzip.ui.her.memoryContentHash
@@ -41,7 +44,7 @@ import moe.ouom.neriplayer.receipt.core.internal.store.HerTrustedStateStore
 import java.util.UUID
 
 internal sealed interface HerStateAuthorityResult {
-    data class Committed(val state: HerState, val revision: Long, val txId: String) : HerStateAuthorityResult
+    data class Committed(val state: HerState, val revision: Long, val txId: String, val payload: String? = null) : HerStateAuthorityResult
     data class Conflict(val currentRevision: Long) : HerStateAuthorityResult
     data class Denied(val reason: String) : HerStateAuthorityResult
     data class NotCommitted(val txId: String, val reason: String) : HerStateAuthorityResult
@@ -542,6 +545,69 @@ internal class TrustedStateAuthority(
         return commit(handle, expectedRevision, "state.write") { current ->
             if (!isPrivateScope(current, scopeId)) throw Rejection("private_scope_required")
             eraseMemoryFromState(current, scopeId, memoryId, reason, now ?: clock())
+        }
+    }
+
+    suspend fun createQqPairingSession(
+        handle: HerAccessHandle,
+        now: Long?,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult {
+        var payload: String? = null
+        val result = commit(handle, expectedRevision, "state.admin") { current ->
+            val localChannelId = current.identity.channels.firstOrNull {
+                it.characterInstanceId == current.characterInstanceId && it.channelType == com.dsh.unzip.ui.her.HER_CHANNEL_LOCAL
+            }?.id
+            val (next, outcome) = PrologueHerQqPairing.createSession(current, localChannelId, now ?: clock())
+            when (outcome) {
+                is HerPairingCreateOutcome.Created -> {
+                    payload = outcome.command
+                    next
+                }
+                is HerPairingCreateOutcome.Rejected -> throw Rejection(outcome.reason)
+            }
+        }
+        return if (result is HerStateAuthorityResult.Committed) result.copy(payload = payload) else result
+    }
+
+    suspend fun redeemQqPairing(
+        handle: HerAccessHandle,
+        rawContent: String,
+        externalAccountId: String,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult {
+        var payload: String? = null
+        val result = commit(handle, expectedRevision, "state.admin") { current ->
+            val localChannelId = current.identity.channels.firstOrNull {
+                it.characterInstanceId == current.characterInstanceId && it.channelType == com.dsh.unzip.ui.her.HER_CHANNEL_LOCAL
+            }?.id
+            val (next, outcome) = PrologueHerQqPairing.redeem(
+                current, localChannelId, rawContent, externalAccountId, clock()
+            )
+            when (outcome) {
+                is HerPairingRedeemOutcome.PendingActivation -> {
+                    payload = outcome.bindingId
+                    next
+                }
+                is HerPairingRedeemOutcome.Rejected -> throw Rejection(outcome.reason)
+            }
+        }
+        return if (result is HerStateAuthorityResult.Committed) result.copy(payload = payload) else result
+    }
+
+    suspend fun confirmQqPendingBinding(
+        handle: HerAccessHandle,
+        bindingId: String,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult {
+        return commit(handle, expectedRevision, "state.admin") { current ->
+            val localChannelId = current.identity.channels.firstOrNull {
+                it.characterInstanceId == current.characterInstanceId && it.channelType == com.dsh.unzip.ui.her.HER_CHANNEL_LOCAL
+            }?.id
+            val (next, error) = PrologueHerQqPairing.confirm(current, localChannelId, bindingId, clock())
+            if (error != null) throw Rejection(error)
+            if (next == current) throw Rejection("binding_not_pending_activation")
+            next
         }
     }
 

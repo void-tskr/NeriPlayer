@@ -19,7 +19,8 @@ sealed interface HerReceiptCommand {
 data class HerReceiptCommandResult(
     val accepted: Boolean,
     val revision: Long? = null,
-    val error: String? = null
+    val error: String? = null,
+    val payload: String? = null
 )
 
 // ---- settings / identity / binding ----
