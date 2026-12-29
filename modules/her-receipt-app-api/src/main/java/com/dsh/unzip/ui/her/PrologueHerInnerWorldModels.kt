@@ -1,70 +1,70 @@
 package com.dsh.unzip.ui.her
 
 /** Prologue 1.7.1 Inner World model. All objects are Scope-local and evidence-bound. */
-internal const val HER_INNER_WORLD_SCHEMA_VERSION = 1
-internal const val HER_INNER_WORLD_MAX_INTERESTS = 120
-internal const val HER_INNER_WORLD_MAX_BELIEFS = 160
-internal const val HER_INNER_WORLD_MAX_GOALS = 80
-internal const val HER_INNER_WORLD_MAX_THREADS = 120
-internal const val HER_INNER_WORLD_MAX_LINKS = 300
-internal const val HER_INNER_WORLD_MAX_PROPOSALS = 60
-internal const val HER_INNER_WORLD_MAX_REFLECTIONS = 100
-internal const val HER_INNER_WORLD_MAX_CHANGE_KEYS = 16
-internal const val HER_INNER_WORLD_MAX_TEXT = 600
-internal const val HER_INNER_WORLD_MAX_CHANGE_VALUE = 240
-internal const val HER_INNER_WORLD_IMPORTANCE_MIN = 0.05f
-internal const val HER_INNER_WORLD_DECAY_INTEREST_PER_DAY = 0.985f
-internal const val HER_INNER_WORLD_DECAY_LINK_PER_DAY = 0.992f
-internal const val HER_INNER_WORLD_OPEN_THREAD_EXPIRE_MS = 30L * 86_400_000L
-internal const val HER_INNER_WORLD_MAX_ADVANCE_STEP_MS = 7L * 86_400_000L
-internal const val HER_INNER_WORLD_MAX_ADVANCE_TOTAL_MS = 365L * 86_400_000L
+public const val HER_INNER_WORLD_SCHEMA_VERSION = 1
+public const val HER_INNER_WORLD_MAX_INTERESTS = 120
+public const val HER_INNER_WORLD_MAX_BELIEFS = 160
+public const val HER_INNER_WORLD_MAX_GOALS = 80
+public const val HER_INNER_WORLD_MAX_THREADS = 120
+public const val HER_INNER_WORLD_MAX_LINKS = 300
+public const val HER_INNER_WORLD_MAX_PROPOSALS = 60
+public const val HER_INNER_WORLD_MAX_REFLECTIONS = 100
+public const val HER_INNER_WORLD_MAX_CHANGE_KEYS = 16
+public const val HER_INNER_WORLD_MAX_TEXT = 600
+public const val HER_INNER_WORLD_MAX_CHANGE_VALUE = 240
+public const val HER_INNER_WORLD_IMPORTANCE_MIN = 0.05f
+public const val HER_INNER_WORLD_DECAY_INTEREST_PER_DAY = 0.985f
+public const val HER_INNER_WORLD_DECAY_LINK_PER_DAY = 0.992f
+public const val HER_INNER_WORLD_OPEN_THREAD_EXPIRE_MS = 30L * 86_400_000L
+public const val HER_INNER_WORLD_MAX_ADVANCE_STEP_MS = 7L * 86_400_000L
+public const val HER_INNER_WORLD_MAX_ADVANCE_TOTAL_MS = 365L * 86_400_000L
 
 
 /** Shared lifecycle validity check for Event evidence across governance, reflection and ERASURE. */
-internal fun isUsableEvidenceEvent(event: HerEvent): Boolean =
+public fun isUsableEvidenceEvent(event: HerEvent): Boolean =
     event.lifecycle != HER_MEMORY_LIFECYCLE_REVOKED &&
         event.lifecycle != HER_MEMORY_LIFECYCLE_EXPIRED &&
         event.revokedAt == null && event.supersededBy.isNullOrBlank()
 
-internal const val HER_INNER_TYPE_INTEREST = "interest"
-internal const val HER_INNER_TYPE_BELIEF = "belief"
-internal const val HER_INNER_TYPE_GOAL = "goal"
-internal const val HER_INNER_TYPE_OPEN_THREAD = "open_thread"
-internal const val HER_INNER_TYPE_WORLD_LINK = "world_link"
+public const val HER_INNER_TYPE_INTEREST = "interest"
+public const val HER_INNER_TYPE_BELIEF = "belief"
+public const val HER_INNER_TYPE_GOAL = "goal"
+public const val HER_INNER_TYPE_OPEN_THREAD = "open_thread"
+public const val HER_INNER_TYPE_WORLD_LINK = "world_link"
 
-internal const val HER_INNER_CHANGE_TOPIC = "topic"
-internal const val HER_INNER_CHANGE_DESCRIPTION = "description"
-internal const val HER_INNER_CHANGE_PROPOSITION = "proposition"
-internal const val HER_INNER_CHANGE_TITLE = "title"
-internal const val HER_INNER_CHANGE_CATEGORY = "category"
-internal const val HER_INNER_CHANGE_ORIGIN = "origin"
-internal const val HER_INNER_CHANGE_MOTIVATION = "motivation"
-internal const val HER_INNER_CHANGE_STRENGTH = "strength"
-internal const val HER_INNER_CHANGE_CURIOSITY = "curiosity"
-internal const val HER_INNER_CHANGE_VALENCE = "emotionalValence"
-internal const val HER_INNER_CHANGE_CONFIDENCE = "confidence"
-internal const val HER_INNER_CHANGE_PRIORITY = "priority"
-internal const val HER_INNER_CHANGE_PROGRESS = "progress"
-internal const val HER_INNER_CHANGE_IMPORTANCE = "importance"
-internal const val HER_INNER_CHANGE_DEADLINE = "deadline"
-internal const val HER_INNER_CHANGE_RELATED_INTEREST_IDS = "relatedInterestIds"
-internal const val HER_INNER_CHANGE_RELATED_BELIEF_IDS = "relatedBeliefIds"
-internal const val HER_INNER_CHANGE_RELATED_THREAD_IDS = "relatedThreadIds"
-internal const val HER_INNER_CHANGE_RELATED_GOAL_IDS = "relatedGoalIds"
-internal const val HER_INNER_CHANGE_RELATION = "relationType"
-internal const val HER_INNER_CHANGE_SOURCE_TYPE = "sourceType"
-internal const val HER_INNER_CHANGE_SOURCE_ID = "sourceId"
-internal const val HER_INNER_CHANGE_TARGET_TYPE = "targetType"
-internal const val HER_INNER_CHANGE_TARGET_ID = "targetId"
+public const val HER_INNER_CHANGE_TOPIC = "topic"
+public const val HER_INNER_CHANGE_DESCRIPTION = "description"
+public const val HER_INNER_CHANGE_PROPOSITION = "proposition"
+public const val HER_INNER_CHANGE_TITLE = "title"
+public const val HER_INNER_CHANGE_CATEGORY = "category"
+public const val HER_INNER_CHANGE_ORIGIN = "origin"
+public const val HER_INNER_CHANGE_MOTIVATION = "motivation"
+public const val HER_INNER_CHANGE_STRENGTH = "strength"
+public const val HER_INNER_CHANGE_CURIOSITY = "curiosity"
+public const val HER_INNER_CHANGE_VALENCE = "emotionalValence"
+public const val HER_INNER_CHANGE_CONFIDENCE = "confidence"
+public const val HER_INNER_CHANGE_PRIORITY = "priority"
+public const val HER_INNER_CHANGE_PROGRESS = "progress"
+public const val HER_INNER_CHANGE_IMPORTANCE = "importance"
+public const val HER_INNER_CHANGE_DEADLINE = "deadline"
+public const val HER_INNER_CHANGE_RELATED_INTEREST_IDS = "relatedInterestIds"
+public const val HER_INNER_CHANGE_RELATED_BELIEF_IDS = "relatedBeliefIds"
+public const val HER_INNER_CHANGE_RELATED_THREAD_IDS = "relatedThreadIds"
+public const val HER_INNER_CHANGE_RELATED_GOAL_IDS = "relatedGoalIds"
+public const val HER_INNER_CHANGE_RELATION = "relationType"
+public const val HER_INNER_CHANGE_SOURCE_TYPE = "sourceType"
+public const val HER_INNER_CHANGE_SOURCE_ID = "sourceId"
+public const val HER_INNER_CHANGE_TARGET_TYPE = "targetType"
+public const val HER_INNER_CHANGE_TARGET_ID = "targetId"
 
-internal enum class HerInterestStatus { CANDIDATE, ACTIVE, DORMANT, ARCHIVED }
-internal enum class HerBeliefStatus { CANDIDATE, ADOPTED, QUESTIONED, CONFLICTED, REVISED, SUPERSEDED, INVALID }
-internal enum class HerGoalStatus { PROPOSED, ACTIVE, PAUSED, COMPLETED, ABANDONED, EXPIRED, FAILED, ARCHIVED }
-internal enum class HerOpenThreadStatus { OPEN, WAITING, RESOLVED, ABANDONED, EXPIRED }
-internal enum class HerWorldLinkStatus { CANDIDATE, CONFIRMED, WEAKENED, INVALID }
-internal enum class HerInnerWorldProposalStatus { PENDING, APPLIED, REJECTED, SUPERSEDED }
+public enum class HerInterestStatus { CANDIDATE, ACTIVE, DORMANT, ARCHIVED }
+public enum class HerBeliefStatus { CANDIDATE, ADOPTED, QUESTIONED, CONFLICTED, REVISED, SUPERSEDED, INVALID }
+public enum class HerGoalStatus { PROPOSED, ACTIVE, PAUSED, COMPLETED, ABANDONED, EXPIRED, FAILED, ARCHIVED }
+public enum class HerOpenThreadStatus { OPEN, WAITING, RESOLVED, ABANDONED, EXPIRED }
+public enum class HerWorldLinkStatus { CANDIDATE, CONFIRMED, WEAKENED, INVALID }
+public enum class HerInnerWorldProposalStatus { PENDING, APPLIED, REJECTED, SUPERSEDED }
 
-internal enum class HerInnerWorldRelationType(val value: String) {
+public enum class HerInnerWorldRelationType(val value: String) {
     RELATED_TO("related_to"), SUPPORTS("supports"), CONTRADICTS("contradicts"),
     DERIVED_FROM("derived_from"), MOTIVATES("motivates"), BELONGS_TO("belongs_to"),
     CONTINUES("continues"), RESOLVES("resolves"), REINFORCES("reinforces");
@@ -74,7 +74,7 @@ internal enum class HerInnerWorldRelationType(val value: String) {
     }
 }
 
-internal enum class HerInnerWorldProposalOperation(val value: String) {
+public enum class HerInnerWorldProposalOperation(val value: String) {
     CREATE("create"), REINFORCE("reinforce"), UPDATE("update"), PAUSE("pause"),
     RESUME("resume"), COMPLETE("complete"), ABANDON("abandon"), ARCHIVE("archive"),
     RESOLVE("resolve"), REVOKE("revoke"), WEAKEN("weaken"), CONFIRM("confirm");
@@ -84,7 +84,7 @@ internal enum class HerInnerWorldProposalOperation(val value: String) {
     }
 }
 
-internal enum class HerInnerWorldCategory(val value: String) {
+public enum class HerInnerWorldCategory(val value: String) {
     SELF("self"), RELATIONSHIP("relationship"), WORLD("world"), EXPERIENCE("experience"), KNOWLEDGE("knowledge");
 
     companion object {
@@ -92,7 +92,7 @@ internal enum class HerInnerWorldCategory(val value: String) {
     }
 }
 
-internal data class HerInterest(
+public data class HerInterest(
     val id: String = newHerId("int"),
     val scopeId: String = "",
     val topic: String = "",
@@ -110,7 +110,7 @@ internal data class HerInterest(
     val confidence: Float = 0.3f
 )
 
-internal data class HerBelief(
+public data class HerBelief(
     val id: String = newHerId("bel"),
     val scopeId: String = "",
     val subject: String = "",
@@ -126,7 +126,7 @@ internal data class HerBelief(
     val supersededBy: String? = null
 )
 
-internal data class HerGoal(
+public data class HerGoal(
     val id: String = newHerId("goal"),
     val scopeId: String = "",
     val title: String = "",
@@ -146,7 +146,7 @@ internal data class HerGoal(
     val status: HerGoalStatus = HerGoalStatus.PROPOSED
 )
 
-internal data class HerOpenThread(
+public data class HerOpenThread(
     val id: String = newHerId("thr"),
     val scopeId: String = "",
     val title: String = "",
@@ -164,7 +164,7 @@ internal data class HerOpenThread(
     val resolutionEvidenceIds: List<HerCognitionSourceRef> = emptyList()
 )
 
-internal data class HerWorldLink(
+public data class HerWorldLink(
     val id: String = newHerId("lnk"),
     val scopeId: String = "",
     val sourceType: String = "",
@@ -180,7 +180,7 @@ internal data class HerWorldLink(
     val status: HerWorldLinkStatus = HerWorldLinkStatus.CANDIDATE
 )
 
-internal data class HerInnerWorldTimeState(
+public data class HerInnerWorldTimeState(
     val schemaVersion: Int = HER_INNER_WORLD_SCHEMA_VERSION,
     val lastAdvancedAt: Long = 0L,
     val lastReflectionAt: Long? = null,
@@ -188,7 +188,7 @@ internal data class HerInnerWorldTimeState(
     val revision: Long = 0L
 )
 
-internal data class HerInnerWorldReflectionState(
+public data class HerInnerWorldReflectionState(
     val lastReflectedAt: Long? = null,
     val lastReflectionId: String? = null,
     val reflectionCount: Int = 0,
@@ -197,7 +197,7 @@ internal data class HerInnerWorldReflectionState(
     val lastAppliedProposalIds: List<String> = emptyList()
 )
 
-internal data class HerInnerWorldProposal(
+public data class HerInnerWorldProposal(
     val id: String = newHerId("iwp"),
     val scopeId: String = "",
     val targetType: String = "",
@@ -212,7 +212,7 @@ internal data class HerInnerWorldProposal(
     val appliedAt: Long? = null
 )
 
-internal data class HerInnerWorldState(
+public data class HerInnerWorldState(
     val schemaVersion: Int = HER_INNER_WORLD_SCHEMA_VERSION,
     val scopeId: String = "",
     val interests: List<HerInterest> = emptyList(),
@@ -225,14 +225,14 @@ internal data class HerInnerWorldState(
     val timeState: HerInnerWorldTimeState = HerInnerWorldTimeState()
 )
 
-internal data class HerInnerWorldReflectionResult(
+public data class HerInnerWorldReflectionResult(
     val applied: Boolean = false,
     val skippedReason: String = "",
     val proposalIds: List<String> = emptyList(),
     val linkedTargetIds: List<String> = emptyList()
 )
 
-internal data class HerInnerWorldProjection(
+public data class HerInnerWorldProjection(
     val scopeId: String = "",
     val accessDenied: Boolean = false,
     val available: Boolean = false,

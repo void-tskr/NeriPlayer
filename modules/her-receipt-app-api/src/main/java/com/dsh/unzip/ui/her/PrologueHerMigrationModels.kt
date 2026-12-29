@@ -1,39 +1,39 @@
 package com.dsh.unzip.ui.her
 
-internal const val HER_LEGACY_MIGRATION_VERSION = 1
-internal const val HER_MIGRATION_KIND_LEGACY = "LEGACY_RECORD_MIGRATION"
-internal const val HER_MIGRATION_KIND_SAMPLE_SECURITY = "SAMPLE_SECURITY_MIGRATION"
-internal const val HER_MIGRATION_KIND_QQ_RELIABILITY = "QQ_RELIABILITY_MIGRATION"
-internal const val HER_MIGRATION_KIND_MEMORY_COGNITION = "MEMORY_COGNITION_MIGRATION"
-internal const val HER_MIGRATION_KIND_MEMORY_GOVERNANCE = "MEMORY_GOVERNANCE_MIGRATION"
-internal const val HER_MIGRATION_KIND_COGNITION = "COGNITION_MIGRATION"
-internal const val HER_MIGRATION_KIND_COGNITION_PROVENANCE = "COGNITION_PROVENANCE_MIGRATION"
-internal const val HER_MIGRATION_KIND_INNER_WORLD = "INNER_WORLD_MIGRATION"
-internal const val HER_MIGRATION_KIND_INNER_MOTIVATION = "INNER_MOTIVATION_MIGRATION"
-internal const val HER_MIGRATION_STATUS_STARTED = "STARTED"
-internal const val HER_MIGRATION_STATUS_STATE_COMMITTED = "STATE_COMMITTED"
-internal const val HER_MIGRATION_STATUS_AUDIT_PENDING = "AUDIT_PENDING"
-internal const val HER_MIGRATION_STATUS_COMPLETED = "COMPLETED"
-internal const val HER_MIGRATION_STATUS_FAILED = "FAILED"
-internal const val HER_MIGRATION_STATUS_DEGRADED = "DEGRADED"
+public const val HER_LEGACY_MIGRATION_VERSION = 1
+public const val HER_MIGRATION_KIND_LEGACY = "LEGACY_RECORD_MIGRATION"
+public const val HER_MIGRATION_KIND_SAMPLE_SECURITY = "SAMPLE_SECURITY_MIGRATION"
+public const val HER_MIGRATION_KIND_QQ_RELIABILITY = "QQ_RELIABILITY_MIGRATION"
+public const val HER_MIGRATION_KIND_MEMORY_COGNITION = "MEMORY_COGNITION_MIGRATION"
+public const val HER_MIGRATION_KIND_MEMORY_GOVERNANCE = "MEMORY_GOVERNANCE_MIGRATION"
+public const val HER_MIGRATION_KIND_COGNITION = "COGNITION_MIGRATION"
+public const val HER_MIGRATION_KIND_COGNITION_PROVENANCE = "COGNITION_PROVENANCE_MIGRATION"
+public const val HER_MIGRATION_KIND_INNER_WORLD = "INNER_WORLD_MIGRATION"
+public const val HER_MIGRATION_KIND_INNER_MOTIVATION = "INNER_MOTIVATION_MIGRATION"
+public const val HER_MIGRATION_STATUS_STARTED = "STARTED"
+public const val HER_MIGRATION_STATUS_STATE_COMMITTED = "STATE_COMMITTED"
+public const val HER_MIGRATION_STATUS_AUDIT_PENDING = "AUDIT_PENDING"
+public const val HER_MIGRATION_STATUS_COMPLETED = "COMPLETED"
+public const val HER_MIGRATION_STATUS_FAILED = "FAILED"
+public const val HER_MIGRATION_STATUS_DEGRADED = "DEGRADED"
 
-internal const val HER_QUARANTINE_KIND_LEGACY = "LEGACY_QUARANTINE"
-internal const val HER_QUARANTINE_KIND_LEGACY_QQ = "LEGACY_QQ_UNVERIFIED"
+public const val HER_QUARANTINE_KIND_LEGACY = "LEGACY_QUARANTINE"
+public const val HER_QUARANTINE_KIND_LEGACY_QQ = "LEGACY_QQ_UNVERIFIED"
 
-internal const val HER_QUARANTINE_STATUS_QUARANTINED = "quarantined"
-internal const val HER_QUARANTINE_STATUS_REVIEWED = "reviewed"
-internal const val HER_QUARANTINE_STATUS_RESTORED = "restored"
-internal const val HER_QUARANTINE_STATUS_DELETED = "deleted"
-internal const val HER_QUARANTINE_STATUS_PURGED = "purged"
+public const val HER_QUARANTINE_STATUS_QUARANTINED = "quarantined"
+public const val HER_QUARANTINE_STATUS_REVIEWED = "reviewed"
+public const val HER_QUARANTINE_STATUS_RESTORED = "restored"
+public const val HER_QUARANTINE_STATUS_DELETED = "deleted"
+public const val HER_QUARANTINE_STATUS_PURGED = "purged"
 
-internal const val HER_QUARANTINE_RECORD_MAX_BYTES = 256L * 1024L
-internal const val HER_QUARANTINE_BATCH_MAX_RECORDS = 10_000
-internal const val HER_QUARANTINE_BATCH_MAX_BYTES = 16L * 1024L * 1024L
-internal const val HER_QUARANTINE_TOTAL_MAX_RECORDS = 20_000
-internal const val HER_QUARANTINE_TOTAL_MAX_BYTES = 32L * 1024L * 1024L
-internal const val HER_QUARANTINE_ORIGINAL_JSON_FORMAT_VERSION = 1
+public const val HER_QUARANTINE_RECORD_MAX_BYTES = 256L * 1024L
+public const val HER_QUARANTINE_BATCH_MAX_RECORDS = 10_000
+public const val HER_QUARANTINE_BATCH_MAX_BYTES = 16L * 1024L * 1024L
+public const val HER_QUARANTINE_TOTAL_MAX_RECORDS = 20_000
+public const val HER_QUARANTINE_TOTAL_MAX_BYTES = 32L * 1024L * 1024L
+public const val HER_QUARANTINE_ORIGINAL_JSON_FORMAT_VERSION = 1
 
-internal data class HerQuarantineRecord(
+public data class HerQuarantineRecord(
     val id: String = newHerId("quar"),
     val kind: String = HER_QUARANTINE_KIND_LEGACY,
     val originalType: String,
@@ -62,7 +62,7 @@ internal data class HerQuarantineRecord(
     val purgedAt: Long? = null
 )
 
-internal data class HerMigrationAudit(
+public data class HerMigrationAudit(
     val id: String = newHerId("mig"),
     val kind: String = HER_MIGRATION_KIND_LEGACY,
     val fromSchema: Int,
@@ -80,7 +80,7 @@ internal data class HerMigrationAudit(
     val error: String? = null
 )
 
-internal data class HerMigrationExclusionAudit(
+public data class HerMigrationExclusionAudit(
     val exclusionId: String,
     val migrationId: String,
     val originalType: String,
@@ -96,7 +96,7 @@ internal data class HerMigrationExclusionAudit(
     val ownerRetryConfirmedAt: Long? = null
 )
 
-internal data class HerMigrationExclusionEvent(
+public data class HerMigrationExclusionEvent(
     val sequence: Int,
     val prevEventSha256: String,
     val state: String,
@@ -109,7 +109,7 @@ internal data class HerMigrationExclusionEvent(
     )
 )
 
-internal data class HerMigrationExclusionEventPayload(
+public data class HerMigrationExclusionEventPayload(
     val sequence: Int,
     val prevEventSha256: String,
     val state: String,
@@ -119,17 +119,17 @@ internal data class HerMigrationExclusionEventPayload(
     val confirmationType: String?
 )
 
-internal data class HerMigrationExclusionLog(
+public data class HerMigrationExclusionLog(
     val formatVersion: Int = 1,
     val audit: HerMigrationExclusionAudit,
     val initialAudit: HerMigrationExclusionAudit? = null,
     val events: List<HerMigrationExclusionEvent> = emptyList()
 )
 
-internal const val HER_EXCLUSION_EVENT_GENESIS = "GENESIS"
-internal const val HER_EXCLUSION_CONFIRMATION_OWNER_RETRY = "OWNER_RETRY"
+public const val HER_EXCLUSION_EVENT_GENESIS = "GENESIS"
+public const val HER_EXCLUSION_CONFIRMATION_OWNER_RETRY = "OWNER_RETRY"
 
-internal fun exclusionEventSha256(
+public fun exclusionEventSha256(
     sequence: Int,
     prevEventSha256: String,
     state: String,
@@ -152,26 +152,26 @@ internal fun exclusionEventSha256(
     return sha256Hex(json.toByteArray(Charsets.UTF_8))
 }
 
-internal const val HER_EXCLUSION_TARGET_NOT_APPLIED = "NOT_APPLIED"
-internal const val HER_EXCLUSION_TARGET_FULLY_APPLIED = "FULLY_APPLIED"
-internal const val HER_EXCLUSION_TARGET_PARTIALLY_APPLIED = "PARTIALLY_APPLIED"
-internal const val HER_EXCLUSION_TARGET_UNVERIFIABLE = "UNVERIFIABLE"
+public const val HER_EXCLUSION_TARGET_NOT_APPLIED = "NOT_APPLIED"
+public const val HER_EXCLUSION_TARGET_FULLY_APPLIED = "FULLY_APPLIED"
+public const val HER_EXCLUSION_TARGET_PARTIALLY_APPLIED = "PARTIALLY_APPLIED"
+public const val HER_EXCLUSION_TARGET_UNVERIFIABLE = "UNVERIFIABLE"
 
-internal fun exclusionTargetSetSha256(keys: List<String>): String =
+public fun exclusionTargetSetSha256(keys: List<String>): String =
     sha256Hex(keys.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted().joinToString("\n").toByteArray(Charsets.UTF_8))
 
-internal const val HER_MIGRATION_EXCLUSION_PREPARED = "PREPARED"
-internal const val HER_MIGRATION_EXCLUSION_EXECUTING = "EXECUTING"
-internal const val HER_MIGRATION_EXCLUSION_COMPLETED = "COMPLETED"
-internal const val HER_MIGRATION_EXCLUSION_FAILED = "FAILED"
-internal const val HER_MIGRATION_EXCLUSION_UNKNOWN = "UNKNOWN"
+public const val HER_MIGRATION_EXCLUSION_PREPARED = "PREPARED"
+public const val HER_MIGRATION_EXCLUSION_EXECUTING = "EXECUTING"
+public const val HER_MIGRATION_EXCLUSION_COMPLETED = "COMPLETED"
+public const val HER_MIGRATION_EXCLUSION_FAILED = "FAILED"
+public const val HER_MIGRATION_EXCLUSION_UNKNOWN = "UNKNOWN"
 
-internal fun sha256Hex(bytes: ByteArray): String =
+public fun sha256Hex(bytes: ByteArray): String =
     java.security.MessageDigest.getInstance("SHA-256")
         .digest(bytes)
         .joinToString("") { "%02x".format(it) }
 
-internal object PrologueHerStateFactory {
+public object PrologueHerStateFactory {
     fun newLocalState(now: Long = System.currentTimeMillis()): HerState =
         PrologueHerIdentityBootstrap.ensureLocalIdentity(
             HerState(
@@ -182,17 +182,17 @@ internal object PrologueHerStateFactory {
         )
 }
 
-internal data class HerPreparedStateWrite(
+public data class HerPreparedStateWrite(
     val stateRevision: Long,
     val migrationId: String?,
     val plainSha256: String,
     val encryptedBytes: ByteArray
 )
 
-internal const val HER_RECOVERY_EXPORT_FORMAT = "prologue-her-recovery-target"
-internal const val HER_RECOVERY_EXPORT_VERSION = 1
+public const val HER_RECOVERY_EXPORT_FORMAT = "prologue-her-recovery-target"
+public const val HER_RECOVERY_EXPORT_VERSION = 1
 
-internal data class HerRecoveryTargetExport(
+public data class HerRecoveryTargetExport(
     val format: String = HER_RECOVERY_EXPORT_FORMAT,
     val exportVersion: Int = HER_RECOVERY_EXPORT_VERSION,
     val exportedAt: Long = System.currentTimeMillis(),
@@ -205,7 +205,7 @@ internal data class HerRecoveryTargetExport(
     val exclusionId: String? = null
 )
 
-internal data class HerAuditRecoveryRecord(
+public data class HerAuditRecoveryRecord(
     val targetId: String,
     val originalFileSha256: String,
     val recoveredFrom: String,
