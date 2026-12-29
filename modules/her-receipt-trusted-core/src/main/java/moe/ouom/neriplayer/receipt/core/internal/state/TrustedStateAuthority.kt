@@ -1,11 +1,31 @@
 package moe.ouom.neriplayer.receipt.core.internal.state
 
 import com.dsh.unzip.ui.her.HER_BINDING_REVOKED
+import com.dsh.unzip.ui.her.HER_MEMORY_CONTENT_MAX
+import com.dsh.unzip.ui.her.HER_MEMORY_LAYER_L1
+import com.dsh.unzip.ui.her.HER_MEMORY_LIFECYCLE_ACTIVE
+import com.dsh.unzip.ui.her.HER_MEMORY_LIFECYCLE_CANDIDATE
+import com.dsh.unzip.ui.her.HER_MEMORY_LIFECYCLE_EXPIRED
+import com.dsh.unzip.ui.her.HER_MEMORY_LIFECYCLE_REVOKED
+import com.dsh.unzip.ui.her.HER_MEMORY_MAX_RECORDS
+import com.dsh.unzip.ui.her.HER_MEMORY_REVISION_ACTION_CONFIRM
+import com.dsh.unzip.ui.her.HER_MEMORY_REVISION_ACTION_CREATE
+import com.dsh.unzip.ui.her.HER_MEMORY_REVISION_ACTION_REVOKE
+import com.dsh.unzip.ui.her.HER_MEMORY_REVISION_ACTION_UPDATE
+import com.dsh.unzip.ui.her.HER_MEMORY_SOURCE_USER_STATEMENT
+import com.dsh.unzip.ui.her.HER_PROVENANCE_APPROXIMATE
+import com.dsh.unzip.ui.her.HER_PROVENANCE_UNKNOWN
+import com.dsh.unzip.ui.her.HER_SCOPE_TYPE_PRIVATE
 import com.dsh.unzip.ui.her.HerBehaviorMigrationState
 import com.dsh.unzip.ui.her.HerBindingAudit
+import com.dsh.unzip.ui.her.HerMemory
 import com.dsh.unzip.ui.her.HerPersona
 import com.dsh.unzip.ui.her.HerSettings
 import com.dsh.unzip.ui.her.HerState
+import com.dsh.unzip.ui.her.memoryContentHash
+import com.dsh.unzip.ui.her.memoryNormalizedKey
+import com.dsh.unzip.ui.her.normalizeMemoryKind
+import kotlinx.coroutines.sync.Mutex
 import moe.ouom.neriplayer.receipt.HerAccessHandle
 import moe.ouom.neriplayer.receipt.core.TrustedAccessRegistry
 import moe.ouom.neriplayer.receipt.core.internal.store.HerCommitAck
@@ -334,35 +354,40 @@ internal class TrustedStateAuthority(
         expectedRevision: Long?,
         requiredPermission: String,
         transform: (HerState) -> HerState
-    ): HerStateAuthorityResult = mutex.withLock {
-        if (!access.authorize(handle, requiredPermission)) {
-            return@withLock HerStateAuthorityResult.Denied("access_or_permission_rejected")
-        }
-        val current = state
-        if (expectedRevision != null && expectedRevision != current.stateRevision) {
-            return@withLock HerStateAuthorityResult.Conflict(current.stateRevision)
-        }
-        val nextRaw = try {
-            transform(current)
-        } catch (rejected: Rejection) {
-            return@withLock HerStateAuthorityResult.Denied(rejected.reason)
-        }
-        when (val check = HerProtectedStateGuard.check(current, nextRaw, HerStateMutationAuthority.ORDINARY)) {
-            is HerProtectedStateCheck.Denied -> return@withLock HerStateAuthorityResult.Denied(check.reason)
-            HerProtectedStateCheck.Allowed -> Unit
-        }
-        val next = nextRaw.copy(stateRevision = current.stateRevision + 1L)
-        val txId = txIdGenerator()
-        val ack = store.commit(txId, current.stateRevision, encode(next))
-        when (ack.state) {
-            HerCommitState.COMMITTED -> {
-                state = next
-                HerStateAuthorityResult.Committed(next, next.stateRevision, ack.txId)
+    ): HerStateAuthorityResult {
+        mutex.lock()
+        try {
+            if (!access.authorize(handle, requiredPermission)) {
+                return HerStateAuthorityResult.Denied("access_or_permission_rejected")
             }
-            HerCommitState.NOT_COMMITTED ->
-                HerStateAuthorityResult.NotCommitted(ack.txId, ack.reason)
-            HerCommitState.INDETERMINATE ->
-                HerStateAuthorityResult.Indeterminate(ack.txId, ack.reason)
+            val current = state
+            if (expectedRevision != null && expectedRevision != current.stateRevision) {
+                return HerStateAuthorityResult.Conflict(current.stateRevision)
+            }
+            val nextRaw = try {
+                transform(current)
+            } catch (rejected: Rejection) {
+                return HerStateAuthorityResult.Denied(rejected.reason)
+            }
+            when (val check = HerProtectedStateGuard.check(current, nextRaw, HerStateMutationAuthority.ORDINARY)) {
+                is HerProtectedStateCheck.Denied -> return HerStateAuthorityResult.Denied(check.reason)
+                HerProtectedStateCheck.Allowed -> Unit
+            }
+            val next = nextRaw.copy(stateRevision = current.stateRevision + 1L)
+            val txId = txIdGenerator()
+            val ack = store.commit(txId, current.stateRevision, encode(next))
+            return when (ack.state) {
+                HerCommitState.COMMITTED -> {
+                    state = next
+                    HerStateAuthorityResult.Committed(next, next.stateRevision, ack.txId)
+                }
+                HerCommitState.NOT_COMMITTED ->
+                    HerStateAuthorityResult.NotCommitted(ack.txId, ack.reason)
+                HerCommitState.INDETERMINATE ->
+                    HerStateAuthorityResult.Indeterminate(ack.txId, ack.reason)
+            }
+        } finally {
+            mutex.unlock()
         }
     }
 }
