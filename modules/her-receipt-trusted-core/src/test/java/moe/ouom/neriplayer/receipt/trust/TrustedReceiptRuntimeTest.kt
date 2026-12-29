@@ -45,6 +45,35 @@ import org.robolectric.Shadows.shadowOf
 private interface HerDispatchTicket {
     val issuer: Any?
     val dispatchAttemptId: String get() = ""
+    @Test fun `epoch fence compares persistent journal sequence when timestamps are out of order`() = runTest {
+        val file = File.createTempFile("her-runtime-epoch-seq", ".bin")
+        file.delete()
+        val journal = HerFileHostJournal(file)
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("ISSUED", "old-ticket", "attempt:old", "old-fp", "", 5_000L)
+        ).getOrThrow()
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("REDEEMED", "old-ticket", "attempt:old", "old-fp", "", 5_001L)
+        ).getOrThrow()
+        val key = "moe.ouom.neriplayer.receipt.host.journal.path"
+        val previous = System.getProperty(key)
+        System.setProperty(key, file.absolutePath)
+        try {
+            val runtime = TrustedReceiptRuntime(port = Port(localBinding()), notificationSink = { true })
+            assertTrue(runtime.recordEpochFence(2L))
+            val reopened = HerFileHostJournal(file)
+            val replay = reopened.readReplay().getOrThrow()
+            val fence = replay.lifecycles.last { it.event == "EPOCH_FENCE" }
+            assertTrue(fence.sequence > 0L)
+            assertTrue(replay.lifecycles.filter { it.event != "EPOCH_FENCE" }.all { it.sequence < fence.sequence })
+            val second = TrustedReceiptRuntime(port = Port(localBinding()), notificationSink = { true })
+            assertTrue(second.hostRecoveryRequirements().isEmpty())
+        } finally {
+            if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
+            file.delete()
+        }
+    }
+
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -621,4 +650,33 @@ class TrustedReceiptRuntimeTest {
         delay(50); job.cancelAndJoin()
         assertEquals(0, port.completeCalls)
     }
+    @Test fun `epoch fence compares persistent journal sequence when timestamps are out of order`() = runTest {
+        val file = File.createTempFile("her-runtime-epoch-seq", ".bin")
+        file.delete()
+        val journal = HerFileHostJournal(file)
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("ISSUED", "old-ticket", "attempt:old", "old-fp", "", 5_000L)
+        ).getOrThrow()
+        journal.appendLifecycle(
+            HerHostLifecycleRecord("REDEEMED", "old-ticket", "attempt:old", "old-fp", "", 5_001L)
+        ).getOrThrow()
+        val key = "moe.ouom.neriplayer.receipt.host.journal.path"
+        val previous = System.getProperty(key)
+        System.setProperty(key, file.absolutePath)
+        try {
+            val runtime = TrustedReceiptRuntime(port = Port(localBinding()), notificationSink = { true })
+            assertTrue(runtime.recordEpochFence(2L))
+            val reopened = HerFileHostJournal(file)
+            val replay = reopened.readReplay().getOrThrow()
+            val fence = replay.lifecycles.last { it.event == "EPOCH_FENCE" }
+            assertTrue(fence.sequence > 0L)
+            assertTrue(replay.lifecycles.filter { it.event != "EPOCH_FENCE" }.all { it.sequence < fence.sequence })
+            val second = TrustedReceiptRuntime(port = Port(localBinding()), notificationSink = { true })
+            assertTrue(second.hostRecoveryRequirements().isEmpty())
+        } finally {
+            if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
+            file.delete()
+        }
+    }
+
 }

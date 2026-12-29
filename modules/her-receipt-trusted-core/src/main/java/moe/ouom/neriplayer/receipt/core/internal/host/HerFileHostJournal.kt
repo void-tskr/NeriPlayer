@@ -81,6 +81,7 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
         val lifecycles = mutableListOf<HerHostLifecycleRecord>()
         var truncated = false
         var validBytes = 0
+        var frameSequence = 0L
         while (data.available() > 0) {
             val remaining = data.available()
             if (remaining < 4) {
@@ -107,7 +108,7 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
                     val outcome = HerEvidenceOutcome.values().firstOrNull { it.name == outcomeName }
                         ?: error("invalid observation outcome")
                     observations += HerObservationJournalRecord(
-                        ticketHash, attempt, digest, observedAt, outcome, recordedAt
+                        ticketHash, attempt, digest, observedAt, outcome, recordedAt, ++frameSequence
                     )
                 }
                 2 -> {
@@ -116,7 +117,7 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
                     val reason = readString(record)
                     val digest = readString(record).takeIf { it.isNotEmpty() }
                     val recordedAt = record.readLong()
-                    recoveries += HerRecoveryLedgerRecord(ticketHash, attempt, reason, digest, recordedAt)
+                    recoveries += HerRecoveryLedgerRecord(ticketHash, attempt, reason, digest, recordedAt, ++frameSequence)
                 }
                 3 -> {
                     val event = readString(record)
@@ -132,7 +133,7 @@ internal class HerFileHostJournal(private val file: File) : HerHostJournal {
                     val dispatchRevision = record.readLong()
                     lifecycles += HerHostLifecycleRecord(
                         event, ticketHash, attempt, bindingFingerprint, reason, recordedAt,
-                        actionIntentId, outboxId, targetId, scopeId, dispatchRevision
+                        actionIntentId, outboxId, targetId, scopeId, dispatchRevision, ++frameSequence
                     )
                 }
                 else -> error("unknown journal frame type $type")

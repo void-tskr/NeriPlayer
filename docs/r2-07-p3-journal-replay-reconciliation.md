@@ -93,7 +93,7 @@
 ## 7. 待 GPT-6 审查确认的开放点（不得由实现自行决定）
 
 1. `OBSERVATION_READY` 是否增加显式 lifecycle journal 记录（当前仅由 observation journal + 内存状态表达），以及其与 `REDEEMED`/`SETTLED` 的准确事件顺序。
-2. `EPOCH_FENCE` 的单调顺序载体：当前代码按 `recordedAt` 与 fence 比较；是否改为持久 sequence/epoch 字段并拒绝不支持的旧 journal。
+2. `EPOCH_FENCE` 的单调顺序载体：已实现——journal 文件按持久追加顺序为每条记录恢复递增 sequence（旧内存测试无 sequence 时回退 timestamp 比较），`EPOCH_FENCE` 以 sequence 为边界；记录格式未改变，重启后从文件帧顺序重建。
 3. 局部未决阻断范围：按 Action、Outbox、attempt、extent/Scope 中哪些层级阻断新派发；在有多 Action/多 Scope 时的容量策略。
 4. 崩溃在 START_MARKER 与 REDEEMED 之间（无 REDEEMED journal）时，是保持“可能已发”的保守阻塞，还是允许以持久顺序证明 pre-transport 未发（本文默认保守阻塞，除非有额外不可逆证明）。
 5. 恢复对账的显式触发/授权接口与 owner 审计模型（是否只有 Owner capability，是否允许状态重建但不允许新派发）。

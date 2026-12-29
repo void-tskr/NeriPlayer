@@ -78,7 +78,8 @@ internal data class HerObservationJournalRecord(
     val observationDigest: String,
     val observedAt: Long,
     val outcome: HerEvidenceOutcome,
-    val recordedAt: Long
+    val recordedAt: Long,
+    val sequence: Long = 0L
 )
 
 internal data class HerRecoveryLedgerRecord(
@@ -86,7 +87,8 @@ internal data class HerRecoveryLedgerRecord(
     val dispatchAttemptId: String,
     val reason: String,
     val observationDigest: String?,
-    val recordedAt: Long
+    val recordedAt: Long,
+    val sequence: Long = 0L
 )
 
 internal data class HerHostLifecycleRecord(
@@ -100,7 +102,8 @@ internal data class HerHostLifecycleRecord(
     val outboxId: String = "",
     val targetId: String = "",
     val scopeId: String = "",
-    val dispatchRevision: Long = 0L
+    val dispatchRevision: Long = 0L,
+    val sequence: Long = 0L
 )
 
 internal data class HerHostJournalReplay(
@@ -124,6 +127,7 @@ internal class HerInMemoryHostJournal : HerHostJournal {
     var failNextRecovery: Boolean = false
     var failNextLifecycle: Boolean = false
     var appendDelayMs: Long = 0L
+    private var nextSequence: Long = 0L
 
     override suspend fun appendObservation(record: HerObservationJournalRecord): Result<Unit> {
         if (appendDelayMs > 0) kotlinx.coroutines.delay(appendDelayMs)
@@ -131,7 +135,7 @@ internal class HerInMemoryHostJournal : HerHostJournal {
             failNextObservation = false
             return Result.failure(IllegalStateException("journal_fsync_failed"))
         }
-        observations += record
+        observations += record.copy(sequence = ++nextSequence)
         return Result.success(Unit)
     }
 
@@ -141,7 +145,7 @@ internal class HerInMemoryHostJournal : HerHostJournal {
             failNextRecovery = false
             return Result.failure(IllegalStateException("recovery_ledger_failed"))
         }
-        recoveries += record
+        recoveries += record.copy(sequence = ++nextSequence)
         return Result.success(Unit)
     }
 
@@ -150,7 +154,7 @@ internal class HerInMemoryHostJournal : HerHostJournal {
             failNextLifecycle = false
             return Result.failure(IllegalStateException("lifecycle_journal_failed"))
         }
-        lifecycles += record
+        lifecycles += record.copy(sequence = ++nextSequence)
         return Result.success(Unit)
     }
 
