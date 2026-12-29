@@ -60,6 +60,13 @@ internal class TrustedAccessRegistry(
     }
 
     @Synchronized
+    fun authorize(handle: HerAccessHandle?, permission: String): Boolean {
+        if (!isValid(handle)) return false
+        val record = handles[handle] ?: return false
+        return permission in record.permissions
+    }
+
+    @Synchronized
     fun invalidateAll() {
         handles.clear()
         epoch += 1L
