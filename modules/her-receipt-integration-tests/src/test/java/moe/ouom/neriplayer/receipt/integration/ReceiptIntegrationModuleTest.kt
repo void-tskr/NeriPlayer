@@ -40,9 +40,9 @@ class ReceiptIntegrationModuleTest {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
         try {
             val tasks = (1..32).map {
-                pool.submit {
+                java.util.concurrent.FutureTask<moe.ouom.neriplayer.receipt.HerReceiptRuntimeApi> {
                     moe.ouom.neriplayer.receipt.HerReceiptRuntimeAccess.get(context)
-                }
+                }.also { pool.execute(it) }
             }
             for (task in tasks) {
                 org.junit.Assert.assertSame(first, task.get())
