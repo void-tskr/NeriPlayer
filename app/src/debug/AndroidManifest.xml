@@ -12,5 +12,6 @@
             android:exported="true"
             android:permission="android.permission.DUMP" />
         <receiver android:name=".testing.DebugLanReceiver" android:exported="true" android:permission="android.permission.DUMP" />
+        <receiver android:name=".testing.DebugProactiveQqReceiver" android:exported="true" android:permission="android.permission.DUMP" />
     </application>
 </manifest>
