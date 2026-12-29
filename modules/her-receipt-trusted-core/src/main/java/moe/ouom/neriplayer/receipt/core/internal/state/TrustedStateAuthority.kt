@@ -133,6 +133,20 @@ internal class TrustedStateAuthority(
         )
     }
 
+    suspend fun setMessageDraft(
+        handle: HerAccessHandle,
+        messageId: String,
+        content: String,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult = commit(handle, expectedRevision, "state.write") { current ->
+        if (current.messages.none { it.id == messageId }) return@commit current
+        current.copy(
+            messages = current.messages.map {
+                if (it.id == messageId) it.copy(content = content) else it
+            }
+        )
+    }
+
     private suspend fun commit(
         handle: HerAccessHandle,
         expectedRevision: Long?,
