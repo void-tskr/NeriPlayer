@@ -33,4 +33,33 @@ class ReceiptIntegrationModuleTest {
         org.junit.Assert.assertFalse(a.isAccessValid(handle))
     }
 
+    @Test
+    fun `concurrent runtime access creation preserves a single facade and registry`() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val first = moe.ouom.neriplayer.receipt.HerReceiptRuntimeAccess.get(context)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        try {
+            val tasks = (1..32).map {
+                pool.submit<java.lang.Object> {
+                    moe.ouom.neriplayer.receipt.HerReceiptRuntimeAccess.get(context)
+                }
+            }
+            for (task in tasks) {
+                org.junit.Assert.assertSame(first, task.get())
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+        val handle = first.acquireAccess(
+            moe.ouom.neriplayer.receipt.HerAccessRequest(
+                moe.ouom.neriplayer.receipt.HerAccessRole.OWNER,
+                "scope-integration-concurrent",
+                setOf("state.read")
+            )
+        )
+        org.junit.Assert.assertNotNull(handle)
+        org.junit.Assert.assertTrue(first.isAccessValid(handle!!))
+        first.invalidateAllAccess()
+    }
+
 }
