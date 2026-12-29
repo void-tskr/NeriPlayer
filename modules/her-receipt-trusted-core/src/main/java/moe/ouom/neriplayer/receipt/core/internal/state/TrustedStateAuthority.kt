@@ -1,6 +1,7 @@
 package moe.ouom.neriplayer.receipt.core.internal.state
 
 import com.dsh.unzip.ui.her.HER_BINDING_REVOKED
+import com.dsh.unzip.ui.her.HerBehaviorMigrationState
 import com.dsh.unzip.ui.her.HerBindingAudit
 import com.dsh.unzip.ui.her.HerPersona
 import com.dsh.unzip.ui.her.HerSettings
@@ -114,6 +115,20 @@ internal class TrustedStateAuthority(
                     reason = reason,
                     createdAt = now
                 )
+            )
+        )
+    }
+
+    suspend fun setBehaviorEnabled(
+        handle: HerAccessHandle,
+        enabled: Boolean,
+        expectedRevision: Long?
+    ): HerStateAuthorityResult = commit(handle, expectedRevision, "state.admin") { current ->
+        current.copy(
+            settings = current.settings.copy(behaviorEnabled = enabled),
+            behavior = current.behavior.copy(
+                migrationState = if (enabled) HerBehaviorMigrationState.CONFIRMED
+                else HerBehaviorMigrationState.DECLINED
             )
         )
     }

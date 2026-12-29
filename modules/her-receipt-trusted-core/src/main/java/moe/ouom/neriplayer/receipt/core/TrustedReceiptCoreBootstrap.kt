@@ -10,6 +10,7 @@ import moe.ouom.neriplayer.receipt.HerReceiptRuntimeApi
 import moe.ouom.neriplayer.receipt.UpdateHerPersona
 import moe.ouom.neriplayer.receipt.UpdateHerSettings
 import moe.ouom.neriplayer.receipt.RevokeHerBinding
+import moe.ouom.neriplayer.receipt.SetHerBehaviorEnabled
 import moe.ouom.neriplayer.receipt.core.internal.state.HerStateRecoveryResult
 import moe.ouom.neriplayer.receipt.core.internal.state.HerStateAuthorityResult
 import moe.ouom.neriplayer.receipt.core.internal.state.TrustedStateAuthority
@@ -117,6 +118,7 @@ internal class TrustedReceiptCoreRuntimeApi internal constructor(
             is UpdateHerSettings -> authority.updateSettings(handle, command.settings, command.expectedRevision)
             is UpdateHerPersona -> authority.updatePersona(handle, command.persona, command.expectedRevision)
             is RevokeHerBinding -> authority.revokeBinding(handle, command.bindingId, command.reason, command.expectedRevision)
+            is SetHerBehaviorEnabled -> authority.setBehaviorEnabled(handle, command.enabled, command.expectedRevision)
             else -> return HerReceiptCommandResult(false, error = "unsupported_command")
         }
         return when (result) {

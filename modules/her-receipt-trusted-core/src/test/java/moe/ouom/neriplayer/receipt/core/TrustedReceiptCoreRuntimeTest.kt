@@ -5,6 +5,8 @@ import com.dsh.unzip.ui.her.HerSettings
 import com.dsh.unzip.ui.her.HerState
 import kotlinx.coroutines.test.runTest
 import moe.ouom.neriplayer.receipt.AddHerMemory
+import moe.ouom.neriplayer.receipt.SetHerBehaviorEnabled
+import com.dsh.unzip.ui.her.HerBehaviorMigrationState
 import moe.ouom.neriplayer.receipt.HerAccessRequest
 import moe.ouom.neriplayer.receipt.HerAccessRole
 import moe.ouom.neriplayer.receipt.UpdateHerPersona
@@ -60,7 +62,9 @@ class TrustedReceiptCoreRuntimeTest {
         val second = runtime.execute(writer, UpdateHerPersona(HerPersona(), 1L))
         assertTrue(second.accepted)
         assertEquals(2L, second.revision)
-        val unsupported = runtime.execute(writer, AddHerMemory("content", "fact", 3, 2L))
+        val behavior = runtime.execute(writer, SetHerBehaviorEnabled(false, 2L))
+        assertTrue(behavior.accepted)
+        val unsupported = runtime.execute(writer, AddHerMemory("content", "fact", 3, 3L))
         assertFalse(unsupported.accepted)
         assertEquals("unsupported_command", unsupported.error)
     }
