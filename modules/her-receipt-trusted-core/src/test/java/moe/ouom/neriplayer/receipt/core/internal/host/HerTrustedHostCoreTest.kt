@@ -234,4 +234,12 @@ class HerTrustedHostCoreTest {
         assertEquals(HerHostTicketState.OBSERVATION_READY, small.stateOf(ids[1]))
         assertEquals(2, small.activeCount())
     }
+    @Test
+    fun `beginCompleting before observation attach is rejected`() = runTest {
+        val (ticket, _) = issuedAndRedeemed()
+        val result = registry.beginCompleting(ticket.ticketId)
+        assertTrue(result is HerHostBeginResult.Rejected)
+        assertEquals(HerHostTicketState.IN_FLIGHT, registry.stateOf(ticket.ticketId))
+    }
+
 }
