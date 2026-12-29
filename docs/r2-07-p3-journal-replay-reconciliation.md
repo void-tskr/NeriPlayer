@@ -1,6 +1,6 @@
 # R2-07 P3 Host Journal Replay 状态对账最小协议（草案，等待 GPT-6 独立审查）
 
-状态：**协议草案，未实施 Replay 放行逻辑**。本文只定义启动 Replay 如何读账、如何判定阻塞/恢复、以及哪些条件不得推断；不改变现有 Runtime/Coordinator 代码。依据：设计 `04`（Ticket/Observation/Lease/Recovery 状态机）、`05`（Restore/R2-05/UNKNOWN 治理）、`08`（StateStore/Commit Journal），以及当前 Host lifecycle 事件 `ISSUED / REDEEMED / SETTLED / EPOCH_FENCE`、observation journal、recovery ledger 与 State `START_MARKER` 实现。若本文与现已批准的安全底线冲突，以 `04/05/08` 为准。
+状态：**协议基线（已实施显式 OBSERVATION_READY lifecycle；其余开放点保留保守规则，待独立审查确认）**。本文定义启动 Replay 如何读账、如何判定阻塞/恢复、以及哪些条件不得推断；实现只增加显式 OBSERVATION_READY lifecycle，并保持既有 Runtime 的阻塞/恢复逻辑保守不变。依据：设计 `04`（Ticket/Observation/Lease/Recovery 状态机）、`05`（Restore/R2-05/UNKNOWN 治理）、`08`（StateStore/Commit Journal），以及当前 Host lifecycle 事件 `ISSUED / REDEEMED / SETTLED / EPOCH_FENCE`、observation journal、recovery ledger 与 State `START_MARKER` 实现。若本文与现已批准的安全底线冲突，以 `04/05/08` 为准。
 
 ## 1. 记录含义与生命周期
 

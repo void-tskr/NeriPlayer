@@ -274,8 +274,14 @@ class TrustedReceiptRuntime internal constructor(
                     if (current?.state != "ISSUED") return HostReplayAnalysis(corrupt = true)
                     states[k] = attempt(event, "REDEEMED")
                 }
-                "SETTLED" -> {
+                "OBSERVATION_READY" -> {
                     if (current?.state != "REDEEMED") return HostReplayAnalysis(corrupt = true)
+                    states[k] = attempt(event, "OBSERVATION_READY")
+                }
+                "SETTLED" -> {
+                    if (current?.state != "REDEEMED" && current?.state != "OBSERVATION_READY") {
+                        return HostReplayAnalysis(corrupt = true)
+                    }
                     states[k] = attempt(event, "SETTLED")
                 }
                 else -> return HostReplayAnalysis(corrupt = true)

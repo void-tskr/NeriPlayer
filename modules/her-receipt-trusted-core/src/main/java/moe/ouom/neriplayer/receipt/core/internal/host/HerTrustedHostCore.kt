@@ -366,6 +366,9 @@ internal class HerHostTicketRegistry(
         rec.observationDigest = digest
         rec.transportActive = false
         transitionLocked(rec, HerHostTicketState.OBSERVATION_READY, now)
+        // Explicit lifecycle marker for startup replay; the observation record is
+        // already durable, so a failed audit append does not undo the observation.
+        journal.appendLifecycle(lifecycleRecord(rec.ticket, "OBSERVATION_READY", now))
         HerHostAttachResult.Attached
     }
 

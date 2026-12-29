@@ -49,6 +49,7 @@ class HerTrustedHostCoreTest {
         assertTrue(registry.attachObservation(capability, observation()) is HerHostAttachResult.Attached)
         assertEquals(HerHostTicketState.OBSERVATION_READY, registry.stateOf(ticket.ticketId))
         assertEquals(1, journal.observations.size)
+        assertEquals(1, journal.lifecycles.count { it.event == "OBSERVATION_READY" })
         val lease = (registry.beginCompleting(ticket.ticketId) as HerHostBeginResult.LeaseCreated).lease
         assertEquals(ticket.ticketId, lease.ticketId)
         assertEquals(HerHostTicketState.COMPLETING, registry.stateOf(ticket.ticketId))
