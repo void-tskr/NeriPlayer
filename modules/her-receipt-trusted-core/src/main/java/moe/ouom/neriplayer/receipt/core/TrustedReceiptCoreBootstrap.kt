@@ -100,9 +100,19 @@ public final class TrustedReceiptCoreBootstrap private constructor() {
         @Volatile
         private var instance: HerReceiptRuntimeApi? = null
 
-        fun instance(context: Context): HerReceiptRuntimeApi =
-            instance ?: synchronized(this) {
-                instance ?: TrustedReceiptCoreRuntimeApi(TrustedAccessRegistry()).also { instance = it }
+        fun instance(context: Context): HerReceiptRuntimeApi {
+            val current = instance
+            if (current != null) return current
+            return synchronized(this) {
+                val existing = instance
+                if (existing != null) {
+                    existing
+                } else {
+                    val created = TrustedReceiptCoreRuntimeApi(TrustedAccessRegistry())
+                    instance = created
+                    created
+                }
             }
+        }
     }
 }
