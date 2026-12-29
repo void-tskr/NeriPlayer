@@ -482,6 +482,7 @@ dependencies {
         }
     }
     implementation(project(":her-receipt-app-api"))
+    implementation(project(":her-receipt-legacy-api"))
     runtimeOnly(project(":her-receipt-trusted-core"))
     testRuntimeOnly(project(":her-receipt-trusted-core"))
     implementation(project(":ksp-annotations"))

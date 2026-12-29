@@ -15,6 +15,7 @@ android {
 
 dependencies {
     implementation(project(":her-receipt-app-api"))
+    implementation(project(":her-receipt-legacy-api"))
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)

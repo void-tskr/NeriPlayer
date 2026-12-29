@@ -36,6 +36,8 @@ ownedLibraryPaths.filter { it.count { character -> character == ':' } > 1 }
     }
 include(":her-receipt-app-api")
 project(":her-receipt-app-api").projectDir = file("modules/her-receipt-app-api")
+include(":her-receipt-legacy-api")
+project(":her-receipt-legacy-api").projectDir = file("modules/her-receipt-legacy-api")
 include(":her-receipt-trusted-core")
 project(":her-receipt-trusted-core").projectDir = file("modules/her-receipt-trusted-core")
 include(":her-receipt-integration-tests")
