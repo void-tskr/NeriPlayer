@@ -165,7 +165,7 @@ internal fun activeHerMemories(
             HER_MEMORY_LIFECYCLE_EXPIRED,
             HER_MEMORY_LIFECYCLE_ARCHIVED
         ) &&
-        (memory.validUntil == null || memory.validUntil > now)
+        (memory.validUntil == null || memory.validUntil!! > now)
 }
 
 internal fun herMemoryStats(memories: List<HerMemory>): HerMemoryStats {

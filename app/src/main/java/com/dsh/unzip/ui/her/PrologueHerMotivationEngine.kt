@@ -25,7 +25,8 @@ internal object PrologueHerMotivationEngine {
         val e = evidence!!
         // Old scope:revision sessionRef is no longer legal; trusted evidence must bind
         // the exact Ticket dispatch attempt.
-        if (e.sessionRef.isNullOrBlank() || !e.sessionRef.startsWith("attempt:")) return false
+        val sessionRef = e.sessionRef
+        if (sessionRef.isNullOrBlank() || !sessionRef.startsWith("attempt:")) return false
         if (e.relatedActionIntentId != action.id) return false
         if (e.relatedTargetId.isNullOrBlank()) return false
         val outboxId = action.delivery.outboxId
@@ -363,7 +364,7 @@ internal object PrologueHerMotivationEngine {
                     add(now + ms + HER_SLEEP_ONSET_SUSTAIN_MS)
                 }
             } else if (sleep.highPressureSince != null) {
-                add(sleep.highPressureSince + HER_SLEEP_ONSET_SUSTAIN_MS)
+                add(sleep.highPressureSince!! + HER_SLEEP_ONSET_SUSTAIN_MS)
             }
             sleep.lastWakeAt?.let { add(it + HER_SLEEP_MIN_AWAKE_MS) }
         } else {
@@ -520,9 +521,10 @@ internal object PrologueHerMotivationEngine {
     ): Long? {
         if (wallAnchor == null) return null
         val sameBoot = bootId == null || priorSleep.bootSessionId == null || bootId == priorSleep.bootSessionId
-        val monoValid = sameBoot && monoNow != null && priorSleep.lastMonotonicAt != null &&
-            monoNow >= priorSleep.lastMonotonicAt && monoAnchor != null && monoNow >= monoAnchor
-        val raw = if (monoValid) monoNow!! - monoAnchor!! else now - wallAnchor
+        val lastMonotonic = priorSleep.lastMonotonicAt
+        val validMono = sameBoot && monoNow != null && lastMonotonic != null &&
+            monoNow >= lastMonotonic && monoAnchor != null && monoNow >= monoAnchor
+        val raw = if (validMono) monoNow!! - monoAnchor!! else now - wallAnchor
         return raw.coerceIn(0L, HER_SLEEP_MAX_STEP_MS)
     }
 
@@ -767,8 +769,9 @@ internal object PrologueHerMotivationEngine {
         val candidates = state.messages
             .filter { it.scopeId == scopeId && it.role == "user" }
             .filter { msg ->
+                val lastId = cursor.lastMessageId
                 msg.createdAt > cursor.lastMessageAt ||
-                    (msg.createdAt == cursor.lastMessageAt && cursor.lastMessageId != null && msg.id > cursor.lastMessageId)
+                    (msg.createdAt == cursor.lastMessageAt && lastId != null && msg.id > lastId)
             }
             .sortedWith(compareBy<HerChatMessage> { it.createdAt }.thenBy { it.id })
         if (candidates.isEmpty()) return state
@@ -1386,8 +1389,10 @@ internal object PrologueHerMotivationEngine {
         val scope = normalized.behavior.scopes[scopeId]?.scheduler ?: return false
         val budget = if (channel == HER_OUTREACH_CHANNEL_QQ_PRIVATE) scope.qqPrivateBudget else scope.localNotificationBudget
         if (budget.outreachCountToday + budget.reservedCountToday >= budget.dailyLimit) return false
-        if (role.globalCooldownUntil != null && now < role.globalCooldownUntil) return false
-        if (budget.cooldownUntil != null && now < budget.cooldownUntil) return false
+        val globalCooldownUntil = role.globalCooldownUntil
+        val budgetCooldownUntil = budget.cooldownUntil
+        if (globalCooldownUntil != null && now < globalCooldownUntil) return false
+        if (budgetCooldownUntil != null && now < budgetCooldownUntil) return false
         val recent = normalized.messages.filter {
             it.scopeId == scopeId && isVisibleChatMessage(it.deliveryStatus)
         }.maxOfOrNull { it.createdAt } ?: 0L

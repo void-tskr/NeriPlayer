@@ -197,7 +197,7 @@ internal object PrologueHerMemoryConsolidator {
                 }
             }
 
-        active.filter { it.validUntil != null && it.validUntil < now }.forEach { memory ->
+        active.filter { val until = it.validUntil; until != null && until < now }.forEach { memory ->
             expiries++
             proposals += proposal(
                 scopeId = scopeId,

@@ -1699,9 +1699,10 @@ private fun HerDataPage(
                     fontSize = 11.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (!current.backupRef.isNullOrBlank()) {
+                val backupRef = current.backupRef
+                if (!backupRef.isNullOrBlank()) {
                     Text(
-                        "备份：${current.backupRef.substringAfterLast('/')}",
+                        "备份：${backupRef.substringAfterLast('/')}",
                         fontSize = 11.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

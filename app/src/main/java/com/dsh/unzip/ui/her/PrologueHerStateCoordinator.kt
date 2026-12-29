@@ -5709,7 +5709,7 @@ internal fun HerMemory.isRetrievableMemory(now: Long = System.currentTimeMillis(
     lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE &&
         revokedAt == null &&
         supersededBy.isNullOrBlank() &&
-        (validUntil == null || validUntil > now)
+        (validUntil == null || validUntil!! > now)
 
 internal fun HerEvent.isRetrievableEvent(now: Long = System.currentTimeMillis()): Boolean =
     lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE &&

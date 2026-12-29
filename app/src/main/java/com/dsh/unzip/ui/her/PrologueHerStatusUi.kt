@@ -555,7 +555,8 @@ private fun buildBrain(
         emotion.ruminationLoad + emotion.pent.values.sum() * 0.5f
     )
     val checked = selfModel.predictions.filter {
-        it.done != null && it.checkedAt != null && it.checkedAt > 0L
+        val checkedAt = it.checkedAt
+        it.done != null && checkedAt != null && checkedAt > 0L
     }
     val predictionError = if (checked.isNotEmpty()) {
         checked.map { p ->

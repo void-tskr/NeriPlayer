@@ -174,7 +174,7 @@ internal object PrologueHerStateEngine {
             .ifBlank { current.interaction.posture.ifBlank { "平静" } }
         val cooldown = when {
             delta.jokeCooldownMinutes != null -> {
-                val minutes = delta.jokeCooldownMinutes.coerceIn(0, 24 * 60)
+                val minutes = delta.jokeCooldownMinutes!!.coerceIn(0, 24 * 60)
                 if (minutes <= 0) null else now + minutes * 60_000L
             }
             else -> current.interaction.jokeCooldownUntil

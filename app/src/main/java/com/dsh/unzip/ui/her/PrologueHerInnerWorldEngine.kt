@@ -212,7 +212,7 @@ internal object PrologueHerInnerWorldEngine {
                 },
                 goals = next.goals.map { g ->
                     if (g.status in setOf(HerGoalStatus.PROPOSED, HerGoalStatus.ACTIVE, HerGoalStatus.PAUSED) &&
-                        g.deadline != null && stepEnd >= g.deadline
+                        g.deadline != null && stepEnd >= g.deadline!!
                     ) g.copy(status = HerGoalStatus.EXPIRED, updatedAt = max(g.updatedAt, stepEnd)) else g
                 },
                 openThreads = next.openThreads.map { t ->
