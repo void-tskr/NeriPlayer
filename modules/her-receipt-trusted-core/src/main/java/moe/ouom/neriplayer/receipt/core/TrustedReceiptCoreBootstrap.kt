@@ -4,7 +4,18 @@ import android.content.Context
 import moe.ouom.neriplayer.receipt.HerAccessHandle
 import moe.ouom.neriplayer.receipt.HerAccessRequest
 import moe.ouom.neriplayer.receipt.HerAccessRole
+import moe.ouom.neriplayer.receipt.HerReceiptCommand
+import moe.ouom.neriplayer.receipt.HerReceiptCommandResult
 import moe.ouom.neriplayer.receipt.HerReceiptRuntimeApi
+import moe.ouom.neriplayer.receipt.UpdateHerPersona
+import moe.ouom.neriplayer.receipt.UpdateHerSettings
+import moe.ouom.neriplayer.receipt.core.internal.state.HerStateRecoveryResult
+import moe.ouom.neriplayer.receipt.core.internal.state.HerStateAuthorityResult
+import moe.ouom.neriplayer.receipt.core.internal.state.TrustedStateAuthority
+import moe.ouom.neriplayer.receipt.core.internal.state.TrustedStatePersistence
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.security.SecureRandom
 
 /** Opaque handle value; only this core registry can create/validate a valid instance. */
@@ -87,11 +98,53 @@ internal class TrustedAccessRegistry(
 }
 
 internal class TrustedReceiptCoreRuntimeApi internal constructor(
-    private val access: TrustedAccessRegistry
+    private val access: TrustedAccessRegistry,
+    private val authorityFactory: (suspend () -> TrustedStateAuthority?)? = null
 ) : HerReceiptRuntimeApi {
+    private val authorityMutex = Mutex()
+    private var authority: TrustedStateAuthority? = null
+    private var authorityResolved = false
+
     override fun acquireAccess(request: HerAccessRequest): HerAccessHandle? = access.acquire(request)
     override fun isAccessValid(handle: HerAccessHandle): Boolean = access.isValid(handle)
     override fun invalidateAllAccess() = access.invalidateAll()
+
+    override suspend fun execute(handle: HerAccessHandle, command: HerReceiptCommand): HerReceiptCommandResult {
+        if (!access.isValid(handle)) return HerReceiptCommandResult(false, error = "access_invalid")
+        val authority = ensureAuthority() ?: return HerReceiptCommandResult(false, error = "state_unavailable")
+        val result = when (command) {
+            is UpdateHerSettings -> authority.updateSettings(handle, command.settings, command.expectedRevision)
+            is UpdateHerPersona -> authority.updatePersona(handle, command.persona, command.expectedRevision)
+            else -> return HerReceiptCommandResult(false, error = "unsupported_command")
+        }
+        return when (result) {
+            is HerStateAuthorityResult.Committed ->
+                HerReceiptCommandResult(true, result.revision)
+            is HerStateAuthorityResult.Conflict ->
+                HerReceiptCommandResult(false, error = "revision_conflict")
+            is HerStateAuthorityResult.Denied ->
+                HerReceiptCommandResult(false, error = "permission_denied:${result.reason}")
+            is HerStateAuthorityResult.NotCommitted ->
+                HerReceiptCommandResult(false, error = "not_committed:${result.reason}")
+            is HerStateAuthorityResult.Indeterminate ->
+                HerReceiptCommandResult(false, error = "indeterminate:${result.reason}")
+        }
+    }
+
+    private suspend fun ensureAuthority(): TrustedStateAuthority? = authorityMutex.withLock {
+        if (authorityResolved) return@withLock authority
+        authorityResolved = true
+        val factory = authorityFactory ?: return@withLock null
+        val candidate = factory() ?: return@withLock null
+        when (candidate.loadAndReconcile()) {
+            is HerStateRecoveryResult.Loaded -> {
+                authority = candidate
+                candidate
+            }
+            is HerStateRecoveryResult.DecodeFailed,
+            is HerStateRecoveryResult.Indeterminate -> null
+        }
+    }
 }
 
 public final class TrustedReceiptCoreBootstrap private constructor() {
@@ -115,7 +168,15 @@ public final class TrustedReceiptCoreBootstrap private constructor() {
                 if (existing != null) {
                     existing
                 } else {
-                    val created = TrustedReceiptCoreRuntimeApi(TrustedAccessRegistry())
+                    val registry = TrustedAccessRegistry()
+                    val herDir = File(context.filesDir, "her")
+                    val persistence = TrustedStatePersistence(
+                        File(herDir, "state.enc"),
+                        File(herDir, "state_commit.journal")
+                    )
+                    val created = TrustedReceiptCoreRuntimeApi(registry) {
+                        persistence.createAuthority(registry)
+                    }
                     instance = created
                     created
                 }

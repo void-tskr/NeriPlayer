@@ -12,6 +12,9 @@ interface HerReceiptRuntimeApi {
 
     /** Invalidates every outstanding handle after a trusted restore/epoch rotation. */
     fun invalidateAllAccess()
+
+    /** Executes one whitelisted business typed command under a core-validated access handle. */
+    suspend fun execute(handle: HerAccessHandle, command: HerReceiptCommand): HerReceiptCommandResult
 }
 
 /** Fixed-FQCN, process-singleton, fail-closed reflection access to trusted-core. */
@@ -44,5 +47,7 @@ object HerReceiptRuntimeAccess {
         override fun acquireAccess(request: HerAccessRequest): HerAccessHandle? = null
         override fun isAccessValid(handle: HerAccessHandle): Boolean = false
         override fun invalidateAllAccess() = Unit
+        override suspend fun execute(handle: HerAccessHandle, command: HerReceiptCommand) =
+            HerReceiptCommandResult(accepted = false, error = "runtime_unavailable")
     }
 }
