@@ -156,7 +156,8 @@ internal class PrologueHerDiaryWorker(
     override suspend fun doWork(): Result {
         val appContext = applicationContext
         val coordinator = PrologueHerRuntime.coordinator(appContext)
-        val snapshot = when (val result = coordinator.snapshot()) {
+        // WorkManager may start in a fresh process; load State before snapshot.
+        val snapshot = when (val result = coordinator.load()) {
             is HerStateReadResult.Success -> result.state
             else -> return Result.success()
         }
