@@ -64,14 +64,14 @@ class PrologueHerPhase5MemoryTest {
     }
 
     @Test
-    fun `auto extraction waits for six new messages and persists cursor`() = runTest {
+    fun `auto extraction waits for two new messages and persists cursor`() = runTest {
         val state = bootstrap()
         val storage = FakeStorage(state)
         val coordinator = PrologueHerStateCoordinator(storage)
         val access = localAccess(coordinator, state)
         val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
         val localChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
-        addMessages(coordinator, access, (1..5).map { index ->
+        addMessages(coordinator, access, (1..1).map { index ->
             HerChatMessage(
                 id = "m$index",
                 content = "message-$index",
@@ -84,7 +84,7 @@ class PrologueHerPhase5MemoryTest {
         var calls = 0
         val manager = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
             calls++
-            """{"memories":[{"content":"新记忆","importance":3,"sourceMessageIds":["m5"]}],"events":[]}"""
+            """{"memories":[{"content":"新记忆","importance":3,"sourceMessageIds":["m2"]}],"events":[]}"""
         }
 
         val skipped = manager.extract(access, "key", force = false)
@@ -92,9 +92,9 @@ class PrologueHerPhase5MemoryTest {
         assertEquals(0, calls)
         addMessages(coordinator, access, listOf(
             HerChatMessage(
-                id = "m6",
-                content = "message-6",
-                createdAt = 6_000L,
+                id = "m2",
+                content = "message-2",
+                createdAt = 2_000L,
                 scopeId = privateScope.id,
                 channelId = localChannel.id,
                 conversationId = localChannel.id
@@ -104,8 +104,8 @@ class PrologueHerPhase5MemoryTest {
         val committed = manager.extract(access, "key", force = false)
         assertTrue(committed.committed)
         assertEquals(1, calls)
-        assertEquals(6_000L, snapshot(coordinator).memoryExtractionCursors.single().lastExtractedMessageAt)
-        assertEquals("m6", snapshot(coordinator).memoryExtractionCursors.single().lastExtractedMessageId)
+        assertEquals(2_000L, snapshot(coordinator).memoryExtractionCursors.single().lastExtractedMessageAt)
+        assertEquals("m2", snapshot(coordinator).memoryExtractionCursors.single().lastExtractedMessageId)
         // A fresh coordinator over the same storage sees the persisted cursor.
         val restarted = PrologueHerStateCoordinator(FakeStorage(storage.persistedState))
         val restartedAccess = localAccess(restarted, storage.persistedState)

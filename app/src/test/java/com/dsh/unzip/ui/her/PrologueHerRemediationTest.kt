@@ -1940,16 +1940,26 @@ class PrologueHerRemediationTest {
 
         // A real user reply ends the no-reply state and allows the same content to be contacted again.
         val replyAt = base + 77 * 60_000L + 2_000L
-        assertTrue(coordinator.updateWithAccess(access, reason = "test-user-reply") { s, _ ->
-            s.copy(messages = s.messages + userMessage("u-reply-after-proactive", access.scopeId!!, replyAt))
+        val replyAccess = localAccess(coordinator)
+        assertTrue(coordinator.updateWithAccess(replyAccess, reason = "test-user-reply") { s, _ ->
+            s.copy(messages = s.messages + HerChatMessage(
+                id = "u-reply-after-proactive",
+                role = "user",
+                content = "我刚刚忙完",
+                createdAt = replyAt,
+                scopeId = replyAccess.scopeId!!,
+                channelId = replyAccess.channelId,
+                conversationId = replyAccess.channelId,
+                deliveryStatus = HerChatMessageDeliveryStatus.NORMAL
+            ))
         } is HerStateCommitResult.Committed)
         val afterReply = PrologueHerMotivationRuntime.buildDecisionPrompt(
-            snapshot(coordinator), access, replyAt + 1_000L
+            snapshot(coordinator), replyAccess, replyAt + 1_000L
         )
         assertTrue(afterReply.contains("用户之后回复=是"))
         PrologueHerMotivationRuntime.runModelAndLocal(
             coordinator = coordinator,
-            access = access,
+            access = localAccess(coordinator),
             aiConfigured = true,
             generate = { _, _ -> "unused" },
             decideOutreach = { decideCalls++; response },
