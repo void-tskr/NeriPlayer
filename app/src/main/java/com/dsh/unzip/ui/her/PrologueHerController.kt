@@ -1195,10 +1195,7 @@ internal class PrologueHerController(context: Context) {
                 )
                 val projected = PrologueHerStateEngine.project(baseState.dynamicState, decision, now)
                 // decision.recall 现在真正控制记忆/事件是否注入正式回复。
-                val effectiveRecall = if (!decision.recallExplicit || decision.recall) recall else recall.copy(
-                memories = recall.memories.filter { it.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT },
-                events = recall.events.filter { it.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT }
-            )
+                val effectiveRecall = if (!decision.recallExplicit || decision.recall) recall else recall.preservingExplicitUserFacts()
                 // 1.7.0: apply the user input event once, before generation, from the latest
                 // authoritative State. Reply failure/cancel cannot erase this emotion state.
                 val cognitionResult = coordinator.applyCognitionInput(

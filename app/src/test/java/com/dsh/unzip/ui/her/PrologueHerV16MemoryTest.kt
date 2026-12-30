@@ -524,4 +524,28 @@ class PrologueHerV16MemoryTest {
         assertTrue(prompt.contains("[用户陈述]"))
         assertFalse(prompt.contains("用户可能工作很忙"))
     }
+
+    @Test
+    fun `recall false still preserves explicit user statement facts and events`() {
+        val memory = HerMemory(
+            id = "m-explicit", content = "用户明天去杭州", scopeId = "s",
+            lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE,
+            sourceNature = HER_MEMORY_SOURCE_USER_STATEMENT
+        )
+        val inference = HerMemory(
+            id = "m-inference", content = "用户可能很忙", scopeId = "s",
+            lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE,
+            sourceNature = HER_MEMORY_SOURCE_MODEL_INFERENCE
+        )
+        val event = HerEvent(
+            id = "e-explicit", summary = "用户约了明天见面", scopeId = "s",
+            sourceNature = HER_MEMORY_SOURCE_USER_STATEMENT
+        )
+        val recall = HerRecall(
+            memories = listOf(memory, inference),
+            events = listOf(event)
+        ).preservingExplicitUserFacts()
+        assertEquals(listOf("m-explicit"), recall.memories.map { it.id })
+        assertEquals(listOf("e-explicit"), recall.events.map { it.id })
+    }
 }

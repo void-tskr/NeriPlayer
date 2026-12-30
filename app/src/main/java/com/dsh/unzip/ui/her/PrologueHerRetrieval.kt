@@ -7,6 +7,15 @@ internal data class HerRecall(
     val events: List<HerEvent> = emptyList()
 )
 
+/**
+ * A model decision `recall=false` may drop ordinary context, but must not silently
+ * discard reliable explicit user facts/events from the final prompt.
+ */
+internal fun HerRecall.preservingExplicitUserFacts(): HerRecall = copy(
+    memories = memories.filter { it.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT },
+    events = events.filter { it.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT }
+)
+
 internal const val HER_RECALL_FILTER_SCOPE_MISMATCH = "scope_mismatch"
 internal const val HER_RECALL_FILTER_BLANK = "blank_content"
 internal const val HER_RECALL_FILTER_NOT_RETRIEVABLE = "not_retrievable"

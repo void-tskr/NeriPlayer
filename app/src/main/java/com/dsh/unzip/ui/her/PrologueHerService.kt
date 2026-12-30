@@ -384,10 +384,7 @@ class PrologueHerService : Service() {
                 )
             )
             val projected = PrologueHerStateEngine.project(state.dynamicState, decision, now)
-            val effectiveRecall = if (!decision.recallExplicit || decision.recall) recall else recall.copy(
-                memories = recall.memories.filter { it.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT },
-                events = recall.events.filter { it.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT }
-            )
+            val effectiveRecall = if (!decision.recallExplicit || decision.recall) recall else recall.preservingExplicitUserFacts()
             trace?.let {
                 it.decision = decision.toDebugDecision()
                 it.decisionRequest = decisionCall.request.map { message -> message.toDebugMessage() }
@@ -1043,7 +1040,14 @@ class PrologueHerService : Service() {
                 trace.finishedAt = null
             }
         }
-        proactiveTraces[outboxId] = trace
+        if (outbox.status in setOf(
+                HER_QQ_OUTBOX_STATUS_SENT, HER_QQ_OUTBOX_STATUS_FAILED, HER_QQ_OUTBOX_STATUS_UNKNOWN
+            )
+        ) {
+            proactiveTraces.remove(outboxId)
+        } else {
+            proactiveTraces[outboxId] = trace
+        }
         runCatching { PrologueHerDebugStore.upsert(this, trace) }
     }
 
