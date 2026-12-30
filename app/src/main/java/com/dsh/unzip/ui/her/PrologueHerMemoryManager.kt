@@ -656,9 +656,11 @@ internal class PrologueHerMemoryManager(
 
     private fun extractionSystemPrompt(): String =
         "你负责从对话中提取长期记忆和经历事件。只输出一个 JSON 对象，不要 Markdown，不要解释。格式：" +
-            "{\"memories\":[{\"kind\":\"fact|preference|event|relationship|promise|intention\",\"content\":\"一句中文事实\",\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]," +
-            "\"events\":[{\"summary\":\"一件发生过的事\",\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]}。" +
+            "{\"memories\":[{\"kind\":\"fact|preference|event|relationship|promise|intention\",\"content\":\"一句中文事实\",\"nature\":\"user_statement|supported|inference\",\"uncertain\":false,\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]," +
+            "\"events\":[{\"summary\":\"一件发生过的事\",\"nature\":\"user_statement|supported|inference\",\"uncertain\":false,\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]}。" +
             "输入消息以 [消息ID] 开头。sourceMessageIds 只能填写本次输入中出现的 ID；无法确定来源就留空数组，不要猜测。" +
+            "nature 必须按实际来源填写：用户亲口明确说出的内容写 user_statement；双方上下文可以支持但非用户直接陈述的写 supported；推测写 inference。" +
+            "uncertain 表示内容存在歧义、可能与旧记忆冲突或需要用户确认；不要为了通过分类而伪造 user_statement。" +
             "只提取对以后聊天有用、由用户亲口说或双方明确约定的事；不要编造，也不要猜测事件实际发生时间。没有就返回空数组。"
 
     private fun buildExtractionPrompt(input: HerExtractionPromptInput): String = buildString {
@@ -690,6 +692,27 @@ internal fun parseExtraction(
     fun sourceFor(item: JsonObject): HerExtractionSource =
         PrologueHerExtractionSources.resolve(sourceIds(item), input.transcriptMessages)
 
+    val transcriptRoles = input.transcriptMessages.associate { it.id to it.role }
+
+    // Source nature is never trusted from the model alone: a user_statement claim
+    // requires at least one actual user message in the resolved source evidence.
+    fun sourceNatureFor(item: JsonObject, source: HerExtractionSource): String {
+        val uncertain = item.get("uncertain")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
+        if (uncertain || source.messageIds.isEmpty()) return HER_MEMORY_SOURCE_MODEL_INFERENCE
+        val roles = source.messageIds.mapNotNull { transcriptRoles[it] }
+        val declared = item.get("nature")?.takeIf { it.isJsonPrimitive }?.asString
+            ?.trim()?.lowercase().orEmpty()
+        return when (declared) {
+            "user_statement" ->
+                if (roles.any { it == "user" }) HER_MEMORY_SOURCE_USER_STATEMENT
+                else HER_MEMORY_SOURCE_MODEL_INFERENCE
+            "supported" ->
+                if (roles.any { it == "user" || it == "assistant" }) HER_MEMORY_SOURCE_SOURCE_SUPPORTED
+                else HER_MEMORY_SOURCE_MODEL_INFERENCE
+            else -> HER_MEMORY_SOURCE_MODEL_INFERENCE
+        }
+    }
+
     val existingMemoryTexts = input.scopedMemories.map { it.content.trim() }.toMutableSet()
     val memories = ArrayList<HerMemory>()
     for (element in memoryArray) {
@@ -715,7 +738,8 @@ internal fun parseExtraction(
             provenanceStatus = if (source.messageIds.isNotEmpty()) {
                 HER_PROVENANCE_APPROXIMATE
             } else HER_PROVENANCE_UNKNOWN,
-            confidence = 0.8f,
+            confidence = if (sourceNatureFor(item, source) == HER_MEMORY_SOURCE_MODEL_INFERENCE) 0.6f else 0.8f,
+            sourceNature = sourceNatureFor(item, source),
             userConfirmed = false,
             createdAt = now,
             updatedAt = now
@@ -745,6 +769,7 @@ internal fun parseExtraction(
             provenanceStatus = if (source.messageIds.isNotEmpty()) {
                 HER_PROVENANCE_APPROXIMATE
             } else HER_PROVENANCE_UNKNOWN,
+            sourceNature = sourceNatureFor(item, source),
             createdAt = now,
             updatedAt = now
         )

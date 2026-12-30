@@ -26,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -53,6 +54,8 @@ class PrologueHerService : Service() {
     @Volatile private var connectionStatus: String = "stopped"
     private val queuedInbox = ConcurrentHashMap.newKeySet<String>()
     private val queuedOutbox = ConcurrentHashMap.newKeySet<String>()
+    /** Debug-only correlation from Outbox ID to the single proactive Trace. */
+    private val proactiveTraces = ConcurrentHashMap<String, HerDebugTrace>()
 
     private sealed interface QqWork {
         data class Private(val message: QqIncomingMessage) : QqWork
@@ -69,7 +72,13 @@ class PrologueHerService : Service() {
     )
 
     private val reliabilityScheduler = PrologueHerReliabilityScheduler(scope) {
-        scanQqReliability()
+        try {
+            scanQqReliability()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            connectionStatus = "reliability_error:${e.message ?: "unknown"}"
+        }
     }
 
     private val prefs by lazy { getSharedPreferences("prologue_her_service", Context.MODE_PRIVATE) }
@@ -79,9 +88,41 @@ class PrologueHerService : Service() {
         createChannels()
         startForegroundCompat("她", "在序里")
         started = true
+        launchRuntime()
+    }
+
+    /**
+     * Runtime loop guard: a storage/QQ/network exception must not reach the process
+     * handler. Cancellation still propagates; other failures are recorded and retried
+     * after a bounded delay while the service remains foreground.
+     */
+    private fun launchRuntime() {
         loopJob = scope.launch {
-            runRuntime()
+            while (scope.isActive) {
+                try {
+                    runRuntime()
+                    return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    connectionStatus = "runtime_error:${e.message ?: "unknown"}"
+                    updateOnlineNotification("后台任务异常，稍后重试")
+                    delay(60_000L)
+                }
+            }
         }
+    }
+
+    /**
+     * Android 15+ applies a time limit to dataSync foreground services. This service
+     * is a messaging/companion runtime, so use the messaging type on API 34+ and keep
+     * dataSync only for older Q..33 devices. The explicit callback is a safety net:
+     * stop gracefully instead of letting the platform kill the process.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        connectionStatus = "fgs_timeout:$fgsType"
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf(startId)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -90,12 +131,20 @@ class PrologueHerService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_RELOAD && runtimeLoaded) {
-            scope.launch { reloadQqRuntime() }
+            scope.launch {
+                try {
+                    reloadQqRuntime()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    connectionStatus = "reload_error:${e.message ?: "unknown"}"
+                }
+            }
             return START_STICKY
         }
         if (!started) {
             started = true
-            loopJob = scope.launch { runRuntime() }
+            launchRuntime()
         }
         return START_STICKY
     }
@@ -130,6 +179,7 @@ class PrologueHerService : Service() {
             }
         }
         PrologueHerMemoryWorkScheduler.applyBackgroundSetting(this, state.settings.backgroundEnabled)
+        PrologueHerDiaryWorkScheduler.apply(this, state.settings.backgroundEnabled)
         runtimeLoaded = true
         pruneGroupRatePrefs()
         if (state.settings.backgroundEnabled) {
@@ -334,7 +384,10 @@ class PrologueHerService : Service() {
                 )
             )
             val projected = PrologueHerStateEngine.project(state.dynamicState, decision, now)
-            val effectiveRecall = if (!decision.recallExplicit || decision.recall) recall else HerRecall()
+            val effectiveRecall = if (!decision.recallExplicit || decision.recall) recall else recall.copy(
+                memories = recall.memories.filter { it.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT },
+                events = recall.events.filter { it.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT }
+            )
             trace?.let {
                 it.decision = decision.toDebugDecision()
                 it.decisionRequest = decisionCall.request.map { message -> message.toDebugMessage() }
@@ -949,6 +1002,51 @@ class PrologueHerService : Service() {
         reliabilityScheduler.schedule(delayMs)
     }
 
+    /** Complete the same proactive Trace after the Outbox crosses dispatch/completion. */
+    private suspend fun updateProactiveTraceForOutbox(outboxId: String) {
+        if (outboxId.isBlank()) return
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        val outbox = state.qqOutbox.firstOrNull { it.id == outboxId } ?: return
+        val trace = proactiveTraces[outboxId]
+            ?: runCatching { PrologueHerDebugStore.findProactiveByOutbox(this, outboxId) }.getOrNull()
+            ?: return
+        if (trace.channel != "proactive") return
+        val action = outbox.sourceActionIntentId?.let { state.behavior.intents[it] }
+        val finishedAt = System.currentTimeMillis()
+        trace.proactiveOutboxId = outboxId
+        trace.deliveryId = outboxId
+        trace.deliveryStatus = outbox.status
+        trace.deliveryError = outbox.error
+        if (!action?.id.isNullOrBlank()) trace.proactiveActionId = action?.id
+        trace.phases = trace.phases + HerDebugPhase(
+            name = "proactive_dispatch",
+            startedAt = outbox.lastAttemptAt ?: finishedAt,
+            durationMs = 0L,
+            success = outbox.status == HER_QQ_OUTBOX_STATUS_SENT,
+            error = outbox.error,
+            detail = "outbox=$outboxId; status=${outbox.status}; attempt=${outbox.attempts}; externalId=${outbox.externalMessageId ?: "无"}"
+        )
+        when (outbox.status) {
+            HER_QQ_OUTBOX_STATUS_SENT -> {
+                trace.status = "completed"
+                trace.finishedAt = finishedAt
+                trace.error = null
+            }
+            HER_QQ_OUTBOX_STATUS_FAILED, HER_QQ_OUTBOX_STATUS_UNKNOWN -> {
+                trace.status = "failed"
+                trace.finishedAt = finishedAt
+                trace.failureStage = "dispatch"
+                trace.error = outbox.error ?: outbox.status
+            }
+            else -> {
+                trace.status = "running"
+                trace.finishedAt = null
+            }
+        }
+        proactiveTraces[outboxId] = trace
+        runCatching { PrologueHerDebugStore.upsert(this, trace) }
+    }
+
     private suspend fun deliverQqOutbox(id: String): QqSendResult? {
         val access = localAccess() ?: return null
         val claim = coordinator.claimQqOutbox(access, id)
@@ -1020,6 +1118,7 @@ class PrologueHerService : Service() {
             if (fallback !is HerStateCommitResult.Committed) {
                 scheduleReliabilityScan(HER_QQ_OUTBOX_SENDING_STALE_MS + 1_000L)
             }
+            updateProactiveTraceForOutbox(id)
             return QqSendResult(
                 QqSendOutcome.UNKNOWN,
                 code = result.code,
@@ -1031,6 +1130,7 @@ class PrologueHerService : Service() {
                 ?: (5_000L * record.attempts.coerceAtLeast(1))
             scheduleReliabilityScan(retryDelay)
         }
+        updateProactiveTraceForOutbox(id)
         return result
     }
 
@@ -1535,45 +1635,15 @@ class PrologueHerService : Service() {
     }
 
     private suspend fun maybeAutoDiary(state: HerState, secrets: HerSecrets) {
-        val now = java.time.ZonedDateTime.now()
-        if (now.hour < 22) return
-        val today = now.toLocalDate().toString()
-        val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
-        val access = (scopeResolver.resolve(
-            latest.characterInstanceId,
-            HER_CHANNEL_LOCAL,
-            HER_LOCAL_EXTERNAL_ID
-        ) as? HerScopeResolution.Granted)?.access ?: return
-        if (latest.diaries.any { it.date == today && it.scopeId == access.scopeId }) return
-        val lastDate = prefs.getString(KEY_DIARY_ATTEMPT_DATE, null)
-        val attempts = if (lastDate == today) prefs.getInt(KEY_DIARY_ATTEMPT_COUNT, 0) else 0
-        if (!PrologueHerDiaryAttemptPolicy.canAttempt(lastDate, attempts, today)) return
-        if (!PrologueHerAi.isConfigured(latest) || !latest.settings.qq.enabled && !latest.settings.cloud.enabled) return
-        val promptInput = PrologueHerScopePrompt.diaryInput(latest, access, today)
-        if (promptInput.transcript.isBlank()) return
-        val nextAttempts = PrologueHerDiaryAttemptPolicy.nextAttempts(lastDate, attempts, today)
-        prefs.edit()
-            .putString(KEY_DIARY_ATTEMPT_DATE, today)
-            .putInt(KEY_DIARY_ATTEMPT_COUNT, nextAttempts)
-            .apply()
-        val transcript = promptInput.transcript
-        val system = "你是${latest.persona.name.ifBlank { "她" }}。请以她的第一人称写一篇简短自然的日记，只输出正文，不要标题和 Markdown。"
-        val prompt = "日期：$today\n今天的聊天：\n$transcript\n\n请写今天的日记，约 150-300 字。"
-        try {
-            val content = PrologueHerAi.complete(latest, secrets.apiKey, system, prompt, maxTokens = 900)
-            if (content.isNotBlank()) {
-                memoryManager.upsertDiary(
-                    access = access,
-                    day = today,
-                    content = content,
-                    sourceMessageIds = promptInput.messages.map { it.id }
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            // Bounded retry: attempts remain below MAX_ATTEMPTS_PER_DAY; the next periodic task retries.
-        }
+        val access = localAccess() ?: return
+        PrologueHerDiaryRunner.maybeGenerate(
+            context = this,
+            coordinator = coordinator,
+            state = state,
+            access = access,
+            secrets = secrets,
+            memoryManager = memoryManager
+        )
     }
 
     /** Vector cache follows extraction commits; revoked/expired records are removed first. */
@@ -1632,6 +1702,46 @@ class PrologueHerService : Service() {
             }
         }
         val aiConfigured = PrologueHerAi.isConfigured(snapshot)
+        val debugConfig = snapshot.settings.debug
+        var proactiveTrace: HerDebugTrace? = null
+        if (debugConfig.enabled) {
+            val openActionIds = snapshot.behavior.intents.values
+                .filter {
+                    it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
+                        it.status in setOf(
+                            HER_ACTION_STATUS_SCHEDULED, HER_ACTION_STATUS_READY,
+                            HER_ACTION_STATUS_GENERATING, HER_ACTION_STATUS_SUBMITTED
+                        )
+                }
+                .map { it.id }
+            for (actionId in openActionIds) {
+                val existing = PrologueHerDebugStore.findProactiveByAction(this, actionId)
+                if (existing != null && existing.status == "running") {
+                    proactiveTrace = existing
+                    break
+                }
+            }
+            if (proactiveTrace == null) {
+                proactiveTrace = HerDebugTrace(
+                    traceId = PrologueHerDebugStore.newTraceId(),
+                    startedAt = System.currentTimeMillis(),
+                    channel = "proactive",
+                    mode = debugConfig.mode,
+                    connectionStatus = connectionStatus,
+                    promptVersion = HER_PROMPT_VERSION,
+                    chatModel = snapshot.settings.cloud.model,
+                    decisionModel = snapshot.settings.cloud.decisionModel.trim()
+                        .ifBlank { snapshot.settings.cloud.model },
+                    embeddingModel = snapshot.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
+                    userInput = "proactive",
+                    scopeId = access.scopeId.orEmpty(),
+                    characterInstanceId = access.characterInstanceId,
+                    accessChannelType = HER_CHANNEL_LOCAL,
+                    accessBindingStatus = access.bindingStatus,
+                    accessGranted = true
+                ).also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
+            }
+        }
         PrologueHerMotivationRuntime.runModelAndLocal(
             coordinator = coordinator,
             access = access,
@@ -1639,29 +1749,63 @@ class PrologueHerService : Service() {
             generate = { latest, action ->
                 val persona = latest.persona
                 val system = "你是${persona.name.ifBlank { "她" }}。请以第一人称自然表达此刻想主动说的话，只输出一条简短消息，不要标题、不要 Markdown、不要编造未提供的经历。"
-                PrologueHerAi.complete(
-                    latest,
-                    secrets.apiKey,
-                    system,
-                    PrologueHerMotivationRuntime.buildPrompt(latest, action),
-                    temperature = 0.8,
-                    maxTokens = 220
-                )
+                withTimeoutOrNull(60_000L) {
+                    PrologueHerAi.complete(
+                        latest,
+                        secrets.apiKey,
+                        system,
+                        PrologueHerMotivationRuntime.buildPrompt(latest, action),
+                        temperature = 0.8,
+                        maxTokens = 220
+                    )
+                } ?: ""
             },
             decideOutreach = { latest ->
                 val persona = latest.persona
                 val system = "你是${persona.name.ifBlank { "她" }}。请根据自己的角色设定、状态、记忆和规则决定此刻是否主动联系对方；可以决定不联系。只输出 JSON，不要 Markdown、不要解释。"
-                PrologueHerAi.complete(
-                    latest,
-                    secrets.apiKey,
-                    system,
-                    PrologueHerMotivationRuntime.buildDecisionPrompt(latest, access, System.currentTimeMillis()),
-                    temperature = 0.5,
-                    maxTokens = 500
-                )
+                withTimeoutOrNull(25_000L) {
+                    PrologueHerAi.complete(
+                        latest,
+                        secrets.apiKey,
+                        system,
+                        PrologueHerMotivationRuntime.buildDecisionPrompt(latest, access, System.currentTimeMillis()),
+                        temperature = 0.5,
+                        maxTokens = 500
+                    )
+                }
             },
-            localHostContext = applicationContext
+            localHostContext = applicationContext,
+            trace = proactiveTrace
         )
+        val traceToWrite = proactiveTrace
+        if (traceToWrite != null && (traceToWrite.phases.isNotEmpty() || traceToWrite.proactiveActionId != null)) {
+            if (traceToWrite.proactiveOutboxId.isNullOrBlank()) {
+                val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                val latestActionId = traceToWrite.proactiveActionId
+                    ?: latest?.behavior?.scopes?.get(access.scopeId.orEmpty())?.scheduler?.activeIntentId
+                val action = latestActionId?.let { latest?.behavior?.intents?.get(it) }
+                val outboxId = action?.delivery?.outboxId
+                if (!outboxId.isNullOrBlank()) {
+                    traceToWrite.proactiveOutboxId = outboxId
+                    traceToWrite.deliveryId = outboxId
+                    traceToWrite.deliveryStatus = latest?.qqOutbox?.firstOrNull { it.id == outboxId }?.status
+                        ?: action.deliveryState
+                }
+                if (traceToWrite.finishedAt == null && traceToWrite.status == "running" &&
+                    outboxId.isNullOrBlank() && action?.status in setOf(
+                        HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
+                        HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
+                    )
+                ) {
+                    traceToWrite.status = if (action?.status == HER_ACTION_STATUS_COMPLETED) "completed" else "failed"
+                    traceToWrite.finishedAt = System.currentTimeMillis()
+                }
+            }
+            traceToWrite.proactiveOutboxId?.takeIf { it.isNotBlank() }?.let { outboxId ->
+                proactiveTraces[outboxId] = traceToWrite
+            }
+            PrologueHerDebugStore.upsert(this@PrologueHerService, traceToWrite)
+        }
     }
 
     private fun buildMotivationPrompt(state: HerState, action: HerActionIntent): String {
@@ -1707,7 +1851,13 @@ class PrologueHerService : Service() {
 
     private fun startForegroundCompat(title: String, text: String) {
         val notification = buildOnlineNotification(title, text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(
+                NOTIFICATION_ID_ONLINE,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID_ONLINE,
                 notification,

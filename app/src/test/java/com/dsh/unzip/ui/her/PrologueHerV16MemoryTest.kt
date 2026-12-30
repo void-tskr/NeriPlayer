@@ -445,4 +445,83 @@ class PrologueHerV16MemoryTest {
         assertEquals(state.characterInstanceId, built.entries.single().characterInstanceId)
         assertEquals("m1", built.entries.single().id)
     }
+
+    @Test
+    fun `explicit user statement is immediately retrievable while inference stays candidate`() = runTest {
+        val state = baseState()
+        val scope = privateScope(state)
+        val storage = V16FakeStorage(state)
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val access = localAccess(state)
+        seedMessage(coordinator, access, "u1", "我明天要去杭州出差", 100L)
+        seedMessage(coordinator, access, "a1", "听起来行程挺满的", 110L)
+        coordinator.updateWithAccess(access, reason = "test-role") { state, _ ->
+            state.copy(messages = state.messages.map {
+                if (it.id == "a1") it.copy(role = "assistant") else it
+            })
+        }
+        val manager = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            """{"memories":[
+                {"kind":"fact","content":"用户明天要去杭州出差","nature":"user_statement","uncertain":false,"importance":3,"sourceMessageIds":["u1"]},
+                {"kind":"fact","content":"用户可能工作很忙","nature":"inference","uncertain":false,"importance":3,"sourceMessageIds":["u1"]},
+                {"kind":"fact","content":"用户明天会非常疲惫","nature":"user_statement","uncertain":false,"importance":5,"sourceMessageIds":["u1"]},
+                {"kind":"fact","content":"用户出差地点是杭州","nature":"user_statement","uncertain":false,"importance":3,"sourceMessageIds":["a1"]}
+            ],"events":[]}"""
+        }
+        val outcome = manager.extract(access, "k", force = true)
+        assertTrue(outcome.committed)
+        val saved = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val explicit = saved.memories.first { it.content == "用户明天要去杭州出差" }
+        assertEquals(HER_MEMORY_SOURCE_USER_STATEMENT, explicit.sourceNature)
+        assertEquals(HER_MEMORY_LIFECYCLE_ACTIVE, explicit.lifecycle)
+        assertFalse(explicit.userConfirmed)
+        assertTrue(explicit.isRetrievableMemory(1_000L))
+        val inferred = saved.memories.first { it.content == "用户可能工作很忙" }
+        assertEquals(HER_MEMORY_SOURCE_MODEL_INFERENCE, inferred.sourceNature)
+        assertEquals(HER_MEMORY_LIFECYCLE_CANDIDATE, inferred.lifecycle)
+        assertFalse(inferred.isRetrievableMemory(1_000L))
+        val highImportance = saved.memories.first { it.content == "用户明天会非常疲惫" }
+        assertEquals(HER_MEMORY_SOURCE_USER_STATEMENT, highImportance.sourceNature)
+        assertEquals(HER_MEMORY_LIFECYCLE_CANDIDATE, highImportance.lifecycle)
+        // The model claim is downgraded when the cited evidence is only an assistant message.
+        val noUserEvidence = saved.memories.first { it.content == "用户出差地点是杭州" }
+        assertEquals(HER_MEMORY_SOURCE_MODEL_INFERENCE, noUserEvidence.sourceNature)
+        assertEquals(HER_MEMORY_LIFECYCLE_CANDIDATE, noUserEvidence.lifecycle)
+        assertEquals(scope.id, explicit.scopeId)
+    }
+
+    @Test
+    fun `proactive decision prompt includes active explicit user fact without manual confirmation`() = runTest {
+        val state = baseState()
+        val scope = privateScope(state)
+        val coordinator = PrologueHerStateCoordinator(V16FakeStorage(state))
+        val access = localAccess(state)
+        val now = 1_000_000L
+        val explicit = HerMemory(
+            id = "mem-explicit",
+            content = "用户明天要去杭州出差",
+            scopeId = scope.id,
+            lifecycle = HER_MEMORY_LIFECYCLE_ACTIVE,
+            sourceNature = HER_MEMORY_SOURCE_USER_STATEMENT,
+            userConfirmed = false,
+            createdAt = now - 10,
+            updatedAt = now - 10
+        )
+        val inferred = HerMemory(
+            id = "mem-inferred",
+            content = "用户可能工作很忙",
+            scopeId = scope.id,
+            lifecycle = HER_MEMORY_LIFECYCLE_CANDIDATE,
+            sourceNature = HER_MEMORY_SOURCE_MODEL_INFERENCE,
+            userConfirmed = false
+        )
+        coordinator.updateWithAccess(access, reason = "test-memory") { s, _ ->
+            s.copy(memories = listOf(explicit, inferred))
+        }
+        val latest = (coordinator.snapshot() as HerStateReadResult.Success).state
+        val prompt = PrologueHerMotivationRuntime.buildDecisionPrompt(latest, access, now)
+        assertTrue(prompt.contains("用户明天要去杭州出差"))
+        assertTrue(prompt.contains("[用户陈述]"))
+        assertFalse(prompt.contains("用户可能工作很忙"))
+    }
 }

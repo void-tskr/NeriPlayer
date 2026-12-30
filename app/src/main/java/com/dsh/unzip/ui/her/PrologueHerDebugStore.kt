@@ -92,7 +92,8 @@ internal object PrologueHerDebugStore {
         "style",
         "boundaries",
         "relationship",
-        "reason"
+        "reason",
+        "proactiveDecision"
     )
 
     private fun root(context: Context): File =
@@ -122,6 +123,62 @@ internal object PrologueHerDebugStore {
                 runCatching { writeTrace(context.applicationContext ?: context, trace, guardSequence) }
             }
         }
+
+    /**
+     * Proactive traces span decision -> generation -> asynchronous QQ dispatch.
+     * Keep one traceId and replace its prior file instead of appending a new trace.
+     */
+    internal suspend fun upsert(context: Context, trace: HerDebugTrace): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val app = context.applicationContext ?: context
+            val guardSequence = trace.writeGuardSequence.takeIf { it > 0L } ?: nextWriteSequence()
+            mutex.withLock {
+                runCatching {
+                    val dir = root(app)
+                    val oldFiles = dir.listFiles()?.filter {
+                        it.isFile && it.name.endsWith(".enc") &&
+                            it.name.contains("--${trace.traceId}--")
+                    }.orEmpty()
+                    writeTrace(app, trace, guardSequence)
+                    val currentName = traceFileName(trace)
+                    oldFiles.forEach { file ->
+                        if (file.name != currentName) runCatching { file.delete() }
+                    }
+                }
+            }
+        }
+
+    /** Find an in-flight proactive trace by Action ID (debug builds only). */
+    internal suspend fun findProactiveByAction(
+        context: Context,
+        actionId: String
+    ): HerDebugTrace? = withContext(Dispatchers.IO) {
+        if (actionId.isBlank()) return@withContext null
+        mutex.withLock {
+            root(context).listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".enc") }
+                ?.mapNotNull { file -> parseTraceFile(file).getOrNull() }
+                ?.filter { it.channel == "proactive" && it.proactiveActionId == actionId }
+                ?.sortedByDescending { it.startedAt }
+                ?.firstOrNull()
+        }
+    }
+
+    /** Find a proactive trace by Outbox ID after a process restart (debug builds only). */
+    internal suspend fun findProactiveByOutbox(
+        context: Context,
+        outboxId: String
+    ): HerDebugTrace? = withContext(Dispatchers.IO) {
+        if (outboxId.isBlank()) return@withContext null
+        mutex.withLock {
+            root(context).listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".enc") }
+                ?.mapNotNull { file -> parseTraceFile(file).getOrNull() }
+                ?.filter { it.channel == "proactive" && it.proactiveOutboxId == outboxId }
+                ?.sortedByDescending { it.startedAt }
+                ?.firstOrNull()
+        }
+    }
 
     private fun registerBarrierLocked(tombstone: HerMemoryErasureTombstone) {
         val scopeId = tombstone.scopeId

@@ -2512,6 +2512,109 @@ internal object PrologueHerMotivationEngine {
         ))
     }
 
+    /**
+     * Cancel only undispatched outreach Actions and release their reservations.
+     * Used when the behavior master switch is disabled; dispatched/UNKNOWN records
+     * are intentionally untouched so the QQ delivery state machine stays authoritative.
+     */
+    fun cancelUndispatchedOutreachActions(
+        state: HerState,
+        now: Long,
+        reason: String,
+        scopeIds: Set<String>? = null
+    ): HerState {
+        val preDispatch = setOf(
+            HER_ACTION_STATUS_PROPOSED, HER_ACTION_STATUS_VALIDATED,
+            HER_ACTION_STATUS_SCHEDULED, HER_ACTION_STATUS_GENERATING,
+            HER_ACTION_STATUS_READY, HER_ACTION_STATUS_SUBMITTED,
+            HER_ACTION_STATUS_QUEUED
+        )
+        val actions = state.behavior.intents.values
+            .filter {
+                it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
+                    it.status in preDispatch &&
+                    (scopeIds == null || it.scopeId in scopeIds)
+            }
+            .sortedBy { it.createdAt }
+        var next = state
+        for (action in actions) {
+            if (!PrologueHerStateTransitions.canTransitionAction(
+                    action.status, HER_ACTION_STATUS_CANCELLED
+                )
+            ) continue
+            val (releasedState, releasedAction) = releaseReservation(next, action, now, reason)
+            next = releasedState
+            val cancelled = releasedAction.copy(
+                status = HER_ACTION_STATUS_CANCELLED,
+                deliveryState = HER_DELIVERY_CANCELLED,
+                outcomeState = HER_OUTCOME_NOT_APPLICABLE,
+                outcome = HerActionOutcome(
+                    state = HER_OUTCOME_NOT_APPLICABLE, settledAt = now, reasonCode = reason
+                ),
+                generatedContent = "",
+                errorCode = reason,
+                updatedAt = now,
+                revision = releasedAction.revision + 1
+            )
+            val messageId = cancelled.delivery.localMessageId
+            next = next.copy(
+                qqOutbox = next.qqOutbox.map { outbox ->
+                    if (outbox.sourceActionIntentId == cancelled.id) outbox.copy(
+                        status = HER_QQ_OUTBOX_STATUS_FAILED,
+                        content = "",
+                        updatedAt = now,
+                        error = reason
+                    ) else outbox
+                },
+                messages = next.messages.map { message ->
+                    if (message.id == messageId) message.copy(
+                        content = "",
+                        deliveryStatus = HerChatMessageDeliveryStatus.CANCELLED,
+                        sourceActionIntentId = null,
+                        outboxId = null,
+                        deliveryUpdatedAt = now,
+                        deliveryDetailCode = reason
+                    ) else message
+                },
+                behavior = next.behavior.copy(
+                    intents = next.behavior.intents + (cancelled.id to cancelled)
+                )
+            )
+            next = updateIntentionForAction(
+                next, cancelled, HER_INTENTION_STATUS_ABANDONED, now, reason
+            )
+            val scope = next.behavior.scopes[cancelled.scopeId]
+            if (scope?.scheduler?.activeIntentId == cancelled.id) {
+                next = next.copy(behavior = next.behavior.copy(
+                    scopes = next.behavior.scopes + (cancelled.scopeId to scope.copy(
+                        scheduler = scope.scheduler.copy(
+                            activeIntentId = null,
+                            revision = scope.scheduler.revision + 1
+                        )
+                    ))
+                ))
+            }
+            val history = HerActionHistoryEntry(
+                actionIntentId = cancelled.id,
+                scopeId = cancelled.scopeId,
+                actionType = cancelled.actionType,
+                finalStatus = cancelled.status,
+                deliveryState = cancelled.deliveryState,
+                outcomeState = cancelled.outcomeState,
+                channel = cancelled.targetChannel,
+                createdAt = cancelled.createdAt,
+                finishedAt = now,
+                reasonCode = reason,
+                outboxId = cancelled.delivery.outboxId.orEmpty(),
+                receiptRef = cancelled.delivery.outboxId.orEmpty()
+            )
+            next = next.copy(behavior = next.behavior.copy(
+                history = (next.behavior.history + history).takeLast(HER_MAX_ACTION_HISTORY)
+            ))
+        }
+        return next
+    }
+
     fun eraseReferences(
         state: HerState,
         scopeId: String,

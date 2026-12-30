@@ -26,7 +26,8 @@ internal object PrologueHerMotivationRuntime {
         generate: suspend (HerState, HerActionIntent) -> String,
         decideOutreach: (suspend (HerState) -> String?)? = null,
         clock: () -> Long = { System.currentTimeMillis() },
-        localHostContext: android.content.Context? = null
+        localHostContext: android.content.Context? = null,
+        trace: HerDebugTrace? = null
     ) {
         // Real Service Runtime entry: recover local PROCESSING from a previous process before
         // any model generation or local dispatch is attempted.
@@ -49,6 +50,7 @@ internal object PrologueHerMotivationRuntime {
             (scheduled.generatedContent.isNotBlank() || aiConfigured) &&
             (scheduled.expiresAt == 0L || now < scheduled.expiresAt)
         ) {
+            syncProactiveTrace(trace, snapshot, scheduled.id)
             val begin = coordinator.beginMotivationGeneration(
                 access = access,
                 intentId = scheduled.id,
@@ -61,6 +63,7 @@ internal object PrologueHerMotivationRuntime {
                 val latestAction = latest.behavior.intents[begin.actionId]
                 if (latestAction != null && latestAction.revision == begin.actionRevision) {
                     val generated = latestAction.generatedContent
+                    val generationStartedAt = clock()
                     val text = if (generated.isNotBlank()) generated else try {
                         generate(latest, latestAction)
                     } catch (e: CancellationException) {
@@ -70,12 +73,21 @@ internal object PrologueHerMotivationRuntime {
                     }
                     val completedAt = clock()
                     if (text.isBlank()) {
+                        tracePhase(
+                            trace, "proactive_generation", generationStartedAt, false,
+                            detail = "action=${begin.actionId}; empty output"
+                        )
+                        trace?.failureStage = "generation"
+                        trace?.error = "model_generation_failed"
+                        trace?.status = "failed"
+                        trace?.finishedAt = completedAt
                         // Empty model output never becomes READY or dispatchable.
                         coordinator.failMotivationGeneration(
                             access, begin.actionId, "model_generation_failed", completedAt
                         )
                         return
                     }
+                    trace?.reply = text.take(4_000)
                     val completed = coordinator.completeMotivationGeneration(
                         access = access,
                         intentId = begin.actionId,
@@ -85,7 +97,21 @@ internal object PrologueHerMotivationRuntime {
                     )
                     when (completed) {
                         is HerMotivationGenerationCompletion.Completed -> {
+                            tracePhase(
+                                trace, "proactive_generation", generationStartedAt, true,
+                                detail = "action=${completed.actionId}; generated=${generated.isNotBlank().toString()}"
+                            )
                             coordinator.submitMotivationIntent(access, completed.actionId, completedAt)
+                            val afterSubmit = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                            if (afterSubmit != null) {
+                                syncProactiveTrace(trace, afterSubmit, completed.actionId)
+                                val action = afterSubmit.behavior.intents[completed.actionId]
+                                tracePhase(
+                                    trace, "proactive_submit", completedAt,
+                                    success = action?.status == HER_ACTION_STATUS_SUBMITTED,
+                                    detail = "action=${completed.actionId}; status=${action?.status}; outbox=${action?.delivery?.outboxId ?: "无"}"
+                                )
+                            }
                         }
                         is HerMotivationGenerationCompletion.Failed ->
                             coordinator.failMotivationGeneration(access, begin.actionId, "generation_complete_failed", completedAt)
@@ -108,7 +134,18 @@ internal object PrologueHerMotivationRuntime {
             .sortedBy { it.createdAt }
             .firstOrNull()
         if (ready != null) {
+            syncProactiveTrace(trace, snapshot, ready.id)
             coordinator.submitMotivationIntent(access, ready.id, clock())
+            val after = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+            if (after != null) {
+                syncProactiveTrace(trace, after, ready.id)
+                val status = after.behavior.intents[ready.id]?.status
+                tracePhase(
+                    trace, "proactive_submit", clock(),
+                    success = status == HER_ACTION_STATUS_SUBMITTED,
+                    detail = "retry action=${ready.id}; status=$status"
+                )
+            }
         }
         // AI decision replaces only the programmatic OUTREACH_PRIVATE decision.
         // Existing action generation/submission/transport below remains authoritative.
@@ -116,7 +153,6 @@ internal object PrologueHerMotivationRuntime {
             val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
             if (latest != null) {
                 val scopeId = access.scopeId.orEmpty()
-                val activeId = latest.behavior.scopes[scopeId]?.scheduler?.activeIntentId
                 val terminal = setOf(
                     HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
                     HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
@@ -126,46 +162,153 @@ internal object PrologueHerMotivationRuntime {
                         it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
                         it.status !in terminal
                 }
-                if (activeId == null && !hasOutstanding && scopeId.isNotBlank()) {
-                    val raw = try {
-                        decideOutreach(latest)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    val decision = raw?.let { parseAiOutreachDecision(it) }
-                    if (decision != null && decision.send && decision.content.isNotBlank()) {
-                        val created = coordinator.createAiOutreachAction(
-                            access = access,
-                            scopeId = scopeId,
-                            reason = decision.reason,
-                            delayMinutes = decision.delayMinutes,
-                            content = decision.content,
-                            now = now
-                        )
-                        if (created is HerStateCommitResult.Committed) {
-                            val afterCreate = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
-                            val actionId = afterCreate?.behavior?.scopes?.get(scopeId)?.scheduler?.activeIntentId
-                            val action = actionId?.let { afterCreate.behavior.intents[it] }
-                            if (action != null && action.status == HER_ACTION_STATUS_SCHEDULED && action.dueAt <= now) {
-                                val begin = coordinator.beginMotivationGeneration(
+                if (!hasOutstanding && scopeId.isNotBlank()) {
+                    val blockReason = proactiveEligibilityBlockReason(latest, access, now)
+                    if (blockReason != null) {
+                        trace?.proactiveDecision = "policy_blocked:$blockReason"
+                        tracePhase(trace, "proactive_policy", now, true, detail = "skipped:$blockReason")
+                        trace?.status = "completed"
+                        trace?.finishedAt = clock()
+                    } else {
+                        val decisionStartedAt = clock()
+                        val raw = try {
+                            decideOutreach(latest)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        val decision = raw?.let { parseAiOutreachDecision(it) }
+                        trace?.proactiveDecision = raw?.take(2_000)
+                        when {
+                            decision == null -> {
+                                tracePhase(
+                                    trace, "proactive_decision", decisionStartedAt, false,
+                                    detail = "invalid_or_unavailable",
+                                    error = "decision_invalid_or_unavailable"
+                                )
+                                trace?.failureStage = "decision"
+                                trace?.error = "decision_invalid_or_unavailable"
+                                trace?.status = "failed"
+                                trace?.finishedAt = clock()
+                            }
+                            !decision.send -> {
+                                tracePhase(
+                                    trace, "proactive_decision", decisionStartedAt, true,
+                                    detail = "send=false; reason=${decision.reason.take(160)}"
+                                )
+                                trace?.status = "completed"
+                                trace?.finishedAt = clock()
+                            }
+                            isDuplicateRecentOutreach(
+                                latest, scopeId, decision.content, decision.reason
+                            ) -> {
+                                tracePhase(
+                                    trace, "proactive_decision", decisionStartedAt, true,
+                                    detail = "duplicate_suppressed; reason=${decision.reason.take(160)}"
+                                )
+                                trace?.status = "completed"
+                                trace?.finishedAt = clock()
+                            }
+                            else -> {
+                                tracePhase(
+                                    trace, "proactive_decision", decisionStartedAt, true,
+                                    detail = "send=true; delay=${decision.delayMinutes}; reason=${decision.reason.take(160)}"
+                                )
+                                val created = coordinator.createAiOutreachAction(
                                     access = access,
-                                    intentId = action.id,
-                                    expectedRevision = action.revision,
+                                    scopeId = scopeId,
+                                    reason = decision.reason,
+                                    delayMinutes = decision.delayMinutes,
+                                    content = decision.content,
                                     now = now
                                 )
-                                if (begin is HerMotivationGenerationStart.Started) {
-                                    val completed = coordinator.completeMotivationGeneration(
-                                        access = access,
-                                        intentId = begin.actionId,
-                                        generatedText = action.generatedContent,
-                                        expectedRevision = begin.actionRevision,
-                                        now = now
-                                    )
-                                    if (completed is HerMotivationGenerationCompletion.Completed) {
-                                        coordinator.submitMotivationIntent(access, completed.actionId, now)
+                                if (created is HerStateCommitResult.Committed) {
+                                    val afterCreate = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                                    val actionId = afterCreate?.behavior?.scopes?.get(scopeId)?.scheduler?.activeIntentId
+                                    val action = actionId?.let { afterCreate?.behavior?.intents?.get(it) }
+                                    if (afterCreate != null && action != null) {
+                                        syncProactiveTrace(trace, afterCreate, action.id)
+                                        tracePhase(
+                                            trace, "proactive_action", now, true,
+                                            detail = "action=${action.id}; status=${action.status}; dueAt=${action.dueAt}; expiresAt=${action.expiresAt}"
+                                        )
+                                        if (action.status == HER_ACTION_STATUS_SCHEDULED &&
+                                            (action.dueAt == 0L || action.dueAt <= now)
+                                        ) {
+                                            val begin = coordinator.beginMotivationGeneration(
+                                                access = access,
+                                                intentId = action.id,
+                                                expectedRevision = action.revision,
+                                                now = now
+                                            )
+                                            if (begin is HerMotivationGenerationStart.Started) {
+                                                val completed = coordinator.completeMotivationGeneration(
+                                                    access = access,
+                                                    intentId = begin.actionId,
+                                                    generatedText = action.generatedContent,
+                                                    expectedRevision = begin.actionRevision,
+                                                    now = now
+                                                )
+                                                if (completed is HerMotivationGenerationCompletion.Completed) {
+                                                    tracePhase(
+                                                        trace, "proactive_generation", now, true,
+                                                        detail = "action=${completed.actionId}; generated=${action.generatedContent.isNotBlank().toString()}"
+                                                    )
+                                                    coordinator.submitMotivationIntent(
+                                                        access, completed.actionId, now
+                                                    )
+                                                    val afterSubmit = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                                                    if (afterSubmit != null) {
+                                                        syncProactiveTrace(trace, afterSubmit, completed.actionId)
+                                                        val submittedAction = afterSubmit.behavior.intents[completed.actionId]
+                                                        tracePhase(
+                                                            trace, "proactive_submit", now,
+                                                            success = submittedAction?.status == HER_ACTION_STATUS_SUBMITTED,
+                                                            detail = "action=${completed.actionId}; status=${submittedAction?.status}; outbox=${submittedAction?.delivery?.outboxId ?: "无"}"
+                                                        )
+                                                        if (submittedAction?.delivery?.outboxId.isNullOrBlank()) {
+                                                            trace?.status = "completed"
+                                                            trace?.finishedAt = clock()
+                                                        } else {
+                                                            trace?.status = "running"
+                                                            trace?.finishedAt = null
+                                                        }
+                                                    }
+                                                } else {
+                                                    tracePhase(
+                                                        trace, "proactive_generation", now, false,
+                                                        detail = "complete=$completed",
+                                                        error = "generation_complete_failed"
+                                                    )
+                                                    trace?.failureStage = "generation"
+                                                    trace?.error = "generation_complete_failed"
+                                                    trace?.status = "failed"
+                                                    trace?.finishedAt = clock()
+                                                }
+                                            } else {
+                                                tracePhase(
+                                                    trace, "proactive_generation", now, false,
+                                                    detail = "begin=$begin",
+                                                    error = "generation_not_started"
+                                                )
+                                                trace?.failureStage = "generation"
+                                                trace?.error = "generation_not_started"
+                                                trace?.status = "failed"
+                                                trace?.finishedAt = clock()
+                                            }
+                                        }
                                     }
+                                } else {
+                                    tracePhase(
+                                        trace, "proactive_action", now, false,
+                                        detail = "create=${created.javaClass.simpleName}",
+                                        error = "action_create_failed"
+                                    )
+                                    trace?.failureStage = "action_create"
+                                    trace?.error = "action_create_failed"
+                                    trace?.status = "failed"
+                                    trace?.finishedAt = clock()
                                 }
                             }
                         }
@@ -184,7 +327,10 @@ internal object PrologueHerMotivationRuntime {
             .sortedBy { it.createdAt }
             .firstOrNull()
         if (local != null) {
-            when (coordinator.beginLocalMotivationDispatch(access, local.id, clock())) {
+            syncProactiveTrace(trace, snapshot, local.id)
+            val dispatchStartedAt = clock()
+            val gate = coordinator.beginLocalMotivationDispatch(access, local.id, dispatchStartedAt)
+            when (gate) {
                 HerBehaviorDispatchGate.Started -> {
                     coordinator.dispatchLocalNotification(
                         access = access,
@@ -192,9 +338,159 @@ internal object PrologueHerMotivationRuntime {
                         now = clock(),
                         hostContext = localHostContext
                     )
+                    val afterLocal = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                    if (afterLocal != null) {
+                        syncProactiveTrace(trace, afterLocal, local.id)
+                        val action = afterLocal.behavior.intents[local.id]
+                        tracePhase(
+                            trace, "proactive_dispatch", dispatchStartedAt,
+                            success = action?.status == HER_ACTION_STATUS_COMPLETED,
+                            detail = "local action=${local.id}; status=${action?.status}"
+                        )
+                        trace?.status = if (action?.status == HER_ACTION_STATUS_COMPLETED) "completed" else "failed"
+                        trace?.finishedAt = clock()
+                    }
                 }
-                else -> Unit
+                else -> {
+                    tracePhase(
+                        trace, "proactive_dispatch", dispatchStartedAt, false,
+                        detail = "local gate=$gate",
+                        error = "local_dispatch_not_started"
+                    )
+                    trace?.failureStage = "dispatch"
+                    trace?.error = "local_dispatch_not_started"
+                    trace?.status = "failed"
+                    trace?.finishedAt = clock()
+                }
             }
+        }
+    }
+
+    private fun tracePhase(
+        trace: HerDebugTrace?,
+        name: String,
+        startedAt: Long,
+        success: Boolean,
+        detail: String? = null,
+        error: String? = null
+    ) {
+        if (trace == null) return
+        val finished = System.currentTimeMillis()
+        trace.phases = trace.phases + HerDebugPhase(
+            name = name,
+            startedAt = startedAt,
+            durationMs = (finished - startedAt).coerceAtLeast(0L),
+            success = success,
+            error = error,
+            detail = detail?.take(500)
+        )
+    }
+
+    private fun syncProactiveTrace(trace: HerDebugTrace?, state: HerState, actionId: String?) {
+        if (trace == null || actionId.isNullOrBlank()) return
+        trace.proactiveActionId = actionId
+        val action = state.behavior.intents[actionId] ?: return
+        action.generatedContent.takeIf { it.isNotBlank() }?.let { trace.reply = it.take(400) }
+        val outboxId = action.delivery.outboxId
+        if (!outboxId.isNullOrBlank()) {
+            trace.proactiveOutboxId = outboxId
+            trace.deliveryId = outboxId
+            val outbox = state.qqOutbox.firstOrNull { it.id == outboxId }
+            trace.deliveryStatus = outbox?.status ?: action.deliveryState
+            trace.deliveryError = outbox?.error
+        } else {
+            trace.deliveryStatus = action.deliveryState
+        }
+    }
+
+    internal fun normalizeOutreachContent(text: String): String =
+        text.trim().lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
+    /**
+     * Exact duplicate guard for newly decided proactive text. A user reply after the
+     * previous send, or a genuinely different reason, is allowed; semantic similarity
+     * alone is never treated as a duplicate.
+     */
+    internal fun isDuplicateRecentOutreach(
+        state: HerState,
+        scopeId: String,
+        content: String,
+        reason: String
+    ): Boolean {
+        val normalized = normalizeOutreachContent(content)
+        if (normalized.isBlank()) return false
+        val recent = state.messages
+            .filter {
+                it.scopeId == scopeId && it.role == "assistant" && it.proactive &&
+                    PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus) &&
+                    it.content.isNotBlank()
+            }
+            .sortedByDescending { it.createdAt }
+        val match = recent.firstOrNull { normalizeOutreachContent(it.content) == normalized }
+            ?: return false
+        val userReplied = state.messages.any {
+            it.scopeId == scopeId && it.role == "user" && it.createdAt > match.createdAt
+        }
+        if (userReplied) return false
+        val priorReason = normalizeOutreachContent(
+            match.sourceActionIntentId?.let { state.behavior.intents[it]?.summary }.orEmpty()
+        )
+        val newReason = normalizeOutreachContent(reason)
+        return priorReason.isEmpty() || newReason.isEmpty() || priorReason == newReason
+    }
+
+    private fun proactiveEligibilityBlockReason(
+        state: HerState,
+        access: HerAccessContext,
+        now: Long
+    ): String? {
+        val scopeId = access.scopeId.orEmpty()
+        if (scopeId.isBlank() || !state.isPrivateScope(scopeId)) return "invalid_scope"
+        if (!state.settings.behaviorEnabled) return "behavior_disabled"
+        if (state.behavior.migrationState != HerBehaviorMigrationState.CONFIRMED) {
+            return "migration_not_confirmed"
+        }
+        val scope = state.behavior.scopes[scopeId]
+        if (scope?.policyOutreachOptOut == true) return "outreach_opt_out"
+        if (PrologueHerMotivationEngine.isQuietNow(
+                now,
+                state.settings.activeQuietStart,
+                state.settings.activeQuietEnd
+            )
+        ) return "quiet_window"
+        val target = PrologueHerMotivationEngine.resolveTarget(state, scopeId)
+            ?: return "target_unavailable"
+        if (!PrologueHerMotivationEngine.budgetAvailable(state, scopeId, target.third, now)) {
+            return "budget_or_cooldown"
+        }
+        val generationLimit = state.settings.behaviorDailyGenerationLimit.coerceAtLeast(1)
+        val generationUsed = if (scope?.scheduler?.generationDayKey == localDayKey(now)) {
+            scope.scheduler.generationCountToday
+        } else 0
+        if (generationUsed >= generationLimit) return "generation_quota"
+        return null
+    }
+
+    internal fun recentProactiveContext(state: HerState, scopeId: String, now: Long): String {
+        val records = state.messages
+            .filter {
+                it.scopeId == scopeId && it.role == "assistant" && it.proactive &&
+                    PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus)
+            }
+            .sortedBy { it.createdAt }
+            .takeLast(3)
+        if (records.isEmpty()) return "（暂无近期主动联系记录）"
+        val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        return records.joinToString("\n") { message ->
+            val action = message.sourceActionIntentId?.let { state.behavior.intents[it] }
+            val outbox = message.outboxId?.let { id -> state.qqOutbox.firstOrNull { it.id == id } }
+            val userReplied = state.messages.any {
+                it.scopeId == scopeId && it.role == "user" && it.createdAt > message.createdAt
+            }
+            val outboxStatus = outbox?.status ?: action?.deliveryState ?: "unknown"
+            val actionStatus = action?.status ?: "unknown"
+            val reason = action?.summary?.take(100).orEmpty().ifBlank { "（未记录）" }
+            "- 时间=${timeFormat.format(Date(message.createdAt))}；actionId=${message.sourceActionIntentId ?: "无"}；action状态=$actionStatus；outboxId=${message.outboxId ?: "无"}；outbox状态=$outboxStatus；用户之后回复=${if (userReplied) "是" else "否"}；上次理由=$reason；内容=${message.content.take(120)}"
         }
     }
 
@@ -239,12 +535,37 @@ internal object PrologueHerMotivationRuntime {
             .joinToString("\n") { message ->
                 (if (message.role == "user") "对方" else "我") + "：" + message.content.take(300)
             }.ifBlank { "（暂无最近可见对话）" }
+        val recentProactive = recentProactiveContext(state, scopeId, now)
+        val activeLine = state.behavior.scopes[scopeId]?.scheduler?.activeIntentId
+            ?.let { id -> state.behavior.intents[id]?.let { a -> "$id（${a.status}）" } }
+            ?: "无"
+        val outstanding = state.behavior.intents.values
+            .filter {
+                it.scopeId == scopeId && it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
+                    it.status !in setOf(
+                        HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
+                        HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
+                    )
+            }
+            .joinToString("、") { "${it.id}（${it.status}）" }
+            .ifBlank { "无" }
         val memories = state.memories
-            .filter { it.scopeId == scopeId && it.userConfirmed && it.content.isNotBlank() }
+            .filter {
+                it.scopeId == scopeId && it.isRetrievableMemory(now) &&
+                    it.content.isNotBlank()
+            }
             .sortedByDescending { it.updatedAt }
             .take(6)
-            .joinToString("\n") { "- " + it.content.take(200) }
-            .ifBlank { "（暂无已确认记忆）" }
+            .joinToString("\n") { memory ->
+                val label = when (memory.sourceNature) {
+                    HER_MEMORY_SOURCE_USER_STATEMENT -> "用户陈述"
+                    HER_MEMORY_SOURCE_SOURCE_SUPPORTED -> "有来源支持"
+                    HER_MEMORY_SOURCE_MODEL_INFERENCE -> "模型推断（未确认）"
+                    else -> "未分类记忆"
+                }
+                "- [$label] " + memory.content.take(200)
+            }
+            .ifBlank { "（暂无可用记忆）" }
         val desires = state.motivation.desires
             .filter { it.scopeId == scopeId && it.status == HerDesireStatus.ACTIVE }
             .sortedByDescending { it.intensity }
@@ -277,9 +598,12 @@ internal object PrologueHerMotivationRuntime {
             appendLine("主动消息配置：本地主动提醒=${settings.activeEnabled}；QQ 主动消息=${settings.qq.enabled && settings.qq.activeEnabled}；行为总开关=${settings.behaviorEnabled}；安静时段=${settings.activeQuietStart}-${settings.activeQuietEnd}；本地每日上限=$localLimit，QQ 每日上限=$qqLimit，角色每日上限=${settings.globalDailyLimit}，生成配额=${settings.behaviorDailyGenerationLimit}；默认冷却分钟：本地=${settings.localNotificationCooldownMinutes ?: "未设置"}，QQ=${settings.qqPrivateCooldownMinutes ?: "未设置"}；本 Scope 拒绝主动=${scopeState?.policyOutreachOptOut == true}")
             appendLine("当前预算/冷却：角色今日已用 ${globalBudget.globalOutreachCountToday}/${globalBudget.globalDailyLimit}（剩余 $remainingGlobal），预占 ${globalBudget.globalReservedCountToday}，全局冷却至 ${globalBudget.globalCooldownUntil ?: "无"}；本地今日已用 ${localBudget?.outreachCountToday ?: 0}/$localLimit（剩余 $remainingLocal），预占 ${localBudget?.reservedCountToday ?: 0}，冷却至 ${localBudget?.cooldownUntil ?: "无"}；QQ 今日已用 ${qqBudget?.outreachCountToday ?: 0}/$qqLimit（剩余 $remainingQq），预占 ${qqBudget?.reservedCountToday ?: 0}，冷却至 ${qqBudget?.cooldownUntil ?: "无"}。安静时段内不应主动联系。")
             appendLine("当前内在牵引（desire）：\n$desires")
-            appendLine("已确认记忆：\n$memories")
+            appendLine("可用记忆（用户明确陈述与其他可用记忆；模型推断不冒充事实）：\n$memories")
+            appendLine("近期主动联系记录（时间、内容、Action/Outbox 状态、用户是否回复）：\n$recentProactive")
+            appendLine("当前 activeIntentId：$activeLine；未终结主动 ActionResult：$outstanding")
             appendLine("最近对话：\n$recent")
-            appendLine("行为规则：你可以决定主动联系，也可以决定暂时不联系；不要编造未提供的经历；只在自然、合适时联系。主动联系不得违反安静时段、主动开关、隐私 Scope 或预算限制。")
+            appendLine("连续性规则：结合近期主动联系记录决定延续、改变话题还是暂时不发送。用户未回复时可以适度自然追问，但不得机械重复上一次内容；连续未回复时应逐渐停止追问，可转为分享自己的想法、发现、情绪或日常，若没有新的联系理由可以 send=false。用户之后回复了，就结束之前的未回复等待，按新的互动判断。不要为了获得回复而催促，不要把主动联系做成固定话术或阶段轮播。")
+            appendLine("行为规则：你可以决定主动联系，也可以决定暂时不联系；不要编造未提供的经历；只在自然、合适时联系。主动联系不得违反安静时段、主动开关、隐私 Scope 或预算限制。没有新的用户互动、没有新的联系理由时，不要重复发送近期已经发送过的相同内容。")
             appendLine("只输出一个 JSON 对象，格式：{\"send\": true 或 false, \"reason\": \"联系或不联系的原因\", \"delayMinutes\": 0 到 1440 的整数, \"content\": \"要发的自然消息，若不联系则为空\"}")
         }
     }

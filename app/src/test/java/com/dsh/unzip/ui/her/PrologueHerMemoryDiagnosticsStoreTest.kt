@@ -404,4 +404,37 @@ class PrologueHerMemoryDiagnosticsStoreTest {
         assertTrue(PrologueHerDebugStore.eraseReferences(context, tombstone).isSuccess)
         assertTrue(PrologueHerDebugStore.listForAccess(context, access).none { it.traceId == "trace-cognition-only" })
     }
+
+    @Test
+    fun `proactive trace upsert keeps one file and correlates action and outbox`() = runBlocking {
+        val state = baseState()
+        val scopeId = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }.id
+        val trace = HerDebugTrace(
+            traceId = "trace-proactive-upsert",
+            startedAt = 5_000L,
+            channel = "proactive",
+            status = "running",
+            scopeId = scopeId,
+            proactiveActionId = "act-1",
+            phases = listOf(HerDebugPhase(name = "proactive_decision", startedAt = 5_000L, success = true))
+        )
+        assertTrue(PrologueHerDebugStore.upsert(context, trace).isSuccess)
+        trace.proactiveOutboxId = "ob-1"
+        trace.deliveryId = "ob-1"
+        trace.deliveryStatus = HER_QQ_OUTBOX_STATUS_SENT
+        trace.status = "completed"
+        trace.finishedAt = 6_000L
+        trace.phases = trace.phases + HerDebugPhase(name = "proactive_dispatch", startedAt = 5_500L, success = true)
+        assertTrue(PrologueHerDebugStore.upsert(context, trace).isSuccess)
+        val files = PrologueHerDebugStore.list(context).filter { it.traceId == trace.traceId }
+        assertEquals(1, files.size)
+        assertEquals("completed", files.single().status)
+        val byAction = PrologueHerDebugStore.findProactiveByAction(context, "act-1")
+        assertNotNull(byAction)
+        assertTrue(byAction!!.phases.any { it.name == "proactive_dispatch" })
+        val byOutbox = PrologueHerDebugStore.findProactiveByOutbox(context, "ob-1")
+        assertNotNull(byOutbox)
+        assertEquals("completed", byOutbox!!.status)
+        assertNull(PrologueHerDebugStore.findProactiveByOutbox(context, "missing-outbox"))
+    }
 }

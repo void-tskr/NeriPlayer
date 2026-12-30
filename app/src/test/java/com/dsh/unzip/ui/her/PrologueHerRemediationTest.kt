@@ -1877,4 +1877,170 @@ class PrologueHerRemediationTest {
         assertTrue(prompt.contains("全局冷却至"))
     }
 
+
+    @Test
+    fun `proactive decision receives recent contact context and exact duplicate is suppressed until reply`() = runTest {
+        val (coordinator, access) = readyCoordinator()
+        assertTrue(coordinator.updateSettings(access, "test-limits") {
+            it.copy(
+                activeQuietStart = 0,
+                activeQuietEnd = 0,
+                localNotificationDailyLimit = 10,
+                qqPrivateDailyLimit = 10,
+                globalDailyLimit = 10,
+                behaviorDailyGenerationLimit = 10,
+                localNotificationCooldownMinutes = 1
+            )
+        } is HerStateCommitResult.Committed)
+        val app = RuntimeEnvironment.getApplication()
+        var decideCalls = 0
+        val response = """{"send":true,"reason":"想和你聊聊今天","delayMinutes":0,"content":"今天过得怎么样？"}"""
+        val trace = HerDebugTrace(traceId = "proactive-test-trace", startedAt = base, channel = "proactive")
+        PrologueHerMotivationRuntime.runModelAndLocal(
+            coordinator = coordinator,
+            access = access,
+            aiConfigured = true,
+            generate = { _, _ -> "unused" },
+            decideOutreach = { decideCalls++; response },
+            clock = { base + 1_000L },
+            localHostContext = app,
+            trace = trace
+        )
+        var state = snapshot(coordinator)
+        assertEquals(1, state.behavior.intents.values.count { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE })
+        val firstAction = state.behavior.intents.values.single { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE }
+        assertTrue(state.messages.any { it.proactive && it.content == "今天过得怎么样？" })
+        assertTrue(trace.phases.any { it.name == "proactive_decision" })
+        assertTrue(trace.phases.any { it.name == "proactive_generation" })
+        assertTrue(trace.phases.any { it.name == "proactive_submit" })
+        assertEquals(firstAction.id, trace.proactiveActionId)
+        assertEquals("completed", trace.status)
+
+        val beforeReply = PrologueHerMotivationRuntime.buildDecisionPrompt(
+            state, access, base + 77 * 60_000L
+        )
+        assertTrue(beforeReply.contains("近期主动联系记录"))
+        assertTrue(beforeReply.contains("今天过得怎么样"))
+        assertTrue(beforeReply.contains("用户之后回复=否"))
+
+        // Same content + same reason after cooldown, without a user reply: must not create a new Action.
+        PrologueHerMotivationRuntime.runModelAndLocal(
+            coordinator = coordinator,
+            access = access,
+            aiConfigured = true,
+            generate = { _, _ -> "unused" },
+            decideOutreach = { decideCalls++; response },
+            clock = { base + 77 * 60_000L },
+            localHostContext = app
+        )
+        state = snapshot(coordinator)
+        assertEquals(2, decideCalls)
+        assertEquals(1, state.behavior.intents.values.count { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE })
+        assertEquals(1, state.messages.count { it.proactive && it.content == "今天过得怎么样？" })
+
+        // A real user reply ends the no-reply state and allows the same content to be contacted again.
+        val replyAt = base + 77 * 60_000L + 2_000L
+        assertTrue(coordinator.updateWithAccess(access, reason = "test-user-reply") { s, _ ->
+            s.copy(messages = s.messages + userMessage("u-reply-after-proactive", access.scopeId!!, replyAt))
+        } is HerStateCommitResult.Committed)
+        val afterReply = PrologueHerMotivationRuntime.buildDecisionPrompt(
+            snapshot(coordinator), access, replyAt + 1_000L
+        )
+        assertTrue(afterReply.contains("用户之后回复=是"))
+        PrologueHerMotivationRuntime.runModelAndLocal(
+            coordinator = coordinator,
+            access = access,
+            aiConfigured = true,
+            generate = { _, _ -> "unused" },
+            decideOutreach = { decideCalls++; response },
+            clock = { base + 154 * 60_000L },
+            localHostContext = app
+        )
+        state = snapshot(coordinator)
+        assertEquals(3, decideCalls)
+        assertEquals(2, state.behavior.intents.values.count { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE })
+        assertEquals(2, state.messages.count { it.proactive && it.content == "今天过得怎么样？" })
+    }
+
+    @Test
+    fun `proactive exact duplicate normalization ignores spaces and punctuation`() = runTest {
+        val (coordinator, access) = readyCoordinator()
+        val scopeId = access.scopeId!!
+        val state = snapshot(coordinator)
+        val action = HerActionIntent(
+            id = "act-prev",
+            scopeId = scopeId,
+            actionType = HER_ACTION_TYPE_OUTREACH_PRIVATE,
+            status = HER_ACTION_STATUS_COMPLETED,
+            deliveryState = HER_DELIVERY_LOCAL_POSTED,
+            summary = "想问问你在做什么",
+            generatedContent = "在忙吗？",
+            createdAt = base - 10_000L,
+            updatedAt = base - 10_000L
+        )
+        val msg = HerChatMessage(
+            id = "msg-prev", role = "assistant", content = "在忙吗？", proactive = true,
+            createdAt = base - 5_000L, scopeId = scopeId,
+            deliveryStatus = HerChatMessageDeliveryStatus.NORMAL,
+            sourceActionIntentId = action.id
+        )
+        val seeded = state.copy(
+            behavior = state.behavior.copy(intents = state.behavior.intents + (action.id to action)),
+            messages = state.messages + msg
+        )
+        assertTrue(PrologueHerMotivationRuntime.isDuplicateRecentOutreach(
+            seeded, scopeId, " 在忙吗！！ ", "想问问你在做什么"
+        ))
+        assertFalse(PrologueHerMotivationRuntime.isDuplicateRecentOutreach(
+            seeded, scopeId, "在忙吗？", "今天想分享一个新发现"
+        ))
+    }
+
+    @Test
+    fun `proactive policy is checked before creating an AI action`() = runTest {
+        val (coordinator, access) = readyCoordinator()
+        assertTrue(coordinator.updateSettings(access, "test-quiet") {
+            it.copy(activeQuietStart = 0, activeQuietEnd = 23)
+        } is HerStateCommitResult.Committed)
+        var decideCalls = 0
+        PrologueHerMotivationRuntime.runModelAndLocal(
+            coordinator = coordinator,
+            access = access,
+            aiConfigured = true,
+            generate = { _, _ -> "unused" },
+            decideOutreach = { decideCalls++; """{"send":true,"reason":"test","delayMinutes":0,"content":"你好"}""" },
+            clock = { base + 1_000L }
+        )
+        val state = snapshot(coordinator)
+        assertEquals(0, decideCalls)
+        assertTrue(state.behavior.intents.values.none { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE })
+    }
+
+    @Test
+    fun `disabling behavior cancels scheduled outreach and clears active intent`() = runTest {
+        val (coordinator, access) = readyCoordinator()
+        val stateBefore = snapshot(coordinator)
+        val scopeId = access.scopeId!!
+        val response = """{"send":true,"reason":"later","delayMinutes":30,"content":"稍后再聊"}"""
+        PrologueHerMotivationRuntime.runModelAndLocal(
+            coordinator = coordinator,
+            access = access,
+            aiConfigured = true,
+            generate = { _, _ -> "unused" },
+            decideOutreach = { response },
+            clock = { base + 1_000L }
+        )
+        var state = snapshot(coordinator)
+        val action = state.behavior.intents.values.single { it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE }
+        assertEquals(HER_ACTION_STATUS_SCHEDULED, action.status)
+        assertEquals(action.id, state.behavior.scopes[scopeId]?.scheduler?.activeIntentId)
+        assertTrue(coordinator.setBehaviorEnabled(access, false, base + 2_000L) is HerStateCommitResult.Committed)
+        state = snapshot(coordinator)
+        val cancelled = state.behavior.intents.getValue(action.id)
+        assertEquals(HER_ACTION_STATUS_CANCELLED, cancelled.status)
+        assertEquals(HER_DELIVERY_CANCELLED, cancelled.deliveryState)
+        assertNull(state.behavior.scopes[scopeId]?.scheduler?.activeIntentId)
+        assertEquals(stateBefore.behavior.roleGlobalOutreachBudget.globalReservedCountToday,
+            state.behavior.roleGlobalOutreachBudget.globalReservedCountToday)
+    }
 }

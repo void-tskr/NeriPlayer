@@ -2125,13 +2125,23 @@ internal class PrologueHerStateCoordinator(
             val memoryId = if (draft.id.isNotBlank() && state.memories.none { it.id == draft.id }) {
                 draft.id
             } else newHerId("mem")
-            val nature = draft.sourceNature.takeIf {
-                it in setOf(
-                    HER_MEMORY_SOURCE_SOURCE_SUPPORTED,
-                    HER_MEMORY_SOURCE_SYSTEM_OBSERVATION,
-                    HER_MEMORY_SOURCE_MODEL_INFERENCE
-                )
-            } ?: HER_MEMORY_SOURCE_MODEL_INFERENCE
+            val userEvidence = source.messageIds.any { id ->
+                state.messages.any { it.id == id && it.role == "user" }
+            }
+            val nature = when {
+                draft.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT && userEvidence ->
+                    HER_MEMORY_SOURCE_USER_STATEMENT
+                draft.sourceNature == HER_MEMORY_SOURCE_SOURCE_SUPPORTED && source.messageIds.isNotEmpty() ->
+                    HER_MEMORY_SOURCE_SOURCE_SUPPORTED
+                draft.sourceNature == HER_MEMORY_SOURCE_SYSTEM_OBSERVATION ->
+                    HER_MEMORY_SOURCE_SYSTEM_OBSERVATION
+                else -> HER_MEMORY_SOURCE_MODEL_INFERENCE
+            }
+            // Ordinary explicit user facts are immediately usable without manual
+            // confirmation; high-importance/ambiguous/model-inferred facts stay candidates.
+            val lifecycle = if (nature == HER_MEMORY_SOURCE_USER_STATEMENT &&
+                draft.importance < 5 && userEvidence
+            ) HER_MEMORY_LIFECYCLE_ACTIVE else HER_MEMORY_LIFECYCLE_CANDIDATE
             val proposal = HerMemoryProposal(
                 id = newHerId("prop"),
                 scopeId = scopeId,
@@ -2184,7 +2194,7 @@ internal class PrologueHerStateCoordinator(
                 createdAt = now,
                 updatedAt = now,
                 layer = layer,
-                lifecycle = HER_MEMORY_LIFECYCLE_CANDIDATE,
+                lifecycle = lifecycle,
                 sourceNature = nature,
                 layerOrigin = "extraction",
                 lifecycleChangedAt = now,
@@ -2223,13 +2233,23 @@ internal class PrologueHerStateCoordinator(
             val eventId = if (draft.id.isNotBlank() && state.events.none { it.id == draft.id }) {
                 draft.id
             } else newHerId("evt")
-            val nature = draft.sourceNature.takeIf {
-                it in setOf(
-                    HER_MEMORY_SOURCE_SOURCE_SUPPORTED,
-                    HER_MEMORY_SOURCE_SYSTEM_OBSERVATION,
-                    HER_MEMORY_SOURCE_MODEL_INFERENCE
-                )
-            } ?: HER_MEMORY_SOURCE_MODEL_INFERENCE
+            val userEvidence = source.messageIds.any { id ->
+                state.messages.any { it.id == id && it.role == "user" }
+            }
+            val nature = when {
+                draft.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT && userEvidence ->
+                    HER_MEMORY_SOURCE_USER_STATEMENT
+                draft.sourceNature == HER_MEMORY_SOURCE_SOURCE_SUPPORTED && source.messageIds.isNotEmpty() ->
+                    HER_MEMORY_SOURCE_SOURCE_SUPPORTED
+                draft.sourceNature == HER_MEMORY_SOURCE_SYSTEM_OBSERVATION ->
+                    HER_MEMORY_SOURCE_SYSTEM_OBSERVATION
+                else -> HER_MEMORY_SOURCE_MODEL_INFERENCE
+            }
+            // Ordinary explicit user facts are immediately usable without manual
+            // confirmation; high-importance/ambiguous/model-inferred facts stay candidates.
+            val lifecycle = if (nature == HER_MEMORY_SOURCE_USER_STATEMENT &&
+                draft.importance < 5 && userEvidence
+            ) HER_MEMORY_LIFECYCLE_ACTIVE else HER_MEMORY_LIFECYCLE_CANDIDATE
             val proposal = HerMemoryProposal(
                 id = newHerId("prop"),
                 scopeId = scopeId,
@@ -2276,7 +2296,7 @@ internal class PrologueHerStateCoordinator(
                 } else HER_PROVENANCE_UNKNOWN,
                 createdAt = now,
                 updatedAt = now,
-                lifecycle = HER_MEMORY_LIFECYCLE_CANDIDATE,
+                lifecycle = lifecycle,
                 sourceNature = nature,
                 userConfirmed = false,
                 revokedAt = null,
@@ -3225,12 +3245,17 @@ internal class PrologueHerStateCoordinator(
         reason = "behavior.enabled",
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state ->
-        state.copy(
+        val next = state.copy(
             settings = state.settings.copy(behaviorEnabled = enabled),
             behavior = state.behavior.copy(
                 migrationState = if (enabled) HerBehaviorMigrationState.CONFIRMED
                 else HerBehaviorMigrationState.DECLINED
             )
+        )
+        if (enabled) next else PrologueHerMotivationEngine.cancelUndispatchedOutreachActions(
+            next,
+            now = now,
+            reason = "behavior_disabled"
         )
     }
 
@@ -3243,12 +3268,17 @@ internal class PrologueHerStateCoordinator(
         reason = "behavior.migration.confirm",
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state ->
-        state.copy(
+        val next = state.copy(
             settings = state.settings.copy(behaviorEnabled = confirmed),
             behavior = state.behavior.copy(
                 migrationState = if (confirmed) HerBehaviorMigrationState.CONFIRMED
                 else HerBehaviorMigrationState.DECLINED
             )
+        )
+        if (confirmed) next else PrologueHerMotivationEngine.cancelUndispatchedOutreachActions(
+            next,
+            now = now,
+            reason = "behavior_disabled"
         )
     }
 
@@ -3270,12 +3300,22 @@ internal class PrologueHerStateCoordinator(
         requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
     ) { state ->
         if (!state.isPrivateScope(scopeId)) return@updateInternal state
+        if (!state.settings.behaviorEnabled ||
+            state.behavior.migrationState != HerBehaviorMigrationState.CONFIRMED
+        ) return@updateInternal state
         val scopeState = state.behavior.scopes[scopeId] ?: HerBehaviorScopeState(scopeId = scopeId)
-        if (scopeState.scheduler.activeIntentId != null) return@updateInternal state
+        if (scopeState.policyOutreachOptOut) return@updateInternal state
         val terminal = setOf(
             HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
             HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
         )
+        // A stale activeIntentId pointing at a terminal/missing Action must not block
+        // future outreach forever; only a still-live Action does.
+        val activeId = scopeState.scheduler.activeIntentId
+        val activeAction = activeId?.let { state.behavior.intents[it] }
+        if (activeId != null && activeAction != null && activeAction.status !in terminal) {
+            return@updateInternal state
+        }
         if (state.behavior.intents.values.any {
                 it.scopeId == scopeId &&
                     it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&

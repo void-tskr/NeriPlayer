@@ -132,6 +132,10 @@ public data class HerDebugTrace(
     var deliveryId: String? = null,
     var deliveryStatus: String? = null,
     var deliveryError: String? = null,
+    /** Optional proactive outreach correlation; existing chat traces leave these null. */
+    var proactiveActionId: String? = null,
+    var proactiveOutboxId: String? = null,
+    var proactiveDecision: String? = null,
     /** running / completed / failed / cancelled */
     var status: String = "running",
     var failureStage: String? = null,
