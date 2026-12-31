@@ -1096,5 +1096,5 @@ internal fun HerState.privateVisibleMessages(): List<HerChatMessage> {
     return messages.filter {
         PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus) &&
             (scopeId == null || it.scopeId == scopeId || it.scopeId.isBlank())
-    }.sortedWith(compareBy<HerChatMessage> { it.createdAt }.thenBy { it.id })
+    }.sortedBy { it.createdAt }
 }

@@ -6039,7 +6039,9 @@ internal fun HerMemory.isAutoConfirmedReliable(now: Long = System.currentTimeMil
         lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE &&
         sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT &&
         sourceMessageIds.isNotEmpty() &&
-        provenanceStatus in setOf(HER_PROVENANCE_APPROXIMATE, HER_PROVENANCE_VERIFIED) &&
+        provenanceStatus in setOf(
+            HER_PROVENANCE_APPROXIMATE, HER_PROVENANCE_VERIFIED, HER_PROVENANCE_UNAVAILABLE
+        ) &&
         revokedAt == null &&
         supersededBy.isNullOrBlank() &&
         (validUntil == null || validUntil!! > now)
@@ -6059,7 +6061,9 @@ internal fun HerEvent.isAutoConfirmedReliable(now: Long = System.currentTimeMill
         lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE &&
         sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT &&
         sourceMessageIds.isNotEmpty() &&
-        provenanceStatus in setOf(HER_PROVENANCE_APPROXIMATE, HER_PROVENANCE_VERIFIED) &&
+        provenanceStatus in setOf(
+            HER_PROVENANCE_APPROXIMATE, HER_PROVENANCE_VERIFIED, HER_PROVENANCE_UNAVAILABLE
+        ) &&
         revokedAt == null &&
         supersededBy.isNullOrBlank()
 

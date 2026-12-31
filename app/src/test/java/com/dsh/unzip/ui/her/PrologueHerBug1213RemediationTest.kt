@@ -101,6 +101,19 @@ class PrologueHerBug1213RemediationTest {
         val recall = PrologueHerRetrieval.recall(saved, access, "无糖乌龙茶", null)
         assertTrue(recall.memories.any { it.id == memory.id })
 
+        // Clearing chat invalidates the source, but the still-active/recalled fact
+        // must not flip back to "pending" in the UI/filter.
+        assertTrue(coordinator.updateWithAccess(access, reason = "test-clear") { current, currentAccess ->
+            current.clearContextMessages(currentAccess)
+        } is HerStateCommitResult.Committed)
+        val afterClear = latest(coordinator).memories.single()
+        assertTrue(afterClear.isEffectivelyConfirmed(1500L))
+        assertTrue(filterHerMemories(listOf(afterClear), "", HER_MEMORY_FILTER_ALL, HER_MEMORY_FILTER_CONFIRMED)
+            .any { it.id == afterClear.id })
+        val degradedSource = afterClear.copy(provenanceStatus = HER_PROVENANCE_UNAVAILABLE)
+        assertTrue(degradedSource.isEffectivelyConfirmed(1500L))
+        assertEquals("已确认（自动）", herMemoryStatusLabel(degradedSource))
+
         // Manual confirmation remains an explicit, distinct action.
         val confirmed = coordinator.confirmMemory(access, memory.id, true, 2000L)
         assertTrue(confirmed is HerStateCommitResult.Committed)
@@ -278,5 +291,30 @@ class PrologueHerBug1213RemediationTest {
         }
         assertTrue(denied is HerStateCommitResult.PermissionDenied)
         assertFalse(latest(coordinator).groupDynamicStates.orEmpty().containsKey(revokedScope.id))
+    }
+
+    @Test
+    fun `same timestamp user assistant pair keeps append order in shared private context`() = runTest {
+        val storage = Bug1213Storage(bootstrap())
+        val coordinator = PrologueHerStateCoordinator(storage)
+        val state = latest(coordinator)
+        val local = localAccess(state, coordinator)
+        val scope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
+        val channel = state.identity.channels.first { it.channelType == HER_CHANNEL_LOCAL }
+        assertTrue(coordinator.updateWithAccess(local, reason = "test-pair") { current, _ ->
+            current.copy(messages = current.messages + listOf(
+                HerChatMessage(
+                    id = "zz-user", role = "user", content = "你好", createdAt = 500L,
+                    scopeId = scope.id, channelId = channel.id, conversationId = channel.id
+                ),
+                HerChatMessage(
+                    id = "aa-assistant", role = "assistant", content = "你好呀", createdAt = 500L,
+                    scopeId = scope.id, channelId = channel.id, conversationId = channel.id
+                )
+            ))
+        } is HerStateCommitResult.Committed)
+        val after = latest(coordinator)
+        assertEquals(listOf("zz-user", "aa-assistant"), after.contextMessages(local).map { it.id })
+        assertEquals(listOf("zz-user", "aa-assistant"), after.privateVisibleMessages().map { it.id })
     }
 }

@@ -1054,8 +1054,8 @@ internal class PrologueHerController(context: Context) {
         }
         var baseState = state
         val now = System.currentTimeMillis()
-        val userMessage = HerChatMessage(role = "user", content = trimmed)
-        val assistantMessage = HerChatMessage(role = "assistant", content = "")
+        val userMessage = HerChatMessage(role = "user", content = trimmed, createdAt = now)
+        val assistantMessage = HerChatMessage(role = "assistant", content = "", createdAt = now + 1)
         streaming = true
         val debugConfig = baseState.settings.debug
         val trace = if (debugConfig.enabled) {

@@ -139,7 +139,8 @@ internal fun HerState.contextMessages(access: HerAccessContext): List<HerChatMes
                     (conversationId.isNullOrBlank() || message.conversationId == conversationId)
                 ))
     }.distinctBy { it.id }
-        .sortedWith(compareBy<HerChatMessage> { it.createdAt }.thenBy { it.id })
+        // Stable sort: equal timestamps preserve append/commit order (user then assistant).
+        .sortedBy { it.createdAt }
 }
 
 /**

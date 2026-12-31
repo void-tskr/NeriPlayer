@@ -693,6 +693,7 @@ class PrologueHerService : Service() {
             }
             val assistant = HerChatMessage(
                 role = "assistant", content = reply, source = "qq",
+                createdAt = maxOf(System.currentTimeMillis(), userMessage.createdAt + 1),
                 scopeId = access.scopeId.orEmpty(), channelId = access.channelId,
                 conversationId = access.conversationId ?: access.channelId
             )
@@ -1588,6 +1589,7 @@ class PrologueHerService : Service() {
                 role = "assistant",
                 content = reply,
                 source = "group",
+                createdAt = maxOf(System.currentTimeMillis(), userMessage.createdAt + 1),
                 scopeId = groupScopeId,
                 channelId = channelId,
                 conversationId = conversationId
