@@ -49,8 +49,11 @@ internal fun HerActionIntent.blocksNewProactiveDecision(): Boolean =
 
 internal fun HerActionIntent.unknownGovernanceStage(): String =
     if (status == HER_ACTION_STATUS_UNKNOWN) {
-        unknownGovernance?.capacityState?.uppercase(Locale.ROOT)
-            ?: HER_UNKNOWN_CAPACITY_NONE.uppercase(Locale.ROOT)
+        when (unknownGovernance?.capacityState) {
+            HER_UNKNOWN_CAPACITY_ACTIVE -> "ACTIVE"
+            HER_UNKNOWN_CAPACITY_ISOLATED -> "ISOLATED"
+            else -> "NONE"
+        }
     } else ""
 
 /**

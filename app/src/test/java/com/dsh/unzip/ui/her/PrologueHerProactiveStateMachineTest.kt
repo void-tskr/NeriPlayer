@@ -176,6 +176,7 @@ class PrologueHerProactiveStateMachineTest {
         val (coordinator, initialAccess) = readyCoordinator()
         var access = initialAccess
         val submitted = submittedLocalAction(coordinator, access)
+        access = localAccess(coordinator)
         var state = snapshot(coordinator)
         val localMessageId = submitted.delivery.localMessageId!!
         // Force ticket authorization to fail after beginLocal has set PROCESSING/SENDING_UNCONFIRMED.
@@ -237,8 +238,10 @@ class PrologueHerProactiveStateMachineTest {
 
     @Test
     fun `unknown local dispatch does not roll back and isolated unknown allows new decision without resend`() = runTest {
-        val (coordinator, access) = readyCoordinator()
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
         val submitted = submittedLocalAction(coordinator, access)
+        access = localAccess(coordinator)
         val localMessageId = submitted.delivery.localMessageId!!
         val trace = HerDebugTrace(traceId = "trace-unknown", startedAt = base + 5_000L, channel = "proactive")
         var decideCalls = 0
@@ -283,6 +286,7 @@ class PrologueHerProactiveStateMachineTest {
         assertTrue(activeTrace.phases.any { it.detail?.startsWith("skipped:outstanding:${submitted.id}:UNKNOWN:ACTIVE") == true })
 
         val isolateAt = base + 5_000L + HER_UNKNOWN_RETENTION_MS + 1_000L
+        access = localAccess(coordinator)
         assertTrue(coordinator.checkUnknownDispatches(access, isolateAt) is HerStateCommitResult.Committed)
         state = snapshot(coordinator)
         action = state.behavior.intents.getValue(submitted.id)
@@ -496,8 +500,10 @@ class PrologueHerProactiveStateMachineTest {
 
     @Test
     fun `local dispatched completion is idempotent and does not repost notification`() = runTest {
-        val (coordinator, access) = readyCoordinator()
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
         val submitted = submittedLocalAction(coordinator, access)
+        access = localAccess(coordinator)
         val localMessageId = submitted.delivery.localMessageId!!
         val app = RuntimeEnvironment.getApplication()
         val manager = app.getSystemService(NotificationManager::class.java)
