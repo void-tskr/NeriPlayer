@@ -250,4 +250,33 @@ class PrologueHerBug1213RemediationTest {
         assertNotNull(restartedState.groupDynamicStates?.get(groupScope.id))
         assertFalse(restartedState.contextMessages(localAccess(restartedState, restarted)).any { it.scopeId == groupScope.id })
     }
+
+    @Test
+    fun `revoked group binding is never resurrected and group dynamic cannot cross scopes`() = runTest {
+        val storage = Bug1213Storage(bootstrap())
+        val coordinator = PrologueHerStateCoordinator(storage)
+        var state = latest(coordinator)
+        val local = localAccess(state, coordinator)
+        assertTrue(coordinator.ensureQqGroupIdentity(local, "group-revoked", 10L) is HerStateCommitResult.Committed)
+        assertTrue(coordinator.ensureQqGroupIdentity(local, "group-other", 11L) is HerStateCommitResult.Committed)
+        state = latest(coordinator)
+        val revokedScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_GROUP && it.externalGroupId == "group-revoked" }
+        val revokedChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_QQ_GROUP && it.externalAccountId == "group-revoked" }
+        val revokedBinding = state.identity.bindings.single { it.channelId == revokedChannel.id && it.scopeId == revokedScope.id }
+        assertTrue(coordinator.revokeBinding(local, revokedBinding.id, "owner revoked group") is HerStateCommitResult.Committed)
+        // A new inbound event must not auto-provision around an explicit owner revocation.
+        coordinator.ensureQqGroupIdentity(local, "group-revoked", 20L)
+        state = latest(coordinator)
+        assertTrue(state.identity.bindings.none {
+            it.channelId == revokedChannel.id && it.bindingStatus == HER_BINDING_ACTIVE
+        })
+        assertTrue(resolveScopeInState(state, state.characterInstanceId, HER_CHANNEL_QQ_GROUP, "group-revoked") !is HerScopeResolution.Granted)
+
+        val other = groupAccess(state, coordinator, "group-other")
+        val denied = coordinator.updateWithAccess(other, reason = "test-cross-group-dynamic") { current, _ ->
+            current.copy(groupDynamicStates = current.groupDynamicStates.orEmpty() + (revokedScope.id to HerDynamicState()))
+        }
+        assertTrue(denied is HerStateCommitResult.PermissionDenied)
+        assertFalse(latest(coordinator).groupDynamicStates.orEmpty().containsKey(revokedScope.id))
+    }
 }

@@ -1318,6 +1318,9 @@ internal class PrologueHerStateCoordinator(
         val channelBindings = bindings.filter { it.channelId == channel.id }
         val nonRevoked = channelBindings.filter { it.bindingStatus != HER_BINDING_REVOKED }
         if (nonRevoked.size > 1) return@updateInternal state
+        // A previously revoked group binding is an owner security decision: never
+        // resurrect it just because another inbound group event arrives.
+        if (channelBindings.isNotEmpty() && nonRevoked.isEmpty()) return@updateInternal state
         val reusable = nonRevoked.singleOrNull()
         val activeBinding = if (reusable != null) {
             val updated = reusable.copy(
@@ -6219,9 +6222,17 @@ private fun validateScopeWrite(
     if (!governance && transformed.motivation != current.motivation) return "motivation state requires a controlled Coordinator API"
     if (!governance && transformed.characterBody != current.characterBody) return "character body state requires a controlled Coordinator API"
     if (transformed.identity != current.identity) return "identity/binding/epoch fields are management-only"
-    if (transformed.groupDynamicStates != current.groupDynamicStates &&
-        transformed.resolvedScope(authorizedScopeId)?.type != HER_SCOPE_TYPE_GROUP
-    ) return "group dynamic state requires a group scope"
+    if (transformed.groupDynamicStates != current.groupDynamicStates) {
+        if (transformed.resolvedScope(authorizedScopeId)?.type != HER_SCOPE_TYPE_GROUP) {
+            return "group dynamic state requires a group scope"
+        }
+        val before = current.groupDynamicStates.orEmpty()
+        val after = transformed.groupDynamicStates.orEmpty()
+        val changedKeys = (before.keys + after.keys).filter { before[it] != after[it] }
+        if (changedKeys.any { it != authorizedScopeId }) {
+            return "group dynamic state must stay in the authorized group scope"
+        }
+    }
     if (transformed.characterInstanceId != current.characterInstanceId) return "character instance is management-only"
     if (transformed.schemaVersion != current.schemaVersion) return "schema version is management-only"
     if (transformed.legacyMigrationVersion != current.legacyMigrationVersion) return "legacy migration version is management-only"
