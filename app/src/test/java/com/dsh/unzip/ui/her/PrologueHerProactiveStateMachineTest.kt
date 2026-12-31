@@ -373,12 +373,13 @@ class PrologueHerProactiveStateMachineTest {
 
     @Test
     fun `unknown governance trace details cover entry isolation blocking release and archive`() = runTest {
-        val (_, accessState) = readyCoordinator()
+        val (coordinator, accessState) = readyCoordinator()
+        val baseState = snapshot(coordinator)
         val scopeId = accessState.scopeId.orEmpty()
         val active = unknownAction(scopeId, "act-trace", capacity = HER_UNKNOWN_CAPACITY_ACTIVE)
         val isolated = unknownAction(scopeId, "act-trace", capacity = HER_UNKNOWN_CAPACITY_ISOLATED)
-        fun stateWith(action: HerActionIntent) = accessState.copy(
-            behavior = accessState.behavior.copy(intents = mapOf(action.id to action))
+        fun stateWith(action: HerActionIntent) = baseState.copy(
+            behavior = baseState.behavior.copy(intents = mapOf(action.id to action))
         )
         val entered = unknownGovernanceTraceDetails(
             stateWith(active.copy(status = HER_ACTION_STATUS_PROCESSING)),
