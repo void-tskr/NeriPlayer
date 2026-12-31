@@ -1489,21 +1489,24 @@ internal class PrologueHerStateCoordinator(
         check(outbox.content.length <= HER_QQ_OUTBOX_CONTENT_MAX_CHARS) {
             "QQ outbox content exceeds limit"
         }
+        val boundOutbox = if (outbox.localMessageId.isNullOrBlank()) {
+            outbox.copy(localMessageId = reply.id)
+        } else outbox
         val baseState = extraTransform(state, currentAccess)
-        val nextState = if (baseState.qqOutbox.any { it.idempotencyKey == outbox.idempotencyKey }) {
+        val nextState = if (baseState.qqOutbox.any { it.idempotencyKey == boundOutbox.idempotencyKey }) {
             baseState
         } else {
             check(baseState.qqOutbox.size < HER_QQ_OUTBOX_MAX_RECORDS) {
                 "QQ outbox capacity exceeded"
             }
-            baseState.copy(qqOutbox = baseState.qqOutbox + outbox)
+            baseState.copy(qqOutbox = baseState.qqOutbox + boundOutbox)
         }
         val receipt = nextState.qqInbox.firstOrNull { it.eventId == eventId }
         val completed = receipt?.copy(
             status = HER_QQ_INBOX_STATUS_COMPLETED,
             updatedAt = System.currentTimeMillis(),
             replyMessageId = reply.id,
-            outboxId = outbox.id,
+            outboxId = boundOutbox.id,
             error = null,
             content = "",
             images = emptyList()

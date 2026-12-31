@@ -534,9 +534,11 @@ class PrologueHerScopeIsolationTest {
         assertFalse(extraction.transcript.contains("foreign group"))
 
         val groupAccess = accessOrNull(state, HER_CHANNEL_QQ_GROUP, "g-prompt")!!
-        assertTrue(PrologueHerScopePrompt.extractionInput(
+        val groupBatch = PrologueHerScopePrompt.extractionInput(
             state = state, access = groupAccess, auto = true, query = "", batchMessages = state.messages
-        ).transcriptMessages.isEmpty())
+        )
+        assertEquals(listOf("group-msg"), groupBatch.transcriptMessages.map { it.id })
+        assertFalse(groupBatch.transcript.contains("own private"))
         assertTrue(PrologueHerScopePrompt.selfInput(state, groupAccess).transcript.isBlank())
         assertTrue(PrologueHerScopePrompt.reflectionInput(state, groupAccess).memories.isEmpty())
 

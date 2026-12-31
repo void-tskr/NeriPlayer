@@ -238,5 +238,16 @@ class PrologueHerBug1213RemediationTest {
         val clearedPrivate = state.clearContextMessages(local)
         assertTrue(clearedPrivate.messages.none { it.scopeId == privateScope.id })
         assertTrue(clearedPrivate.messages.any { it.scopeId == groupScope.id })
+
+        // Simulate a service/app restart with the same persisted encrypted-state storage.
+        val restartedStorage = Bug1213Storage(storage.state)
+        val restarted = PrologueHerStateCoordinator(restartedStorage)
+        val restartedState = latest(restarted)
+        val restartedGroup = groupAccess(restartedState, restarted, "group-alpha")
+        assertEquals(groupScope.id, restartedGroup.scopeId)
+        assertTrue(restartedState.contextMessages(restartedGroup).any { it.id == "group-member-1" && it.senderName == "Alice" })
+        assertTrue(restartedState.memories.any { it.id == groupMemory.id && it.scopeId == groupScope.id })
+        assertNotNull(restartedState.groupDynamicStates?.get(groupScope.id))
+        assertFalse(restartedState.contextMessages(localAccess(restartedState, restarted)).any { it.scopeId == groupScope.id })
     }
 }

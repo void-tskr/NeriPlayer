@@ -1591,11 +1591,13 @@ internal class PrologueHerController(context: Context) {
                 handleCommitResult(HerStateCommitResult.PermissionDenied("本地业主读取权限不可用"))
                 return@launch
             }
-            val result = coordinator.updateWithAccess(
-                access = access,
-                reason = "clearMessages"
-            ) { current, currentAccess ->
-                current.clearContextMessages(currentAccess)
+            val result = PrologueHerPrivateTurnGate.withTurn(access.scopeId.orEmpty()) {
+                coordinator.updateWithAccess(
+                    access = access,
+                    reason = "clearMessages"
+                ) { current, currentAccess ->
+                    current.clearContextMessages(currentAccess)
+                }
             }
             handleCommitResult(result)
         }

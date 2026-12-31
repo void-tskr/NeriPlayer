@@ -203,7 +203,7 @@ class PrologueHerPhase5MemoryTest {
     }
 
     @Test
-    fun `qq private uses same private scope while group and other users cannot extract`() = runTest {
+    fun `qq private uses same private scope while group extraction stays in its own scope and other users cannot extract`() = runTest {
         val state = addGroup(addVerifiedQq(bootstrap(), "owner-openid"), "group-openid")
         val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
         val privateScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_PRIVATE }
@@ -232,15 +232,27 @@ class PrologueHerPhase5MemoryTest {
         assertEquals(qqChannel.id, memory.sourceChannelId)
 
         val group = groupAccess(coordinator, state, "group-openid")
-        assertFalse(manager.extract(group, "key", force = true).committed)
-        val groupCommit = coordinator.recordMemoryExtraction(
-            group,
-            listOf(HerMemory(content = "不应写入", sourceMessageIds = listOf("group-message"))),
-            emptyList(),
-            cursorAt = 1_000L
-        )
-        assertTrue(groupCommit is HerStateCommitResult.PermissionDenied)
-        assertEquals(1, snapshot(coordinator).memories.size)
+        val groupScope = state.identity.scopes.first { it.type == HER_SCOPE_TYPE_GROUP }
+        val groupChannel = state.identity.channels.first { it.channelType == HER_CHANNEL_QQ_GROUP }
+        assertTrue(coordinator.updateWithAccess(group, reason = "test-group-seed") { current, _ ->
+            current.copy(messages = current.messages + HerChatMessage(
+                id = "group-message", role = "user", content = "群聊内容", source = "group",
+                createdAt = 2_000L, scopeId = groupScope.id, channelId = groupChannel.id,
+                conversationId = groupChannel.id, senderId = "member-1", senderName = "Alice"
+            ))
+        } is HerStateCommitResult.Committed)
+        val groupManager = PrologueHerMemoryManager(coordinator) { _, _, _, _, _ ->
+            """{"memories":[{"content":"群聊记忆","importance":3,"nature":"user_statement","sourceMessageIds":["group-message"]}],"events":[]}"""
+        }
+        val groupOutcome = groupManager.extract(group, "key", force = true)
+        assertTrue(groupOutcome.committed)
+        val afterGroup = snapshot(coordinator)
+        val groupMemory = afterGroup.memories.single { it.scopeId == groupScope.id }
+        assertEquals(groupScope.id, groupMemory.scopeId)
+        assertEquals(HER_MEMORY_LIFECYCLE_ACTIVE, groupMemory.lifecycle)
+        assertEquals(1, afterGroup.memories.count { it.scopeId == privateScope.id })
+        assertFalse(PrologueHerRetrieval.recall(afterGroup, qq, "群聊记忆", null).memories.any { it.id == groupMemory.id })
+        assertEquals(1, afterGroup.memories.count { it.scopeId == privateScope.id })
 
         val unknown = PrologueHerScopeResolver(coordinator).resolve(
             state.characterInstanceId,
