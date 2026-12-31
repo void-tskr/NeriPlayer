@@ -1195,6 +1195,21 @@ class PrologueHerService : Service() {
         }
     }
 
+    private fun pruneGroupRatePrefs() {
+        val all = prefs.all
+        val stale = groupRateKeysToRemove(
+            keys = all.keys,
+            values = all.mapValues { (_, value) -> (value as? Long) ?: 0L },
+            now = System.currentTimeMillis(),
+            today = LocalDate.now().toString()
+        )
+        if (stale.isNotEmpty()) {
+            val editor = prefs.edit()
+            stale.forEach { editor.remove(it) }
+            editor.apply()
+        }
+    }
+
     private fun clearGroupCaches() {
         val prefix = prefs.all.keys.filter {
             it.startsWith("group_last_") || it.startsWith("group_count_")

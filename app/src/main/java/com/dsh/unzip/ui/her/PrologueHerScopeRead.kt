@@ -41,9 +41,10 @@ internal fun HerState.privateOwnerScopeId(): String? =
 
 /** Stable speaker label; private messages keep the existing 用户/她 labels. */
 internal fun HerChatMessage.herSpeakerLabel(): String {
-    if (!senderId.isNullOrBlank()) {
+    val sender = senderId?.trim().orEmpty()
+    if (sender.isNotBlank()) {
         val display = senderName?.trim().orEmpty()
-        return if (display.isBlank()) "群成员(${senderId.take(10)})" else "群成员($display)"
+        return if (display.isBlank()) "群成员(${sender.take(10)})" else "群成员($display)"
     }
     return if (role == "user") "用户" else "她"
 }
