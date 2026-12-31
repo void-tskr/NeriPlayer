@@ -18,6 +18,36 @@ internal fun HerState.isPrivateAccess(access: HerAccessContext?): Boolean {
     }
 }
 
+internal fun HerState.isGroupAccess(access: HerAccessContext?): Boolean {
+    if (access == null) return false
+    val scopeId = access.scopeId?.trim().orEmpty()
+    if (scopeId.isBlank() || !access.canReadScope(scopeId)) return false
+    if (validateAccessInState(this, access) !is HerAccessValidation.Valid) return false
+    val scope = resolvedScope(scopeId) ?: return false
+    if (scope.type != HER_SCOPE_TYPE_GROUP || scope.ownerUserId != null) return false
+    val channel = identity.channels.firstOrNull { it.id == access.channelId } ?: return false
+    return channel.channelType == HER_CHANNEL_QQ_GROUP && channel.externalAccountId.isNotBlank()
+}
+
+internal fun HerState.isPrivateOrGroupAccess(access: HerAccessContext?): Boolean =
+    isPrivateAccess(access) || isGroupAccess(access)
+
+internal fun HerState.privateOwnerScopeId(): String? =
+    identity.scopes.firstOrNull {
+        it.type == HER_SCOPE_TYPE_PRIVATE &&
+            it.characterInstanceId == characterInstanceId &&
+            it.ownerUserId == identity.ownerUserId
+    }?.id
+
+/** Stable speaker label; private messages keep the existing 用户/她 labels. */
+internal fun HerChatMessage.herSpeakerLabel(): String {
+    if (!senderId.isNullOrBlank()) {
+        val display = senderName?.trim().orEmpty()
+        return if (display.isBlank()) "群成员(${senderId.take(10)})" else "群成员($display)"
+    }
+    return if (role == "user") "用户" else "她"
+}
+
 private fun HerState.authorizedScopeId(
     access: HerAccessContext,
     requirePrivateOwnerScope: Boolean = false
@@ -86,19 +116,29 @@ internal fun HerState.scopedDialogueSamples(access: HerAccessContext): List<HerD
 }
 
 /**
- * Short-term chat context: validated Access, exact authorized Scope, channel first,
- * then optional conversation. Records without resolved readable Scope are never included.
+ * Short-term chat context: validated Access and exact authorized Scope. Private Scope
+ * (local + QQ private) and one group Scope share one ordered history; other scopes keep
+ * their channel/conversation boundary. Unresolved records are never included.
  */
 internal fun HerState.contextMessages(access: HerAccessContext): List<HerChatMessage> {
     val scopeId = authorizedScopeId(access) ?: return emptyList()
-    val channelId = access.channelId.takeIf { it.isNotBlank() } ?: return emptyList()
-    val conversationId = access.conversationId?.takeIf { it.isNotBlank() } ?: channelId
+    val scope = resolvedScope(scopeId) ?: return emptyList()
+    // Private Scope is one conversation subject: local and QQ private channels share
+    // one ordered recent history. Group Scope uniquely identifies one QQ group.
+    // Character/other scopes retain their channel/conversation boundary.
+    val requireChannel = scope.type !in setOf(HER_SCOPE_TYPE_PRIVATE, HER_SCOPE_TYPE_GROUP)
+    val channelId = access.channelId.takeIf { it.isNotBlank() }
+    val conversationId = access.conversationId?.takeIf { it.isNotBlank() }
+        ?: channelId?.takeIf { it.isNotBlank() }
     return messages.filter { message ->
         message.scopeId == scopeId && access.canReadScope(message.scopeId) &&
-            message.channelId.isNotBlank() && message.channelId == channelId &&
-            (conversationId.isBlank() || message.conversationId == conversationId) &&
-            PrologueHerMotivationEngine.isVisibleChatMessage(message.deliveryStatus)
-    }
+            PrologueHerMotivationEngine.isVisibleChatMessage(message.deliveryStatus) &&
+            (!requireChannel || (
+                !channelId.isNullOrBlank() && message.channelId == channelId &&
+                    (conversationId.isNullOrBlank() || message.conversationId == conversationId)
+                ))
+    }.distinctBy { it.id }
+        .sortedWith(compareBy<HerChatMessage> { it.createdAt }.thenBy { it.id })
 }
 
 /**
@@ -130,7 +170,7 @@ internal fun debugContextBefore(
         .map { it.toDebugMessage() }
 }
 
-/** Clear exactly one authorized channel/conversation in one Scope, never another Scope. */
+/** Clear exactly one authorized Scope's chat history (private: all private channels; group: only that group). */
 internal fun HerState.clearContextMessages(access: HerAccessContext): HerState {
     val ids = contextMessages(access).map { it.id }.toSet()
     if (ids.isEmpty()) return this

@@ -924,7 +924,7 @@ internal fun buildHerStatusCenterUi(
     val layers = accessibleMemories.groupingBy { it.layer }.eachCount().toList()
         .sortedBy { listOf("L3", "L2", "L1", "L0", "未知").indexOf(it.first).let { i -> if (i < 0) 99 else i } }
         .map { it.first to it.second }
-    val confirmed = activeMemories.count { it.userConfirmed }
+    val confirmed = activeMemories.count { it.isEffectivelyConfirmed(now) }
     val pending = activeMemories.size - confirmed
     val memory = HerStatusMemoryOverviewUi(
         available = true,
@@ -994,8 +994,8 @@ internal fun buildHerStatusMemoryPage(
         }
         .filter {
             when (query.status) {
-                HER_MEMORY_FILTER_CONFIRMED -> it.userConfirmed
-                HER_MEMORY_FILTER_PENDING -> !it.userConfirmed
+                HER_MEMORY_FILTER_CONFIRMED -> it.isEffectivelyConfirmed(now)
+                HER_MEMORY_FILTER_PENDING -> !it.isEffectivelyConfirmed(now)
                 else -> true
             }
         }

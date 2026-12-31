@@ -68,8 +68,7 @@ internal fun HerMemoryExtractionCursor?.isBeforeExtractionPosition(
 }
 
 internal fun HerChatMessage.extractionTranscriptLineLength(): Int {
-    val prefix = "[$id] ".length +
-        (if (role == "user") "用户" else "她").length + 1
+    val prefix = "[$id] ".length + herSpeakerLabel().length + 1
     return prefix + content.length
 }
 
@@ -83,8 +82,7 @@ internal fun HerChatMessage.extractionTranscriptLineLength(): Int {
 internal fun HerChatMessage.splitForExtraction(
     maxChars: Int = HER_EXTRACTION_TRANSCRIPT_MAX_CHARS
 ): List<HerChatMessage> {
-    val prefix = "[$id] ".length +
-        (if (role == "user") "用户" else "她").length + 1
+    val prefix = "[$id] ".length + herSpeakerLabel().length + 1
     val maxContent = (maxChars - prefix).coerceAtLeast(1)
     if (content.length <= maxContent) return listOf(this)
     val chunks = ArrayList<String>()
@@ -387,11 +385,11 @@ internal class PrologueHerMemoryManager(
 
         val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
             ?: return HerMemoryExtractionOutcome(message = "状态不可用")
-        if (!state.isPrivateAccess(access)) {
-            return HerMemoryExtractionOutcome(message = "只有私人 Scope 可以形成记忆")
+        if (!state.isPrivateAccess(access) && !state.isGroupAccess(access)) {
+            return HerMemoryExtractionOutcome(message = "只有私人或群聊 Scope 可以形成记忆")
         }
         if (validateAccessInState(state, access) !is HerAccessValidation.Valid) {
-            return HerMemoryExtractionOutcome(message = "私人访问权限已失效")
+            return HerMemoryExtractionOutcome(message = "记忆访问权限已失效")
         }
         val cursor = state.memoryExtractionCursors
             .firstOrNull { it.scopeId == access.scopeId }
@@ -534,7 +532,7 @@ internal class PrologueHerMemoryManager(
         access: HerAccessContext,
         now: Long
     ): HerMemoryExtractionDraft? {
-        val system = extractionSystemPrompt()
+        val system = extractionSystemPrompt(promptInput.isGroupScope)
         val prompt = buildExtractionPrompt(promptInput)
         val raw: String? = if (modelGateway != null) {
             modelGateway.background(
@@ -654,7 +652,10 @@ internal class PrologueHerMemoryManager(
         now = now
     )
 
-    private fun extractionSystemPrompt(): String =
+    private fun extractionSystemPrompt(groupScope: Boolean = false): String =
+        (if (groupScope) {
+            "你负责从群聊中提取该群自己的长期记忆和经历事件，不能把群成员的话当成私人用户的事实。群消息以 [消息ID] 和成员标签开头；提取内容应保留成员身份/归属，无法确认来源就不要提升为可靠事实。"
+        } else "") +
         "你负责从对话中提取长期记忆和经历事件。只输出一个 JSON 对象，不要 Markdown，不要解释。格式：" +
             "{\"memories\":[{\"kind\":\"fact|preference|event|relationship|promise|intention\",\"content\":\"一句中文事实\",\"nature\":\"user_statement|supported|inference\",\"uncertain\":false,\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]," +
             "\"events\":[{\"summary\":\"一件发生过的事\",\"nature\":\"user_statement|supported|inference\",\"uncertain\":false,\"importance\":1-5,\"sourceMessageIds\":[\"消息ID\"]}]}。" +
@@ -692,16 +693,23 @@ internal fun parseExtraction(
     fun sourceFor(item: JsonObject): HerExtractionSource =
         PrologueHerExtractionSources.resolve(sourceIds(item), input.transcriptMessages)
 
-    val transcriptRoles = input.transcriptMessages.associate { it.id to it.role }
+    val transcriptMessagesById = input.transcriptMessages.associateBy { it.id }
 
     // Source nature is never trusted from the model alone: a user_statement claim
-    // requires at least one actual user message in the resolved source evidence.
+    // requires actual user-message (private) or identified member-message (group) evidence.
     fun sourceNatureFor(item: JsonObject, source: HerExtractionSource): String {
         val uncertain = item.get("uncertain")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
         if (uncertain || source.messageIds.isEmpty()) return HER_MEMORY_SOURCE_MODEL_INFERENCE
-        val roles = source.messageIds.mapNotNull { transcriptRoles[it] }
+        val messages = source.messageIds.mapNotNull { transcriptMessagesById[it] }
+        val roles = messages.map { it.role }
+        val hasMember = messages.any { !it.senderId.isNullOrBlank() && it.role == "user" }
         val declared = item.get("nature")?.takeIf { it.isJsonPrimitive }?.asString
             ?.trim()?.lowercase().orEmpty()
+        if (input.isGroupScope) {
+            return if (declared in setOf("user_statement", "supported") && hasMember) {
+                HER_MEMORY_SOURCE_SOURCE_SUPPORTED
+            } else HER_MEMORY_SOURCE_MODEL_INFERENCE
+        }
         return when (declared) {
             "user_statement" ->
                 if (roles.any { it == "user" }) HER_MEMORY_SOURCE_USER_STATEMENT

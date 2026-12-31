@@ -35,7 +35,9 @@ internal object PrologueHerExtractionSources {
                 HerSourceMessageRef(
                     messageId = it.id,
                     channelId = it.channelId,
-                    conversationId = it.conversationId
+                    conversationId = it.conversationId,
+                    senderId = it.senderId,
+                    senderName = it.senderName
                 )
             }
         )

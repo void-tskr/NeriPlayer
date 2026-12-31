@@ -170,7 +170,7 @@ internal fun activeHerMemories(
 
 internal fun herMemoryStats(memories: List<HerMemory>): HerMemoryStats {
     val active = activeHerMemories(memories)
-    val confirmed = active.count { it.userConfirmed }
+    val confirmed = active.count { it.isEffectivelyConfirmed() }
     return HerMemoryStats(
         total = active.size,
         confirmed = confirmed,
@@ -187,8 +187,8 @@ internal fun filterHerMemories(
     .filter { kind == HER_MEMORY_FILTER_ALL || it.kind == kind }
     .filter {
         when (status) {
-            HER_MEMORY_FILTER_CONFIRMED -> it.userConfirmed
-            HER_MEMORY_FILTER_PENDING -> !it.userConfirmed
+            HER_MEMORY_FILTER_CONFIRMED -> it.isEffectivelyConfirmed()
+            HER_MEMORY_FILTER_PENDING -> !it.isEffectivelyConfirmed()
             else -> true
         }
     }
@@ -203,6 +203,7 @@ internal fun herMemoryStatusLabel(memory: HerMemory): String = when {
     memory.lifecycle == HER_MEMORY_LIFECYCLE_CANDIDATE -> "候选"
     memory.lifecycle == HER_MEMORY_LIFECYCLE_DISPUTED -> "有争议"
     memory.userConfirmed -> "已确认"
+    memory.isAutoConfirmedReliable() -> "已确认（自动）"
     else -> "待确认"
 }
 
@@ -679,11 +680,11 @@ private fun MemoryItemCard(memory: HerMemory, onClick: () -> Unit) {
             Text(
                 herMemoryStatusLabel(memory),
                 fontSize = 10.5.sp,
-                color = if (memory.userConfirmed) colors.primary else colors.onSurfaceVariant,
+                color = if (memory.isEffectivelyConfirmed()) colors.primary else colors.onSurfaceVariant,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
                     .background(
-                        if (memory.userConfirmed) colors.primary.copy(alpha = 0.12f)
+                        if (memory.isEffectivelyConfirmed()) colors.primary.copy(alpha = 0.12f)
                         else colors.secondaryContainer.copy(alpha = 0.65f)
                     )
                     .padding(horizontal = 7.dp, vertical = 2.dp)

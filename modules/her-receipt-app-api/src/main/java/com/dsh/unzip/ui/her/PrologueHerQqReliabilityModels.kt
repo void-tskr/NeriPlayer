@@ -40,6 +40,7 @@ public data class HerQqInboxReceipt(
     val kind: String,
     val conversationKey: String,
     val senderOpenId: String,
+    val senderName: String? = null,
     val groupOpenId: String? = null,
     val content: String,
     val images: List<String> = emptyList(),

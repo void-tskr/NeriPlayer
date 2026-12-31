@@ -1261,6 +1261,116 @@ internal class PrologueHerStateCoordinator(
         )
     }
 
+    /**
+     * Create/reuse an isolated group Scope/Channel/Binding for an accepted QQ group.
+     * No whitelist and no private Scope data are involved; only local owner admin can
+     * provision the group container. The group binding has no private user identity.
+     */
+    suspend fun ensureQqGroupIdentity(
+        access: HerAccessContext,
+        groupOpenId: String,
+        now: Long = System.currentTimeMillis()
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "qq.group.identity",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        val externalId = groupOpenId.trim()
+        if (externalId.isBlank()) return@updateInternal state
+        val characterId = state.characterInstanceId
+        val identity = state.identity
+        val channels = identity.channels.toMutableList()
+        val existingChannel = channels.firstOrNull {
+            it.characterInstanceId == characterId &&
+                it.channelType == HER_CHANNEL_QQ_GROUP &&
+                it.externalAccountId == externalId
+        }
+        val channel = existingChannel ?: HerChannel(
+            characterInstanceId = characterId,
+            channelType = HER_CHANNEL_QQ_GROUP,
+            externalAccountId = externalId,
+            externalDisplayName = null,
+            lastSeenAt = now,
+            createdAt = now,
+            updatedAt = now
+        ).also { channels += it }
+        val scopes = identity.scopes.toMutableList()
+        val matchingScopes = scopes.filter {
+            it.characterInstanceId == characterId &&
+                it.type == HER_SCOPE_TYPE_GROUP &&
+                it.externalGroupId == externalId
+        }
+        if (matchingScopes.size > 1) return@updateInternal state
+        val existingScope = matchingScopes.singleOrNull()
+        val scope = if (existingScope != null) {
+            if (existingScope.ownerUserId == null) existingScope else existingScope.copy(
+                ownerUserId = null, updatedAt = now
+            ).also { scopes[scopes.indexOf(existingScope)] = it }
+        } else HerScope(
+            type = HER_SCOPE_TYPE_GROUP,
+            characterInstanceId = characterId,
+            ownerUserId = null,
+            externalGroupId = externalId,
+            createdAt = now,
+            updatedAt = now
+        ).also { scopes += it }
+        val bindings = identity.bindings.toMutableList()
+        val channelBindings = bindings.filter { it.channelId == channel.id }
+        val nonRevoked = channelBindings.filter { it.bindingStatus != HER_BINDING_REVOKED }
+        if (nonRevoked.size > 1) return@updateInternal state
+        val reusable = nonRevoked.singleOrNull()
+        val activeBinding = if (reusable != null) {
+            val updated = reusable.copy(
+                characterInstanceId = characterId,
+                scopeId = scope.id,
+                userId = null,
+                bindingStatus = HER_BINDING_ACTIVE,
+                verificationMethod = "qq_group_received",
+                verifiedAt = now,
+                verifiedBy = "qq_group",
+                permissionVersion = reusable.permissionVersion.coerceAtLeast(1L),
+                updatedAt = now,
+                revokedAt = null,
+                revokeReason = null
+            )
+            bindings[bindings.indexOf(reusable)] = updated
+            updated
+        } else {
+            HerChannelBinding(
+                channelId = channel.id,
+                characterInstanceId = characterId,
+                scopeId = scope.id,
+                userId = null,
+                bindingStatus = HER_BINDING_ACTIVE,
+                verificationMethod = "qq_group_received",
+                verifiedAt = now,
+                verifiedBy = "qq_group",
+                permissionVersion = 1L,
+                createdAt = now,
+                updatedAt = now
+            ).also { bindings += it }
+        }
+        val audits = identity.bindingAudit.toMutableList()
+        if (reusable == null) {
+            audits += HerBindingAudit(
+                bindingId = activeBinding.id,
+                event = "CREATED",
+                actor = "qq_group",
+                newStatus = HER_BINDING_ACTIVE,
+                reason = "qq_group_received",
+                createdAt = now
+            )
+        }
+        state.copy(
+            identity = identity.copy(
+                channels = channels,
+                scopes = scopes,
+                bindings = bindings,
+                bindingAudit = audits
+            )
+        )
+    }
+
     suspend fun appendQqInboundUserMessage(
         access: HerAccessContext,
         eventId: String,
@@ -1273,7 +1383,9 @@ internal class PrologueHerStateCoordinator(
             ?: error("QQ inbound receipt missing")
         val existingMessage = message.externalMessageId?.let { external ->
             state.messages.firstOrNull {
-                it.source == "qq" && it.externalMessageId == external
+                it.source == message.source &&
+                    it.scopeId == message.scopeId &&
+                    it.externalMessageId == external
             }
         }
         if (existingMessage != null) {
@@ -1357,6 +1469,51 @@ internal class PrologueHerStateCoordinator(
                     if (it.eventId == eventId) completed else it
                 })
             }
+    }
+
+    /**
+     * Persist a complete QQ group turn under the group's own Scope: group-scoped
+     * assistant message, group dynamic state/last-used updates, Outbox and completed
+     * inbox receipt. Must be called with a valid group AccessContext.
+     */
+    suspend fun appendQqGroupTurnAndOutbox(
+        access: HerAccessContext,
+        eventId: String,
+        reply: HerChatMessage,
+        outbox: HerQqOutboxRecord,
+        extraTransform: (HerState, HerAccessContext) -> HerState = { state, _ -> state }
+    ): HerStateCommitResult = updateQqReliabilityWithAccess(
+        access = access,
+        reason = "qq.group.turn"
+    ) { state, currentAccess ->
+        check(outbox.content.length <= HER_QQ_OUTBOX_CONTENT_MAX_CHARS) {
+            "QQ outbox content exceeds limit"
+        }
+        val baseState = extraTransform(state, currentAccess)
+        val nextState = if (baseState.qqOutbox.any { it.idempotencyKey == outbox.idempotencyKey }) {
+            baseState
+        } else {
+            check(baseState.qqOutbox.size < HER_QQ_OUTBOX_MAX_RECORDS) {
+                "QQ outbox capacity exceeded"
+            }
+            baseState.copy(qqOutbox = baseState.qqOutbox + outbox)
+        }
+        val receipt = nextState.qqInbox.firstOrNull { it.eventId == eventId }
+        val completed = receipt?.copy(
+            status = HER_QQ_INBOX_STATUS_COMPLETED,
+            updatedAt = System.currentTimeMillis(),
+            replyMessageId = reply.id,
+            outboxId = outbox.id,
+            error = null,
+            content = "",
+            images = emptyList()
+        )
+        val withReply = if (nextState.messages.any { it.id == reply.id }) nextState
+        else nextState.withMessage(reply)
+        if (completed == null) withReply
+        else withReply.copy(qqInbox = withReply.qqInbox.map {
+            if (it.eventId == eventId) completed else it
+        })
     }
 
     suspend fun appendQqGroupReplyAndOutbox(
@@ -2086,10 +2243,14 @@ internal class PrologueHerStateCoordinator(
         now: Long = System.currentTimeMillis()
     ): HerStateCommitResult = updateMemoryGovernance(
         access = access,
-        reason = "memory.extract",
-        requiredScopeType = HER_SCOPE_TYPE_PRIVATE
+        reason = "memory.extract"
     ) { state, _ ->
-        val scopeId = access.scopeId ?: error("missing private scope")
+        val scopeId = access.scopeId ?: error("missing memory scope")
+        val scopeType = state.resolvedScope(scopeId)?.type
+        check(scopeType == HER_SCOPE_TYPE_PRIVATE || scopeType == HER_SCOPE_TYPE_GROUP) {
+            "memory extraction requires a private or group scope"
+        }
+        val isGroupScope = scopeType == HER_SCOPE_TYPE_GROUP
         val existingMemoryKeys = state.memories
             .filter { it.scopeId == scopeId }
             .flatMap { m -> listOf(m.content.trim(), memoryNormalizedKey(m.content, scopeId, m.layer, m.kind)) }
@@ -2126,10 +2287,16 @@ internal class PrologueHerStateCoordinator(
                 draft.id
             } else newHerId("mem")
             val userEvidence = source.messageIds.any { id ->
-                state.messages.any { it.id == id && it.role == "user" }
+                state.messages.any { it.id == id && it.scopeId == scopeId && it.role == "user" }
+            }
+            val memberEvidence = source.messageIds.any { id ->
+                state.messages.any {
+                    it.id == id && it.scopeId == scopeId &&
+                        it.role == "user" && !it.senderId.isNullOrBlank()
+                }
             }
             val nature = when {
-                draft.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT && userEvidence ->
+                draft.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT && userEvidence && !isGroupScope ->
                     HER_MEMORY_SOURCE_USER_STATEMENT
                 draft.sourceNature == HER_MEMORY_SOURCE_SOURCE_SUPPORTED && source.messageIds.isNotEmpty() ->
                     HER_MEMORY_SOURCE_SOURCE_SUPPORTED
@@ -2137,11 +2304,16 @@ internal class PrologueHerStateCoordinator(
                     HER_MEMORY_SOURCE_SYSTEM_OBSERVATION
                 else -> HER_MEMORY_SOURCE_MODEL_INFERENCE
             }
-            // Ordinary explicit user facts are immediately usable without manual
-            // confirmation; high-importance/ambiguous/model-inferred facts stay candidates.
-            val lifecycle = if (nature == HER_MEMORY_SOURCE_USER_STATEMENT &&
-                draft.importance < 5 && userEvidence
-            ) HER_MEMORY_LIFECYCLE_ACTIVE else HER_MEMORY_LIFECYCLE_CANDIDATE
+            // Ordinary explicit user facts in a private Scope, and explicit member
+            // statements in a group Scope with real member evidence, are usable without
+            // manual confirmation. Model inference/ambiguous/high-importance stay candidates.
+            val lifecycle = when {
+                !isGroupScope && nature == HER_MEMORY_SOURCE_USER_STATEMENT &&
+                    draft.importance < 5 && userEvidence -> HER_MEMORY_LIFECYCLE_ACTIVE
+                isGroupScope && nature == HER_MEMORY_SOURCE_SOURCE_SUPPORTED &&
+                    draft.importance < 5 && memberEvidence -> HER_MEMORY_LIFECYCLE_ACTIVE
+                else -> HER_MEMORY_LIFECYCLE_CANDIDATE
+            }
             val proposal = HerMemoryProposal(
                 id = newHerId("prop"),
                 scopeId = scopeId,
@@ -2234,10 +2406,16 @@ internal class PrologueHerStateCoordinator(
                 draft.id
             } else newHerId("evt")
             val userEvidence = source.messageIds.any { id ->
-                state.messages.any { it.id == id && it.role == "user" }
+                state.messages.any { it.id == id && it.scopeId == scopeId && it.role == "user" }
+            }
+            val memberEvidence = source.messageIds.any { id ->
+                state.messages.any {
+                    it.id == id && it.scopeId == scopeId &&
+                        it.role == "user" && !it.senderId.isNullOrBlank()
+                }
             }
             val nature = when {
-                draft.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT && userEvidence ->
+                draft.sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT && userEvidence && !isGroupScope ->
                     HER_MEMORY_SOURCE_USER_STATEMENT
                 draft.sourceNature == HER_MEMORY_SOURCE_SOURCE_SUPPORTED && source.messageIds.isNotEmpty() ->
                     HER_MEMORY_SOURCE_SOURCE_SUPPORTED
@@ -2245,11 +2423,13 @@ internal class PrologueHerStateCoordinator(
                     HER_MEMORY_SOURCE_SYSTEM_OBSERVATION
                 else -> HER_MEMORY_SOURCE_MODEL_INFERENCE
             }
-            // Ordinary explicit user facts are immediately usable without manual
-            // confirmation; high-importance/ambiguous/model-inferred facts stay candidates.
-            val lifecycle = if (nature == HER_MEMORY_SOURCE_USER_STATEMENT &&
-                draft.importance < 5 && userEvidence
-            ) HER_MEMORY_LIFECYCLE_ACTIVE else HER_MEMORY_LIFECYCLE_CANDIDATE
+            val lifecycle = when {
+                !isGroupScope && nature == HER_MEMORY_SOURCE_USER_STATEMENT &&
+                    draft.importance < 5 && userEvidence -> HER_MEMORY_LIFECYCLE_ACTIVE
+                isGroupScope && nature == HER_MEMORY_SOURCE_SOURCE_SUPPORTED &&
+                    draft.importance < 5 && memberEvidence -> HER_MEMORY_LIFECYCLE_ACTIVE
+                else -> HER_MEMORY_LIFECYCLE_CANDIDATE
+            }
             val proposal = HerMemoryProposal(
                 id = newHerId("prop"),
                 scopeId = scopeId,
@@ -5843,6 +6023,43 @@ internal fun canTransitionMemoryLifecycle(from: String, to: String): Boolean {
     }
 }
 
+/**
+ * True only for a memory automatically activated from a verified explicit user
+ * statement. `userConfirmed` stays false for this case so the system never
+ * fabricates a user's manual confirmation record.
+ */
+internal fun HerMemory.isAutoConfirmedReliable(now: Long = System.currentTimeMillis()): Boolean =
+    userConfirmed == false &&
+        lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE &&
+        sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT &&
+        sourceMessageIds.isNotEmpty() &&
+        provenanceStatus in setOf(HER_PROVENANCE_APPROXIMATE, HER_PROVENANCE_VERIFIED) &&
+        revokedAt == null &&
+        supersededBy.isNullOrBlank() &&
+        (validUntil == null || validUntil!! > now)
+
+/** Effective confirmation shown to the user; never changes the stored manual flag. */
+internal fun HerMemory.isEffectivelyConfirmed(now: Long = System.currentTimeMillis()): Boolean =
+    userConfirmed || isAutoConfirmedReliable(now)
+
+internal fun HerMemory.confirmationSourceLabel(now: Long = System.currentTimeMillis()): String = when {
+    userConfirmed -> "用户确认"
+    isAutoConfirmedReliable(now) -> "自动确认（可靠用户陈述）"
+    else -> "待确认"
+}
+
+internal fun HerEvent.isAutoConfirmedReliable(now: Long = System.currentTimeMillis()): Boolean =
+    userConfirmed == false &&
+        lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE &&
+        sourceNature == HER_MEMORY_SOURCE_USER_STATEMENT &&
+        sourceMessageIds.isNotEmpty() &&
+        provenanceStatus in setOf(HER_PROVENANCE_APPROXIMATE, HER_PROVENANCE_VERIFIED) &&
+        revokedAt == null &&
+        supersededBy.isNullOrBlank()
+
+internal fun HerEvent.isEffectivelyConfirmed(now: Long = System.currentTimeMillis()): Boolean =
+    userConfirmed || isAutoConfirmedReliable(now)
+
 internal fun HerMemory.isRetrievableMemory(now: Long = System.currentTimeMillis()): Boolean =
     lifecycle == HER_MEMORY_LIFECYCLE_ACTIVE &&
         revokedAt == null &&
@@ -5999,6 +6216,9 @@ private fun validateScopeWrite(
     if (!governance && transformed.motivation != current.motivation) return "motivation state requires a controlled Coordinator API"
     if (!governance && transformed.characterBody != current.characterBody) return "character body state requires a controlled Coordinator API"
     if (transformed.identity != current.identity) return "identity/binding/epoch fields are management-only"
+    if (transformed.groupDynamicStates != current.groupDynamicStates &&
+        transformed.resolvedScope(authorizedScopeId)?.type != HER_SCOPE_TYPE_GROUP
+    ) return "group dynamic state requires a group scope"
     if (transformed.characterInstanceId != current.characterInstanceId) return "character instance is management-only"
     if (transformed.schemaVersion != current.schemaVersion) return "schema version is management-only"
     if (transformed.legacyMigrationVersion != current.legacyMigrationVersion) return "legacy migration version is management-only"
@@ -6089,8 +6309,8 @@ private fun validateChangedRecordScopes(
     ) return "self versions require a private scope"
     val oldCursors = current.memoryExtractionCursors.associateBy { it.scopeId }
     if (transformed.memoryExtractionCursors.any { oldCursors[it.scopeId] != it } &&
-        scope.type != HER_SCOPE_TYPE_PRIVATE
-    ) return "memory extraction cursors require a private scope"
+        scope.type != HER_SCOPE_TYPE_PRIVATE && scope.type != HER_SCOPE_TYPE_GROUP
+    ) return "memory extraction cursors require a private or group scope"
     val oldMemories = current.memories.associateBy { it.id }
     if (transformed.memories.any { oldMemories[it.id] != it } &&
         scope.type == HER_SCOPE_TYPE_CHARACTER

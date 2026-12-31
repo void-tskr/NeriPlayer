@@ -1538,7 +1538,7 @@ private fun StatusMemoryCard(memory: HerMemory, onClick: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             StatusBadge(herMemoryKindLabel(memory))
             Spacer(Modifier.width(5.dp))
-            StatusBadge(herMemoryStatusLabel(memory), emphasized = memory.userConfirmed)
+            StatusBadge(herMemoryStatusLabel(memory), emphasized = memory.isEffectivelyConfirmed())
             Spacer(Modifier.weight(1f))
             Text(date, fontSize = 10.5.sp, color = colors.onSurfaceVariant, maxLines = 1)
         }
@@ -1976,9 +1976,9 @@ private fun MemoryDetailPanel(
             ) {
                 StatusBadge("${memory.layer} · ${detail.layerTitle}", emphasized = true)
                 StatusBadge(detail.typeLabel)
-                StatusBadge(detail.statusLabel, emphasized = memory.userConfirmed)
+                StatusBadge(detail.statusLabel, emphasized = memory.isEffectivelyConfirmed())
                 StatusBadge("重要度 ${memory.importance}/5")
-                if (memory.userConfirmed) StatusBadge("已确认", emphasized = true)
+                if (memory.isEffectivelyConfirmed()) StatusBadge("已确认", emphasized = true)
             }
             Spacer(Modifier.height(8.dp))
             Text(

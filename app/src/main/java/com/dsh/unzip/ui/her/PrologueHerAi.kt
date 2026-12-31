@@ -64,7 +64,7 @@ private fun newestTranscript(
     val result = ArrayDeque<Pair<String, String>>()
     var used = 0
     for (message in selected.asReversed()) {
-        val prefix = if (message.role == "user") "用户" else "她"
+        val prefix = message.herSpeakerLabel()
         val full = message.content.trim()
         val separator = if (result.isEmpty()) "" else "\n"
         val remaining = limitChars - used - separator.length - prefix.length - 2
@@ -574,10 +574,15 @@ internal object PrologueHerAi {
         for (message in eligibleHistory.asReversed()) {
             val remaining = historyBudget - historyChars
             if (remaining <= 0) break
-            val content = if (message.content.length <= remaining) message.content else message.content.takeLast(remaining)
+            val label = if (!message.senderId.isNullOrBlank() && message.role == "user") {
+                message.herSpeakerLabel() + "："
+            } else ""
+            val available = (remaining - label.length).coerceAtLeast(1)
+            val content = if (message.content.length <= available) message.content
+            else message.content.takeLast(available)
             if (content.isBlank()) break
-            selectedHistory.add(message.copy(content = content))
-            historyChars += content.length
+            selectedHistory.add(message.copy(content = label + content))
+            historyChars += label.length + content.length
         }
         selectedHistory.reverse()
         val omittedHistory = eligibleHistory.size - selectedHistory.size

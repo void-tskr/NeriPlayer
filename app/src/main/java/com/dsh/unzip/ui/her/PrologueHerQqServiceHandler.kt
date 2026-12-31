@@ -47,6 +47,7 @@ internal suspend fun admitQqGroupIncoming(
         kind = HER_QQ_KIND_GROUP,
         conversationKey = "group:${message.groupOpenId}",
         senderOpenId = message.memberOpenId,
+        senderName = message.memberName,
         groupOpenId = message.groupOpenId,
         content = message.content,
         images = message.images,

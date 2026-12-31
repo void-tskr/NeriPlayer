@@ -36,6 +36,7 @@ internal data class QqGroupIncomingMessage(
     val eventId: String,
     val groupOpenId: String,
     val memberOpenId: String,
+    val memberName: String? = null,
     val content: String,
     val msgId: String,
     val images: List<String> = emptyList(),
@@ -487,6 +488,12 @@ internal class PrologueQQClient(
                 val author = data.optJSONObject("author")
                 val memberOpenId = author?.optString("member_openid").orEmpty()
                     .ifEmpty { data.optString("group_member_openid") }
+                val memberName = listOf(
+                    author?.optString("username").orEmpty(),
+                    author?.optString("nickname").orEmpty(),
+                    author?.optString("member_name").orEmpty(),
+                    data.optString("member_name")
+                ).firstOrNull { it.isNotBlank() }?.trim()?.take(80)
                 val msgId = data.optString("id")
                 val images = findImages(data)
                 val content = messageText(data, images, stripMentions = true)
@@ -497,6 +504,7 @@ internal class PrologueQQClient(
                     eventId = eventId.ifEmpty { msgId },
                     groupOpenId = groupOpenId,
                     memberOpenId = memberOpenId,
+                    memberName = memberName,
                     content = content,
                     msgId = msgId,
                     images = images,

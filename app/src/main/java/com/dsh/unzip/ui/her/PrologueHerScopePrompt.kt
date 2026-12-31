@@ -38,7 +38,8 @@ internal data class HerExtractionPromptInput(
     val scopedEvents: List<HerEvent>,
     val transcript: String,
     val existing: String,
-    val events: String
+    val events: String,
+    val isGroupScope: Boolean = false
 )
 
 internal data class HerReflectionPromptInput(
@@ -156,7 +157,9 @@ internal object PrologueHerScopePrompt {
         sinceMessageId: String? = null,
         batchMessages: List<HerChatMessage>? = null
     ): HerExtractionPromptInput {
-        if (!state.isPrivateAccess(access)) {
+        val privateScope = state.isPrivateAccess(access)
+        val groupScope = state.isGroupAccess(access)
+        if (!privateScope && !groupScope) {
             return HerExtractionPromptInput(
                 transcriptMessages = emptyList(), scopedMemories = emptyList(),
                 scopedEvents = emptyList(), transcript = "", existing = "", events = ""
@@ -166,8 +169,7 @@ internal object PrologueHerScopePrompt {
         val scopedMemories = activeMemories(state, access)
         val scopedEvents = activeEvents(state, access)
         fun lineFor(message: HerChatMessage): String =
-            "[${message.id}] " +
-                (if (message.role == "user") "用户" else "她") + "：" + message.content
+            "[${message.id}] " + message.herSpeakerLabel() + "：" + message.content
 
         val transcriptMessages: List<HerChatMessage>
         val transcript: String
@@ -250,7 +252,8 @@ internal object PrologueHerScopePrompt {
             scopedEvents = scopedEvents,
             transcript = transcript,
             existing = existing,
-            events = events
+            events = events,
+            isGroupScope = groupScope
         )
     }
 

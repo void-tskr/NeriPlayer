@@ -223,9 +223,7 @@ internal fun PrologueHerScreen(
                     tab = tab,
                     name = controller.state.persona.name.ifBlank { "她" },
                     onBack = onExit,
-                    showClear = tab == HerTab.Chat && controller.state.messages.any {
-                        PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus)
-                    },
+                    showClear = tab == HerTab.Chat && controller.state.privateVisibleMessages().isNotEmpty(),
                     onClear = { confirmClear = true },
                     onAvatarClick = {
                         tabIndex = HerTab.Settings.ordinal
@@ -312,7 +310,7 @@ internal fun PrologueHerScreen(
             },
             icon = null,
             title = { Text("清空对话？") },
-            text = { Text("只清除聊天记录；她的记忆、日记、人格、设定和 API Key 都会保留。") },
+            text = { Text("将清除 APP 本地与 QQ 私聊两个渠道的全部私人对话记录；群聊记录、她的记忆、日记、人格、设定和 API Key 都会保留。") },
             properties = DialogProperties(),
             modifier = Modifier
         )
@@ -497,9 +495,7 @@ private fun HerChatTab(
     onOpenAiSettings: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val messages = controller.state.messages.filter {
-        PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus)
-    }
+    val messages = controller.state.privateVisibleMessages()
     val configured = PrologueHerAi.isConfigured(controller.state)
     val listState = rememberLazyListState()
     val maxBubbleWidth = (LocalConfiguration.current.screenWidthDp * 0.76f).dp
@@ -1093,4 +1089,12 @@ private fun HerSettingsTab(
             )
         }
     }
+}
+
+internal fun HerState.privateVisibleMessages(): List<HerChatMessage> {
+    val scopeId = privateOwnerScopeId()
+    return messages.filter {
+        PrologueHerMotivationEngine.isVisibleChatMessage(it.deliveryStatus) &&
+            (scopeId == null || it.scopeId == scopeId || it.scopeId.isBlank())
+    }.sortedWith(compareBy<HerChatMessage> { it.createdAt }.thenBy { it.id })
 }

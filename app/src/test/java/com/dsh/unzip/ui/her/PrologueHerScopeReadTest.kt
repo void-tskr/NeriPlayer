@@ -113,14 +113,16 @@ class PrologueHerScopeReadTest {
     }
 
     @Test
-    fun `local short-term context excludes qq and other conversations`() = runTest {
+    fun `private short-term context is shared across local qq and conversations but excludes groups`() = runTest {
         val state = contextState()
         val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
         val local = localAccess(coordinator, state)
         val qq = qqAccess(coordinator, state, "openid-owner")
 
-        assertEquals(listOf("local-message"), state.contextMessages(local).map { it.id })
-        assertEquals(listOf("qq-message"), state.contextMessages(qq).map { it.id })
+        val expected = listOf("local-message", "qq-message", "local-other-conversation")
+        assertEquals(expected, state.contextMessages(local).map { it.id })
+        assertEquals(expected, state.contextMessages(qq).map { it.id })
+        assertEquals(listOf("group-message"), state.contextMessages(groupAccess(coordinator, state, "group-openid")).map { it.id })
     }
 
     @Test
@@ -242,7 +244,7 @@ class PrologueHerScopeReadTest {
     }
 
     @Test
-    fun `local debug context is empty until authorized and excludes qq group`() = runTest {
+    fun `private debug context is empty until authorized and excludes group`() = runTest {
         val state = contextState()
         val coordinator = PrologueHerStateCoordinator(FakeStorage(state))
         val local = localAccess(coordinator, state)
@@ -250,9 +252,8 @@ class PrologueHerScopeReadTest {
         val authorized = debugContextBefore(state, local)
         val unauthorized = debugContextBefore(state, null)
 
-        assertEquals(listOf("local"), authorized.map { it.content })
+        assertEquals(listOf("local", "qq", "other"), authorized.map { it.content })
         assertTrue(unauthorized.isEmpty())
-        assertTrue(state.messages.any { it.id == "qq-message" })
         assertTrue(state.messages.any { it.id == "group-message" })
     }
 
@@ -274,7 +275,7 @@ class PrologueHerScopeReadTest {
     }
 
     @Test
-    fun `clear local conversation keeps qq and other local conversation`() = runTest {
+    fun `clear private conversation removes local and qq private messages but keeps group`() = runTest {
         val state = contextState()
         val storage = FakeStorage(state)
         val coordinator = PrologueHerStateCoordinator(storage)
@@ -287,9 +288,9 @@ class PrologueHerScopeReadTest {
         assertTrue(result is HerStateCommitResult.Committed)
         val ids = storage.persistedState.messages.map { it.id }.toSet()
         assertFalse("local-message" in ids)
-        assertTrue("qq-message" in ids)
+        assertFalse("qq-message" in ids)
+        assertFalse("local-other-conversation" in ids)
         assertTrue("group-message" in ids)
-        assertTrue("local-other-conversation" in ids)
     }
 
     @Test
@@ -584,6 +585,7 @@ class PrologueHerScopeReadTest {
                 HerChatMessage(
                     id = "local-message",
                     content = "local",
+                    createdAt = 1L,
                     scopeId = privateScope.id,
                     channelId = localChannel.id,
                     conversationId = localChannel.id
@@ -591,6 +593,7 @@ class PrologueHerScopeReadTest {
                 HerChatMessage(
                     id = "qq-message",
                     content = "qq",
+                    createdAt = 2L,
                     scopeId = privateScope.id,
                     channelId = qqChannel.id,
                     conversationId = qqChannel.id
@@ -598,6 +601,7 @@ class PrologueHerScopeReadTest {
                 HerChatMessage(
                     id = "group-message",
                     content = "group",
+                    createdAt = 3L,
                     scopeId = groupScope.id,
                     channelId = groupChannel.id,
                     conversationId = groupChannel.id
@@ -605,6 +609,7 @@ class PrologueHerScopeReadTest {
                 HerChatMessage(
                     id = "local-other-conversation",
                     content = "other",
+                    createdAt = 4L,
                     scopeId = privateScope.id,
                     channelId = localChannel.id,
                     conversationId = "other-conversation"

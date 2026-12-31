@@ -349,7 +349,7 @@ internal fun HerMemoryEventDetailPage(
             MemoryMetaRow("更新时间", formatHerMemoryTime(event.updatedAt) ?: "未知")
             event.occurredAt?.let { MemoryMetaRow("发生时间", formatHerMemoryTime(it) ?: "未知") }
             MemoryMetaRow("生命周期", herMemoryLifecycleLabel(event.lifecycle))
-            MemoryMetaRow("用户确认", if (event.userConfirmed) "已确认" else "未确认")
+            MemoryMetaRow("确认状态", if (event.isEffectivelyConfirmed()) (if (event.userConfirmed) "用户确认" else "自动确认（可靠来源）") else "未确认")
             MemoryMetaRow("来源性质", herMemorySourceNatureLabel(event.sourceNature))
             MemoryMetaRow("来源追溯", herProvenanceLabelsForUi(event.provenanceStatus))
             val sourceCount = herEventSourceMessageCount(event)
@@ -493,7 +493,7 @@ internal fun HerMemoryDetailContent(
             MemoryMetaRow("当前层级", "${memory.layer} · ${layer?.title ?: "未知"}（来源：${herMemoryLayerSourceName(memory.layer)}）")
             MemoryMetaRow("层级来源", memory.layerOrigin.ifBlank { "未记录" })
             MemoryMetaRow("生命周期/治理", "${herMemoryLifecycleLabel(memory.lifecycle)}（${memory.lifecycle}）")
-            MemoryMetaRow("用户确认", if (memory.userConfirmed) "已确认" else "未确认")
+            MemoryMetaRow("确认状态", memory.confirmationSourceLabel())
             MemoryMetaRow("来源性质", herMemorySourceNatureLabel(memory.sourceNature))
             MemoryMetaRow("来源追溯", herMemoryProvenanceLabel(memory))
             val sourceCount = detail.sourceMessageCount
@@ -524,7 +524,7 @@ internal fun HerMemoryDetailContent(
             Text("治理与审核状态", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
             Spacer(Modifier.height(8.dp))
             MemoryMetaRow("当前状态", "${detail.statusLabel} · ${herMemoryLifecycleLabel(memory.lifecycle)}")
-            MemoryMetaRow("用户确认", if (memory.userConfirmed) "已确认" else "未确认")
+            MemoryMetaRow("确认状态", memory.confirmationSourceLabel())
             if (detail.relatedProposals.isEmpty()) {
                 Text("暂无与该记忆直接关联的 Proposal 记录", fontSize = 12.sp, color = colors.onSurfaceVariant)
             } else {
@@ -627,7 +627,13 @@ internal fun HerMemoryDetailContent(
                     Text("编辑")
                 }
                 Button(onClick = onConfirm, modifier = Modifier.weight(1f)) {
-                    Text(if (memory.userConfirmed) "取消确认" else "确认")
+                    Text(
+                        when {
+                            memory.userConfirmed -> "取消确认"
+                            memory.isAutoConfirmedReliable() -> "手动确认"
+                            else -> "确认"
+                        }
+                    )
                 }
             }
             OutlinedButton(

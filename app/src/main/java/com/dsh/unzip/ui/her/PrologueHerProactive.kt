@@ -42,7 +42,7 @@ internal object PrologueHerProactive {
                 .asSequence()
                 .filter {
                     it.scopeId == targetScopeId &&
-                        it.userConfirmed &&
+                        it.isEffectivelyConfirmed(now) &&
                         it.content.isNotBlank() &&
                         it.isRetrievableMemory(now)
                 }

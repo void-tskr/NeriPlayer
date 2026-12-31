@@ -48,9 +48,6 @@ class PrologueHerService : Service() {
     private var loopJob: Job? = null
     private var started = false
     @Volatile private var runtimeLoaded = false
-    /** QQ 群聊独立临时上下文：每群只保留内存上下文和独立临时状态，绝不写入私聊。 */
-    private val groupBuffers = mutableMapOf<String, MutableList<HerChatMessage>>()
-    private val groupStates = mutableMapOf<String, HerDynamicState>()
     @Volatile private var connectionStatus: String = "stopped"
     private val queuedInbox = ConcurrentHashMap.newKeySet<String>()
     private val queuedOutbox = ConcurrentHashMap.newKeySet<String>()
@@ -585,7 +582,8 @@ class PrologueHerService : Service() {
             markQqInboxFailure(message.eventId, "blank QQ message", permanent = true)
             return
         }
-        val base = state
+        PrologueHerPrivateTurnGate.withTurn(access.scopeId.orEmpty()) {
+        val base = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: state
         val debugConfig = base.settings.debug
         val trace = if (debugConfig.enabled) {
             HerDebugTrace(
@@ -636,7 +634,7 @@ class PrologueHerService : Service() {
                     it.error = "用户消息保存失败"
                     it.stateCommitted = false
                 }
-                return
+                return@withTurn
             }
             val configured = PrologueHerAi.isConfigured(base)
             var outcome: ReplyOutcome? = null
@@ -815,6 +813,7 @@ class PrologueHerService : Service() {
                 PrologueHerDebugStore.recordAsync(this, it)
             }
         }
+        }
     }
 
     private suspend fun localAccess(): HerAccessContext? {
@@ -861,6 +860,7 @@ class PrologueHerService : Service() {
                     eventId = receipt.eventId,
                     groupOpenId = receipt.groupOpenId.orEmpty(),
                     memberOpenId = receipt.senderOpenId,
+                    memberName = receipt.senderName,
                     content = receipt.content,
                     msgId = receipt.msgId,
                     images = receipt.images,
@@ -1196,8 +1196,6 @@ class PrologueHerService : Service() {
     }
 
     private fun clearGroupCaches() {
-        groupBuffers.clear()
-        groupStates.clear()
         val prefix = prefs.all.keys.filter {
             it.startsWith("group_last_") || it.startsWith("group_count_")
         }
@@ -1208,389 +1206,450 @@ class PrologueHerService : Service() {
         }
     }
 
-    private fun pruneGroupRatePrefs() {
-        val all = prefs.all
-        val stale = groupRateKeysToRemove(
-            keys = all.keys,
-            values = all.mapValues { (_, value) -> (value as? Long) ?: 0L },
-            now = System.currentTimeMillis(),
-            today = LocalDate.now().toString()
-        )
-        if (stale.isNotEmpty()) {
-            val editor = prefs.edit()
-            stale.forEach { editor.remove(it) }
-            editor.apply()
-        }
+    private suspend fun ensureGroupAccess(groupOpenId: String): HerAccessContext? {
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return null
+        val existing = (resolveScopeInState(
+            state, state.characterInstanceId, HER_CHANNEL_QQ_GROUP, groupOpenId
+        ) as? HerScopeResolution.Granted)?.access
+        if (existing != null && existing.scopeId != null) return existing
+        val local = localAccess() ?: return null
+        val created = coordinator.ensureQqGroupIdentity(local, groupOpenId, System.currentTimeMillis())
+        if (created !is HerStateCommitResult.Committed) return null
+        val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return null
+        return (resolveScopeInState(
+            latest, latest.characterInstanceId, HER_CHANNEL_QQ_GROUP, groupOpenId
+        ) as? HerScopeResolution.Granted)?.access
     }
 
-    private fun groupBuffer(groupOpenId: String): MutableList<HerChatMessage> {
-        groupBuffers.remove(groupOpenId)?.let {
-            groupBuffers[groupOpenId] = it
-            return it
-        }
-        val buffer = mutableListOf<HerChatMessage>()
-        groupBuffers[groupOpenId] = buffer
-        trimGroupCaches(groupOpenId)
-        return buffer
+    private suspend fun markGroupInboxReason(
+        eventId: String,
+        status: String,
+        error: String? = null
+    ) {
+        val local = localAccess() ?: return
+        coordinator.markQqInboxStatus(local, eventId, status, error)
     }
 
-    private fun groupState(groupOpenId: String): HerDynamicState {
-        groupStates.remove(groupOpenId)?.let {
-            groupStates[groupOpenId] = it
-            return it
-        }
-        val state = HerDynamicState()
-        groupStates[groupOpenId] = state
-        trimGroupCaches(groupOpenId)
-        return state
-    }
-
-    private fun trimGroupCaches(keep: String) {
-        val maxGroups = 200
-        while (groupBuffers.size > maxGroups) {
-            val victim = groupBuffers.keys.firstOrNull { it != keep } ?: break
-            groupBuffers.remove(victim)
-        }
-        while (groupStates.size > maxGroups) {
-            val victim = groupStates.keys.firstOrNull { it != keep } ?: break
-            groupStates.remove(victim)
+    private fun scheduleGroupMemoryExtraction(access: HerAccessContext, state: HerState, secrets: HerSecrets) {
+        if (!PrologueHerAi.isConfigured(state)) return
+        scope.launch {
+            runCatching {
+                memoryManager.extract(access, secrets.apiKey)
+                syncMemoryVectorsAfterExtraction()
+            }
         }
     }
 
     /**
-     * QQ 群聊：独立临时 dynamic state + 群上下文；不读私聊记忆/日记/事件，不写私聊。
-     * 支持 @ 回复、全量群消息缓存、未 @ 时按频率主动接话。
+     * QQ 群聊拥有独立 group Scope/Channel/Binding、持久化消息、独立记忆与动态状态；
+     * 不读取/写入私人 Scope 的记忆、事件、日记、样本或关系状态。
+     * 白名单机制已取消；启用群聊后按 @ / 普通群消息开关 / 频率规则处理。
      */
     private suspend fun handleGroupIncoming(message: QqGroupIncomingMessage) {
-            val state = when (val result = coordinator.snapshot()) {
-                is HerStateReadResult.Success -> result.state
-                else -> return
-            }
-            val receipt = state.qqInbox.firstOrNull { it.eventId == message.eventId }
-            if (receipt == null || receipt.status == HER_QQ_INBOX_STATUS_COMPLETED) return
-            val secrets = PrologueHerStore.loadSecrets(this)
-            val qq = state.settings.qq
-            if (!qq.enabled || !qq.groupEnabled) {
-                markQqInboxFailure(message.eventId, "QQ group disabled", permanent = true)
-                return
-            }
-            val whitelist = qq.groupWhitelist
-                .split(',', '，', ' ', '\n')
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-            if (whitelist.isEmpty() || message.groupOpenId !in whitelist) {
-                markQqInboxFailure(message.eventId, "QQ group not whitelisted", permanent = true)
-                return
-            }
-            if (!message.atMe) {
-                if (!qq.groupAllMessages || !qq.groupActiveEnabled) {
-                    val local = localAccess()
-                    if (local != null) {
-                        coordinator.markQqInboxStatus(local, message.eventId, HER_QQ_INBOX_STATUS_COMPLETED)
-                    }
-                    return
-                }
-            }
-            val content = message.content.trim()
-            if (content.isBlank()) {
-                markQqInboxFailure(message.eventId, "blank QQ group message", permanent = true)
-                return
-            }
-            val localBefore = localAccess() ?: return
-            coordinator.markQqInboxStatus(localBefore, message.eventId, HER_QQ_INBOX_STATUS_PROCESSING)
-            val contextLimit = qq.groupContextSize.coerceIn(4, 60)
-            val buffer = groupBuffer(message.groupOpenId)
-            val cutoff = System.currentTimeMillis() - 30 * 60_000L
-            buffer.removeAll { it.createdAt < cutoff }
-            while (buffer.size > contextLimit) buffer.removeAt(0)
-            val history = buffer.toList()
-            buffer += HerChatMessage(
-                role = "user",
-                content = content,
-                source = "group",
-                images = message.images
-            )
-            while (buffer.size > contextLimit + 2) buffer.removeAt(0)
+        val initial = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        val receipt = initial.qqInbox.firstOrNull { it.eventId == message.eventId }
+        if (receipt == null || receipt.status == HER_QQ_INBOX_STATUS_COMPLETED) return
+        val secrets = PrologueHerStore.loadSecrets(this)
+        val qq = initial.settings.qq
+        if (!qq.enabled || !qq.groupEnabled) {
+            markQqInboxFailure(message.eventId, "QQ group disabled", permanent = true)
+            return
+        }
+        val content = message.content.trim()
+        if (content.isBlank()) {
+            markQqInboxFailure(message.eventId, "blank QQ group message", permanent = true)
+            return
+        }
+        val groupAccess = ensureGroupAccess(message.groupOpenId)
+        val groupScopeId = groupAccess?.scopeId.orEmpty()
+        if (groupAccess == null || groupScopeId.isBlank()) {
+            markQqInboxFailure(message.eventId, "group scope unavailable", permanent = true)
+            return
+        }
+        val now = System.currentTimeMillis()
+        val channelId = groupAccess.channelId
+        val conversationId = groupAccess.conversationId?.takeIf { it.isNotBlank() } ?: channelId
+        val userMessage = HerChatMessage(
+            role = "user",
+            content = content,
+            source = "group",
+            images = message.images,
+            createdAt = now,
+            scopeId = groupScopeId,
+            channelId = channelId,
+            conversationId = conversationId,
+            senderId = message.memberOpenId.trim().takeIf { it.isNotBlank() },
+            senderName = message.memberName?.trim()?.take(80)?.takeIf { it.isNotBlank() },
+            externalMessageId = message.msgId.ifBlank { message.eventId }
+        )
+        val appended = coordinator.appendQqInboundUserMessage(groupAccess, message.eventId, userMessage)
+        if (appended !is HerStateCommitResult.Committed) {
+            markQqInboxFailure(message.eventId, "group user message persist failed", permanent = true)
+            return
+        }
+        val state = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
+        val currentReceipt = state.qqInbox.firstOrNull { it.eventId == message.eventId }
+        val currentUserId = currentReceipt?.userMessageId ?: userMessage.id
 
-            val shouldRespond = if (message.atMe) {
-                true
-            } else {
-                groupProactiveAllowed(qq, message.groupOpenId)
-            }
-            if (!shouldRespond) {
-                val local = localAccess()
-                if (local != null) {
-                    coordinator.markQqInboxStatus(
-                        local, message.eventId, HER_QQ_INBOX_STATUS_COMPLETED
-                    )
-                }
-                return
-            }
-
-            val groupDynamic = groupState(message.groupOpenId)
-            val debugConfig = state.settings.debug
-            val trace = if (debugConfig.enabled) {
-                HerDebugTrace(
-                    traceId = PrologueHerDebugStore.newTraceId(),
-                    startedAt = System.currentTimeMillis(),
-                    channel = "group",
-                    mode = debugConfig.mode,
-                    gatewayEventId = message.eventId,
-                    connectionStatus = connectionStatus,
-                    promptVersion = HER_PROMPT_VERSION,
-                    chatModel = state.settings.cloud.model,
-                    decisionModel = state.settings.cloud.decisionModel.trim()
-                        .ifBlank { state.settings.cloud.model },
-                    embeddingModel = state.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
-                    userInput = content,
-                    contextBefore = history.map { it.toDebugMessage() },
-                    dynamicStateBefore = groupDynamic,
-                    accessChannelType = HER_CHANNEL_QQ_GROUP,
-                    accessGranted = false,
-                    accessFailureReason = "群聊 Scope 与私聊记忆隔离，不读取私聊记忆",
-                    contextMessageIds = history.map { it.id }
-                ).also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
-            } else null
-            fun groupPhase(phase: HerDebugPhase) {
-                trace?.let { it.phases = it.phases + phase }
-            }
-            val FALLBACK = "我现在有点没回过神来…"
-            try {
-                groupPhase(
-                    HerDebugPhase(
-                        name = "embedding",
-                        startedAt = System.currentTimeMillis(),
-                        durationMs = 0L,
-                        success = false,
-                        detail = "群聊不执行私聊向量检索"
-                    )
+        // Trigger gates are independent of the removed whitelist mechanism.
+        val shouldRespond = when {
+            message.atMe -> true
+            !qq.groupAllMessages || !qq.groupActiveEnabled -> {
+                markGroupInboxReason(
+                    message.eventId, HER_QQ_INBOX_STATUS_COMPLETED,
+                    error = "group_non_at_disabled"
                 )
-                val reply: String
-                if (!PrologueHerAi.isConfigured(state)) {
-                    reply = "我现在还没接通模型，等她在序里设置好再聊。"
-                    trace?.let {
-                        it.status = "failed"
-                        it.failureStage = "config"
-                        it.error = "AI 未启用"
-                        it.stateCommitted = false
-                    }
-                } else {
-                    reply = try {
-                        val decisionCall = PrologueHerAi.decideDetailed(
-                            state = state,
-                            apiKey = secrets.apiKey,
-                            query = content,
-                            history = history,
-                            dynamic = groupDynamic,
-                            recall = HerRecall(),
-                            access = null
-                        )
-                        val decision = decisionCall.decision
-                        groupPhase(
-                            HerDebugPhase(
-                                name = "decision_llm",
-                                startedAt = System.currentTimeMillis() - decisionCall.durationMs,
-                                durationMs = decisionCall.durationMs,
-                                success = decisionCall.llmSuccess && decisionCall.parseValid,
-                                error = decisionCall.error,
-                                degraded = !decisionCall.llmSuccess || !decisionCall.parseValid ||
-                                    decisionCall.warnings.isNotEmpty(),
-                                detail = when {
-                                    !decisionCall.llmSuccess || !decisionCall.parseValid -> "使用默认决策"
-                                    decisionCall.warnings.isNotEmpty() ->
-                                        "JSON 有效，warnings=${decisionCall.warnings.size}"
-                                    else -> "JSON 有效"
-                                }
-                            )
-                        )
-                        val projected = PrologueHerStateEngine.project(groupDynamic, decision)
-                        trace?.let {
-                            it.decision = decision.toDebugDecision()
-                            it.decisionRequest = decisionCall.request.map { m -> m.toDebugMessage() }
-                            it.decisionRaw = decisionCall.raw
-                            it.decisionFallback = !decisionCall.llmSuccess || !decisionCall.parseValid
-                            it.decisionWarnings = decisionCall.warnings
-                            it.stateProjected = projected
-                        }
-                        groupPhase(
-                            HerDebugPhase(
-                                name = "sample_selection",
-                                startedAt = System.currentTimeMillis(),
-                                durationMs = 0L,
-                                success = true,
-                                detail = "群聊不注入 JSONL 样本（测试模式不适用）"
-                            )
-                        )
-                        // 群聊始终不读、不注入任何私聊记忆/事件/风格样本。
-                        val groupBuiltPrompt = PrologueHerAi.buildFormalMessagesBudgeted(
-                            state = state,
-                            query = content,
-                            userImages = message.images,
-                            history = history,
-                            dynamic = projected,
-                            recall = HerRecall(),
-                            samples = emptyList(),
-                            decision = decision,
-                            access = null
-                        )
-                        val messages = groupBuiltPrompt.messages
-                        trace?.let {
-                            it.promptBudget = groupBuiltPrompt.budget
-                            it.generationRequest = HerDebugGenerationRequest(
-                                promptVersion = HER_PROMPT_VERSION,
-                                persona = state.persona.toDebugPersona(),
-                                dynamicState = projected,
-                                memories = emptyList(),
-                                events = emptyList(),
-                                samples = emptyList(),
-                                context = history.map { m -> m.toDebugMessage() },
-                                decision = decision.toDebugDecision(),
-                                messages = messages.map { m -> m.toDebugMessage() },
-                                imageCount = message.images.size
-                            )
-                        }
-                        val generationStarted = System.currentTimeMillis()
-                        var firstTokenMs: Long? = null
-                        val builder = StringBuilder()
-                        try {
-                            PrologueHerAi.streamFormalReply(state, secrets.apiKey, messages)
-                                .collect { delta ->
-                                    if (firstTokenMs == null) {
-                                        firstTokenMs = System.currentTimeMillis() - generationStarted
-                                    }
-                                    builder.append(delta)
-                                }
-                        } catch (e: Throwable) {
-                            groupPhase(
-                                HerDebugPhase(
-                                    name = "generation_llm",
-                                    startedAt = generationStarted,
-                                    durationMs = System.currentTimeMillis() - generationStarted,
-                                    success = false,
-                                    error = e.message ?: "生成请求失败",
-                                    firstTokenMs = firstTokenMs
-                                )
-                            )
-                            trace?.let {
-                                it.reply = builder.toString().trim()
-                                it.replyPartial = it.reply.isNotBlank()
+                scheduleGroupMemoryExtraction(groupAccess, state, secrets)
+                return
+            }
+            else -> groupProactiveAllowed(qq, message.groupOpenId)
+        }
+        if (!shouldRespond) {
+            markGroupInboxReason(
+                message.eventId, HER_QQ_INBOX_STATUS_COMPLETED,
+                error = "group_active_rate_limited"
+            )
+            scheduleGroupMemoryExtraction(groupAccess, state, secrets)
+            return
+        }
+
+        val contextLimit = qq.groupContextSize.coerceIn(4, 60)
+        val history = state.contextMessages(groupAccess)
+            .filter { it.id != currentUserId }
+            .takeLast(contextLimit)
+        val groupDynamic = state.groupDynamicStates?.get(groupScopeId) ?: HerDynamicState()
+        val debugConfig = state.settings.debug
+        val trace = if (debugConfig.enabled) {
+            HerDebugTrace(
+                traceId = PrologueHerDebugStore.newTraceId(),
+                startedAt = System.currentTimeMillis(),
+                channel = "group",
+                mode = debugConfig.mode,
+                gatewayEventId = message.eventId,
+                connectionStatus = connectionStatus,
+                promptVersion = HER_PROMPT_VERSION,
+                chatModel = state.settings.cloud.model,
+                decisionModel = state.settings.cloud.decisionModel.trim()
+                    .ifBlank { state.settings.cloud.model },
+                embeddingModel = state.settings.cloud.embeddingModel.ifBlank { "BAAI/bge-m3" },
+                userInput = content,
+                contextBefore = history.map { it.toDebugMessage() },
+                dynamicStateBefore = groupDynamic,
+                scopeId = groupScopeId,
+                characterInstanceId = groupAccess.characterInstanceId,
+                accessChannelType = HER_CHANNEL_QQ_GROUP,
+                accessBindingStatus = groupAccess.bindingStatus,
+                accessGranted = true,
+                accessFailureReason = "",
+                contextMessageIds = history.map { it.id }
+            ).also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
+        } else null
+        fun groupPhase(phase: HerDebugPhase) {
+            trace?.let { it.phases = it.phases + phase }
+        }
+        val FALLBACK = "我现在有点没回过神来…"
+        try {
+            val embeddingStarted = System.currentTimeMillis()
+            val embedding = if (PrologueHerAi.requiresEmbedding(state)) {
+                PrologueHerVector.embedDetailed(state, secrets.apiKey, content)
+            } else {
+                HerEmbeddingCall(
+                    requested = false,
+                    success = false,
+                    durationMs = 0L,
+                    model = state.settings.cloud.embeddingModel
+                )
+            }
+            groupPhase(
+                HerDebugPhase(
+                    name = "embedding",
+                    startedAt = embeddingStarted,
+                    durationMs = embedding.durationMs,
+                    success = embedding.success,
+                    error = embedding.error,
+                    degraded = embedding.requested && !embedding.success,
+                    detail = if (!embedding.requested) "未请求" else embedding.model
+                )
+            )
+            val recallResult = PrologueHerRetrieval.recallWithAudit(
+                state, groupAccess, content, embedding.vector
+            )
+            val recall = recallResult.recall
+            trace?.recallAudit = recallResult.audit
+            groupPhase(
+                HerDebugPhase(
+                    name = "retrieval",
+                    startedAt = System.currentTimeMillis(),
+                    durationMs = 0L,
+                    success = true,
+                    detail = "groupMemories=${recall.memories.size}, groupEvents=${recall.events.size}"
+                )
+            )
+            val reply: String
+            var effectiveRecall = recall
+            var usedMemoryIds = emptySet<String>()
+            var usedEventIds = emptySet<String>()
+            var groupDynamicCommitted: HerDynamicState? = null
+            if (!PrologueHerAi.isConfigured(state)) {
+                reply = "我现在还没接通模型，等她在序里设置好再聊。"
+                trace?.let {
+                    it.status = "failed"
+                    it.failureStage = "config"
+                    it.error = "AI 未启用"
+                    it.stateCommitted = false
+                }
+            } else {
+                val queryForModel = userMessage.herSpeakerLabel() + "：" + content
+                reply = try {
+                    val decisionCall = PrologueHerAi.decideDetailed(
+                        state = state,
+                        apiKey = secrets.apiKey,
+                        query = queryForModel,
+                        history = history,
+                        dynamic = groupDynamic,
+                        recall = recall,
+                        access = groupAccess
+                    )
+                    val decision = decisionCall.decision
+                    groupPhase(
+                        HerDebugPhase(
+                            name = "decision_llm",
+                            startedAt = System.currentTimeMillis() - decisionCall.durationMs,
+                            durationMs = decisionCall.durationMs,
+                            success = decisionCall.llmSuccess && decisionCall.parseValid,
+                            error = decisionCall.error,
+                            degraded = !decisionCall.llmSuccess || !decisionCall.parseValid ||
+                                decisionCall.warnings.isNotEmpty(),
+                            detail = when {
+                                !decisionCall.llmSuccess || !decisionCall.parseValid -> "使用默认决策"
+                                decisionCall.warnings.isNotEmpty() ->
+                                    "JSON 有效，warnings=${decisionCall.warnings.size}"
+                                else -> "JSON 有效"
                             }
-                            throw e
+                        )
+                    )
+                    val projected = PrologueHerStateEngine.project(groupDynamic, decision)
+                    trace?.let {
+                        it.decision = decision.toDebugDecision()
+                        it.decisionRequest = decisionCall.request.map { m -> m.toDebugMessage() }
+                        it.decisionRaw = decisionCall.raw
+                        it.decisionFallback = !decisionCall.llmSuccess || !decisionCall.parseValid
+                        it.decisionWarnings = decisionCall.warnings
+                        it.stateProjected = projected
+                    }
+                    groupPhase(
+                        HerDebugPhase(
+                            name = "sample_selection",
+                            startedAt = System.currentTimeMillis(),
+                            durationMs = 0L,
+                            success = true,
+                            detail = "群聊不注入 JSONL 样本（测试模式不适用）"
+                        )
+                    )
+                    effectiveRecall = if (!decision.recallExplicit || decision.recall) recall else recall.copy(
+                        memories = recall.memories.filter {
+                            it.sourceNature == HER_MEMORY_SOURCE_SOURCE_SUPPORTED
+                        },
+                        events = recall.events.filter {
+                            it.sourceNature == HER_MEMORY_SOURCE_SOURCE_SUPPORTED
                         }
-                        val text = builder.toString().trim()
+                    )
+                    usedMemoryIds = effectiveRecall.memories.map { it.id }.toSet()
+                    usedEventIds = effectiveRecall.events.map { it.id }.toSet()
+                    val groupBuiltPrompt = PrologueHerAi.buildFormalMessagesBudgeted(
+                        state = state,
+                        query = queryForModel,
+                        userImages = message.images,
+                        history = history,
+                        dynamic = projected,
+                        recall = effectiveRecall,
+                        samples = emptyList(),
+                        decision = decision,
+                        access = groupAccess
+                    )
+                    val messages = groupBuiltPrompt.messages
+                    trace?.let {
+                        it.promptBudget = groupBuiltPrompt.budget
+                        it.generationRequest = HerDebugGenerationRequest(
+                            promptVersion = HER_PROMPT_VERSION,
+                            persona = state.persona.toDebugPersona(),
+                            dynamicState = projected,
+                            memories = effectiveRecall.memories,
+                            events = effectiveRecall.events,
+                            samples = emptyList(),
+                            context = history.map { m -> m.toDebugMessage() },
+                            decision = decision.toDebugDecision(),
+                            messages = messages.map { m -> m.toDebugMessage() },
+                            imageCount = message.images.size
+                        )
+                    }
+                    val generationStarted = System.currentTimeMillis()
+                    var firstTokenMs: Long? = null
+                    val builder = StringBuilder()
+                    try {
+                        PrologueHerAi.streamFormalReply(state, secrets.apiKey, messages)
+                            .collect { delta ->
+                                if (firstTokenMs == null) {
+                                    firstTokenMs = System.currentTimeMillis() - generationStarted
+                                }
+                                builder.append(delta)
+                            }
+                    } catch (e: Throwable) {
                         groupPhase(
                             HerDebugPhase(
                                 name = "generation_llm",
                                 startedAt = generationStarted,
                                 durationMs = System.currentTimeMillis() - generationStarted,
-                                success = text.isNotEmpty(),
-                                error = if (text.isEmpty()) "模型没有返回内容" else null,
+                                success = false,
+                                error = e.message ?: "生成请求失败",
                                 firstTokenMs = firstTokenMs
                             )
                         )
-                        trace?.let { it.reply = text }
-                        if (text.isNotBlank()) {
-                            val committed = PrologueHerStateEngine.commit(projected)
-                            groupStates[message.groupOpenId] = committed
-                            trace?.let {
-                                it.stateCommitted = true
-                                it.stateAfterCommit = committed
-                                it.status = "completed"
-                            }
-                            text
-                        } else {
-                            trace?.let {
-                                it.status = "failed"
-                                it.failureStage = "generation"
-                                it.error = "模型没有返回内容"
-                                it.stateCommitted = false
-                            }
-                            FALLBACK
-                        }
-                    } catch (e: CancellationException) {
                         trace?.let {
-                            it.status = "cancelled"
-                            it.failureStage = it.failureStage ?: "generation"
-                            it.stateCommitted = false
+                            it.reply = builder.toString().trim()
+                            it.replyPartial = it.reply.isNotBlank()
                         }
                         throw e
-                    } catch (e: Throwable) {
+                    }
+                    val text = builder.toString().trim()
+                    groupPhase(
+                        HerDebugPhase(
+                            name = "generation_llm",
+                            startedAt = generationStarted,
+                            durationMs = System.currentTimeMillis() - generationStarted,
+                            success = text.isNotEmpty(),
+                            error = if (text.isEmpty()) "模型没有返回内容" else null,
+                            firstTokenMs = firstTokenMs
+                        )
+                    )
+                    trace?.let { it.reply = text }
+                    if (text.isNotBlank()) {
+                        val committed = PrologueHerStateEngine.commit(projected)
+                        groupPhase(
+                            HerDebugPhase(
+                                name = "state_projection",
+                                startedAt = System.currentTimeMillis(),
+                                durationMs = 0L,
+                                success = true,
+                                detail = "groupScope=$groupScopeId"
+                            )
+                        )
+                        groupDynamicCommitted = committed
+                        trace?.let {
+                            it.stateCommitted = true
+                            it.stateAfterCommit = committed
+                            it.status = "completed"
+                        }
+                        text
+                    } else {
                         trace?.let {
                             it.status = "failed"
-                            it.failureStage = it.failureStage ?: "generation"
-                            it.error = it.error ?: (e.message ?: "生成失败")
+                            it.failureStage = "generation"
+                            it.error = "模型没有返回内容"
                             it.stateCommitted = false
                         }
                         FALLBACK
                     }
-                }
-                trace?.let { it.reply = reply }
-                val msgId = if (message.atMe) message.msgId else null
-                val outbox = HerQqOutboxRecord(
-                    idempotencyKey = "qq-group-reply:${message.eventId}",
-                    targetKind = HER_QQ_KIND_GROUP,
-                    targetId = message.groupOpenId,
-                    replyToMsgId = msgId,
-                    content = reply,
-                    sourceEventId = message.eventId
-                )
-                val local = localAccess()
-                if (local == null) {
-                    markQqInboxFailure(message.eventId, "local owner unavailable for group delivery")
+                } catch (e: CancellationException) {
                     trace?.let {
-                        it.status = "failed"
-                        it.failureStage = "persist"
-                        it.error = "本地管理权限不可用"
+                        it.status = "cancelled"
+                        it.failureStage = it.failureStage ?: "generation"
                         it.stateCommitted = false
                     }
-                } else {
-                    val committed = coordinator.appendQqGroupReplyAndOutbox(
-                        access = local,
-                        eventId = message.eventId,
-                        outbox = outbox
-                    )
-                    if (committed is HerStateCommitResult.Committed) {
-                        buffer += HerChatMessage(role = "assistant", content = reply, source = "group")
-                        while (buffer.size > contextLimit + 2) buffer.removeAt(0)
-                        if (!message.atMe) markGroupProactive(message.groupOpenId)
-                        trace?.let {
-                            it.deliveryId = outbox.id
-                            it.deliveryStatus = HER_QQ_OUTBOX_STATUS_PENDING
-                        }
-                        val delivery = deliverQqOutbox(outbox.id)
-                        trace?.let {
-                            if (delivery != null) {
-                                it.deliveryStatus = delivery.outcome.name
-                                it.deliveryError = delivery.detail
-                            }
-                        }
-                    } else {
-                        markQqInboxFailure(message.eventId, "group reply/outbox save failed")
-                        trace?.let {
-                            it.status = "failed"
-                            it.failureStage = "persist"
-                            it.error = "群回复保存失败，未发送"
-                            it.stateCommitted = false
-                        }
-                    }
-                }
-            } catch (e: CancellationException) {
-                trace?.let {
-                    it.status = "cancelled"
-                    it.failureStage = it.failureStage ?: "generation"
-                    it.stateCommitted = false
-                }
-                throw e
-            } finally {
-                trace?.let {
-                    it.finishedAt = System.currentTimeMillis()
-                    if (it.status == "running") {
+                    throw e
+                } catch (e: Throwable) {
+                    trace?.let {
                         it.status = "failed"
-                        if (it.failureStage == null) it.failureStage = "generation"
+                        it.failureStage = it.failureStage ?: "generation"
+                        it.error = it.error ?: (e.message ?: "生成失败")
+                        it.stateCommitted = false
                     }
-                    PrologueHerDebugStore.recordAsync(this, it)
+                    FALLBACK
                 }
             }
+            trace?.let { it.reply = reply }
+            val msgId = if (message.atMe) message.msgId else null
+            val outbox = HerQqOutboxRecord(
+                idempotencyKey = "qq-group-reply:${message.eventId}",
+                targetKind = HER_QQ_KIND_GROUP,
+                targetId = message.groupOpenId,
+                replyToMsgId = msgId,
+                content = reply,
+                sourceEventId = message.eventId
+            )
+            val assistant = HerChatMessage(
+                role = "assistant",
+                content = reply,
+                source = "group",
+                scopeId = groupScopeId,
+                channelId = channelId,
+                conversationId = conversationId
+            )
+            val committed = coordinator.appendQqGroupTurnAndOutbox(
+                access = groupAccess,
+                eventId = message.eventId,
+                reply = assistant,
+                outbox = outbox
+            ) { current, _ ->
+                val withDynamic = if (groupDynamicCommitted != null) {
+                    current.copy(
+                        groupDynamicStates = current.groupDynamicStates.orEmpty() +
+                            (groupScopeId to groupDynamicCommitted!!)
+                    )
+                } else current
+                withDynamic.copy(
+                    memories = withDynamic.memories.map {
+                        if (it.scopeId == groupScopeId && it.id in usedMemoryIds) {
+                            it.copy(lastUsedAt = now, updatedAt = now)
+                        } else it
+                    },
+                    events = withDynamic.events.map {
+                        if (it.scopeId == groupScopeId && it.id in usedEventIds) {
+                            it.copy(updatedAt = now)
+                        } else it
+                    }
+                )
+            }
+            if (committed is HerStateCommitResult.Committed) {
+                if (!message.atMe) markGroupProactive(message.groupOpenId)
+                trace?.let {
+                    it.deliveryId = outbox.id
+                    it.deliveryStatus = HER_QQ_OUTBOX_STATUS_PENDING
+                }
+                val delivery = deliverQqOutbox(outbox.id)
+                trace?.let {
+                    if (delivery != null) {
+                        it.deliveryStatus = delivery.outcome.name
+                        it.deliveryError = delivery.detail
+                    }
+                }
+                scheduleGroupMemoryExtraction(groupAccess, state, secrets)
+            } else {
+                markQqInboxFailure(message.eventId, "group reply/outbox save failed")
+                trace?.let {
+                    it.status = "failed"
+                    it.failureStage = "persist"
+                    it.error = "群回复保存失败，未发送"
+                    it.stateCommitted = false
+                }
+            }
+        } catch (e: CancellationException) {
+            trace?.let {
+                it.status = "cancelled"
+                it.failureStage = it.failureStage ?: "generation"
+                it.stateCommitted = false
+            }
+            throw e
+        } finally {
+            trace?.let {
+                it.finishedAt = System.currentTimeMillis()
+                if (it.status == "running") {
+                    it.status = "failed"
+                    if (it.failureStage == null) it.failureStage = "generation"
+                }
+                PrologueHerDebugStore.recordAsync(this, it)
+            }
+        }
     }
 
     private fun groupKey(groupOpenId: String): String =

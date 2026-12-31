@@ -1174,7 +1174,6 @@ private fun HerQqPage(controller: PrologueHerController) {
     var owner by rememberSaveable { mutableStateOf(qq.ownerOpenId) }
     var active by rememberSaveable { mutableStateOf(qq.activeEnabled) }
     var groupEnabled by rememberSaveable { mutableStateOf(qq.groupEnabled) }
-    var groupWhitelist by rememberSaveable { mutableStateOf(qq.groupWhitelist) }
     var groupAllMessages by rememberSaveable { mutableStateOf(qq.groupAllMessages) }
     var groupActiveEnabled by rememberSaveable { mutableStateOf(qq.groupActiveEnabled) }
     var groupActiveInterval by rememberSaveable { mutableIntStateOf(qq.groupActiveIntervalMinutes) }
@@ -1218,7 +1217,7 @@ private fun HerQqPage(controller: PrologueHerController) {
                 Column(Modifier.weight(1f)) {
                     Text("启用群聊", fontSize = 13.sp)
                     Text(
-                        "群聊有独立临时状态和上下文；不写私聊记录、记忆、事件和日记",
+                        "每个群有独立持久上下文、记忆和状态；不读写私聊记录、记忆、事件和日记",
                         fontSize = 11.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1277,17 +1276,6 @@ private fun HerQqPage(controller: PrologueHerController) {
                 supportingText = { Text("旧版填写不会直接授权；必须通过下方生成配对命令并由该 QQ 账号发送、本地确认") }
             )
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = groupWhitelist,
-                onValueChange = { groupWhitelist = it },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2,
-                maxLines = 4,
-                label = { Text("允许群 OpenID（逗号分隔）") },
-                supportingText = {
-                    Text("留空会自动记下第一个 @她的群；群上下文只在内存，服务重启即清空")
-                }
-            )
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -1313,7 +1301,7 @@ private fun HerQqPage(controller: PrologueHerController) {
                 onValueChange = { groupContextSize = it.filter(Char::isDigit).toIntOrNull() ?: 4 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("每群临时上下文条数（4-60）") },
+                label = { Text("每群持久上下文条数（4-60）") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
             )
         }
@@ -1443,7 +1431,6 @@ private fun HerQqPage(controller: PrologueHerController) {
                         ownerOpenId = owner.trim(),
                         activeEnabled = active,
                         groupEnabled = groupEnabled,
-                        groupWhitelist = groupWhitelist.trim(),
                         groupAllMessages = groupAllMessages,
                         groupActiveEnabled = groupActiveEnabled,
                         groupActiveIntervalMinutes = groupActiveInterval.coerceIn(1, 24 * 60),

@@ -247,7 +247,10 @@ class PrologueHerScopeIsolationTest {
         assertEquals(listOf("gmem"), groupRecall.recall.memories.map { it.id })
         assertEquals(listOf("gev"), groupRecall.recall.events.map { it.id })
         assertTrue(PrologueHerScopePrompt.longTermCognition(state, groupAccess).isEmpty)
-        assertTrue(PrologueHerScopePrompt.extractionInput(state, groupAccess, true, "").transcript.isBlank())
+        val groupExtraction = PrologueHerScopePrompt.extractionInput(state, groupAccess, true, "")
+        assertTrue(groupExtraction.isGroupScope)
+        assertTrue(groupExtraction.transcript.contains("group-body"))
+        assertFalse(groupExtraction.transcript.contains("private-body"))
         assertTrue(PrologueHerScopePrompt.diaryInput(state, groupAccess, "2026-12-22").messages.isEmpty())
     }
 

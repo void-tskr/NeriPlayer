@@ -1052,7 +1052,7 @@ internal class PrologueHerController(context: Context) {
             error = "请先在设定 → AI 连接里开启并填写 Base URL / 模型"
             return
         }
-        val baseState = state
+        var baseState = state
         val now = System.currentTimeMillis()
         val userMessage = HerChatMessage(role = "user", content = trimmed)
         val assistantMessage = HerChatMessage(role = "assistant", content = "")
@@ -1098,7 +1098,10 @@ internal class PrologueHerController(context: Context) {
                     }
                     throw IllegalStateException("本地业主读取权限不可用")
                 }
+                PrologueHerPrivateTurnGate.withTurn(access.scopeId.orEmpty()) {
+                baseState = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: baseState
                 trace?.let {
+                    it.dynamicStateBefore = baseState.dynamicState
                     it.scopeId = access.scopeId.orEmpty()
                     it.characterInstanceId = access.characterInstanceId
                     it.accessChannelType = HER_CHANNEL_LOCAL
@@ -1421,6 +1424,7 @@ internal class PrologueHerController(context: Context) {
                             it.stateCommitted = false
                         }
                     }
+                }
                 }
             } catch (e: CancellationException) {
                 terminalCommit = true

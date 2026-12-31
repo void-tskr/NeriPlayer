@@ -34,7 +34,9 @@ public const val HER_MEMORY_REVISION_ACTION_EXPIRE = "expire"
 public const val HER_MEMORY_REVISION_ACTION_ARCHIVE = "archive"
 public const val HER_MEMORY_REVISION_ACTION_TIER = "tier_change"
 public const val HER_MEMORY_REVISION_ACTION_ERASE = "erase"
-public const val HER_CHAT_MAX_HISTORY = 60
+public const val HER_CHAT_MAX_HISTORY = 1200
+/** Per-Scope retention; private Scope shares this across local and QQ channels. */
+public const val HER_CHAT_MAX_HISTORY_PER_SCOPE = 120
 public const val HER_CHAT_CONTEXT_TURNS = 40
 
 public data class HerPersona(
@@ -65,7 +67,9 @@ public data class HerExample(
 public data class HerSourceMessageRef(
     val messageId: String,
     val channelId: String = "",
-    val conversationId: String = ""
+    val conversationId: String = "",
+    val senderId: String? = null,
+    val senderName: String? = null
 )
 
 public data class HerChatMessage(
@@ -76,6 +80,9 @@ public data class HerChatMessage(
     val createdAt: Long = System.currentTimeMillis(),
     /** local / qq / group */
     val source: String = "local",
+    /** Group sender identity (QQ group member openid/display name); null for private messages. */
+    val senderId: String? = null,
+    val senderName: String? = null,
     val proactive: Boolean = false,
     /** 用户发来的图片 URL（QQ 图片/表情附件）；只用于多模态请求。 */
     val images: List<String>? = emptyList(),
@@ -352,7 +359,7 @@ public data class HerQQConfig(
     val activeEnabled: Boolean = false,
     /** QQ 群聊：默认只处理被 @ 的消息。 */
     val groupEnabled: Boolean = false,
-    /** 允许的群 group_openid，逗号分隔；留空时首个 @ 她的群会自动记入。 */
+    /** Deprecated compatibility field; group whitelist no longer gates receiving/replies. */
     val groupWhitelist: String = "",
     /** 接收群全量消息（QQ 平台需设为「获取全部消息」）；仅入群临时上下文。 */
     val groupAllMessages: Boolean = false,
@@ -429,6 +436,8 @@ public data class HerState(
     val selfVersions: List<HerSelfVersion> = emptyList(),
     val settings: HerSettings = HerSettings(),
     val dynamicState: HerDynamicState = HerDynamicState(),
+    /** Per-QQ-group dynamic state; nullable for backward-compatible state reads. */
+    val groupDynamicStates: Map<String, HerDynamicState>? = null,
     /** 1.7.0 multi-dimensional emotion / neurochem / psyche / self cognition state. */
     val cognition: HerCognitionState = HerCognitionState(),
     /** 1.8 character-level body sleep pressure and bounded sleep episodes. */
@@ -574,8 +583,19 @@ public fun normalizeMemoryKind(kind: String): String {
     }
 }
 
+public fun trimHerChatHistory(messages: List<HerChatMessage>): List<HerChatMessage> {
+    if (messages.size <= HER_CHAT_MAX_HISTORY_PER_SCOPE) return messages
+    val byScope = messages.groupBy { it.scopeId }
+    val keep = HashSet<String>(messages.size)
+    for ((_, list) in byScope) {
+        list.takeLast(HER_CHAT_MAX_HISTORY_PER_SCOPE).forEach { keep.add(it.id) }
+    }
+    val scoped = messages.filter { it.id in keep }
+    return if (scoped.size > HER_CHAT_MAX_HISTORY) scoped.takeLast(HER_CHAT_MAX_HISTORY) else scoped
+}
+
 public fun HerState.withMessage(message: HerChatMessage): HerState =
-    copy(messages = (messages + message).takeLast(HER_CHAT_MAX_HISTORY))
+    copy(messages = trimHerChatHistory(messages + message))
 
 public fun HerState.withMessages(list: List<HerChatMessage>): HerState =
-    copy(messages = list.takeLast(HER_CHAT_MAX_HISTORY))
+    copy(messages = trimHerChatHistory(list))
