@@ -457,18 +457,40 @@ internal object PrologueHerMotivationRuntime {
                                 )
                             }
                             val compensation = when (rollback) {
-                                is HerStateCommitResult.Committed -> "applied"
-                                is HerStateCommitResult.PermissionDenied -> "rejected:${rollback.reason}"
+                                is HerLocalCompensationResult.Applied -> "applied"
+                                is HerLocalCompensationResult.Stale -> "stale:${rollback.reason}"
+                                is HerLocalCompensationResult.Failed -> when (val failure = rollback.result) {
+                                    is HerStateCommitResult.PermissionDenied -> "failed:${failure.reason}"
+                                    is HerStateCommitResult.PersistFailed -> "failed:persist"
+                                    is HerStateCommitResult.TransformFailed -> "failed:transform"
+                                    is HerStateCommitResult.Conflict -> "failed:conflict"
+                                    is HerStateCommitResult.Unavailable -> "failed:unavailable"
+                                    else -> "failed:${failure.javaClass.simpleName}"
+                                }
                                 null -> "missing_token"
-                                else -> rollback.javaClass.simpleName
                             }
-                            val afterCompensation = (rollback as? HerStateCommitResult.Committed)?.state
+                            var afterCompensation = (rollback as? HerLocalCompensationResult.Applied)?.state
                                 ?: (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                            var staleRecovery: String? = null
+                            if (rollback is HerLocalCompensationResult.Stale &&
+                                afterCompensation?.behavior?.intents?.get(local.id)?.status == HER_ACTION_STATUS_PROCESSING
+                            ) {
+                                val recovered = coordinator.recoverLocalDispatches(access, clock())
+                                if (recovered is HerStateCommitResult.Committed) {
+                                    afterCompensation = recovered.state
+                                    staleRecovery = "UNKNOWN"
+                                } else {
+                                    staleRecovery = "failed"
+                                }
+                            }
                             val action = afterCompensation?.behavior?.intents?.get(local.id)
                             if (afterCompensation != null) syncProactiveTrace(trace, afterCompensation, local.id)
+                            val compensationDetail = if (staleRecovery != null) {
+                                "$compensation; staleRecovery=$staleRecovery"
+                            } else compensation
                             tracePhase(
                                 trace, "proactive_dispatch", dispatchStartedAt, success = false,
-                                detail = "action=${local.id}; localMessage=$localMessageId; result=${result.tag}; stage=${result.reason}; compensation=$compensation; finalStatus=${action?.status ?: "missing"}; scope=${local.scopeId}",
+                                detail = "action=${local.id}; localMessage=$localMessageId; result=${result.tag}; stage=${result.reason}; compensation=$compensationDetail; finalStatus=${action?.status ?: "missing"}; scope=${local.scopeId}",
                                 error = result.reason
                             )
                             trace?.failureStage = "dispatch"
@@ -702,8 +724,14 @@ internal object PrologueHerMotivationRuntime {
             ?.let { id -> state.behavior.intents[id]?.let { a -> "$id（${a.status}）" } }
             ?: "无"
         val outstanding = state.behavior.intents.values
-            .filter { it.scopeId == scopeId && it.blocksNewProactiveDecision() }
-            .joinToString("、") { "${it.id}（${it.status}${if (it.status == HER_ACTION_STATUS_UNKNOWN) ":${it.unknownGovernanceStage()}" else ""}）" }
+            .filter {
+                it.scopeId == scopeId && it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
+                    it.status !in setOf(
+                        HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
+                        HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
+                    )
+            }
+            .joinToString("、") { "${it.id}（${it.status}）" }
             .ifBlank { "无" }
         val memories = state.memories
             .filter {

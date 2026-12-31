@@ -538,4 +538,105 @@ class PrologueHerProactiveStateMachineTest {
         assertEquals(budgetAfter, state.behavior.roleGlobalOutreachBudget.globalOutreachCountToday)
         assertEquals(1, state.behavior.intents.size)
     }
+    @Test
+    fun `rollback applies deltas and preserves concurrent policy messages and other dispatch budget`() = runTest {
+        val (coordinator, initialAccess) = readyCoordinator()
+        var access = initialAccess
+        val submitted = submittedLocalAction(coordinator, access)
+        access = localAccess(coordinator)
+        val localMessageId = submitted.delivery.localMessageId!!
+        val started = coordinator.beginLocalMotivationDispatchTracked(access, submitted.id, base + 5_000L)
+        assertEquals(HerBehaviorDispatchGate.Started, started.gate)
+        val token = started.rollbackToken ?: error("missing rollback token")
+        val afterBegin = snapshot(coordinator)
+        val scopeId = access.scopeId.orEmpty()
+        assertEquals(HER_ACTION_STATUS_PROCESSING, afterBegin.behavior.intents.getValue(submitted.id).status)
+        assertEquals(HerChatMessageDeliveryStatus.SENDING_UNCONFIRMED, afterBegin.messages.single { it.id == localMessageId }.deliveryStatus)
+        val scope = afterBegin.behavior.scopes.getValue(scopeId)
+        val role = afterBegin.behavior.roleGlobalOutreachBudget
+        val localBudget = scope.scheduler.localNotificationBudget
+        val concurrentAt = base + 5_500L
+        val changed = afterBegin.copy(
+            behavior = afterBegin.behavior.copy(
+                roleGlobalOutreachBudget = role.copy(
+                    globalOutreachCountToday = role.globalOutreachCountToday + 1,
+                    lastGlobalOutreachAt = concurrentAt,
+                    lastGlobalOutreachIntentId = "act-other-concurrent",
+                    globalCooldownUntil = concurrentAt + 60_000L
+                ),
+                scopes = afterBegin.behavior.scopes + (scopeId to scope.copy(
+                    policyOutreachOptOut = true,
+                    scheduler = scope.scheduler.copy(
+                        localNotificationBudget = localBudget.copy(
+                            outreachCountToday = localBudget.outreachCountToday + 1,
+                            lastOutreachAt = concurrentAt,
+                            lastOutreachIntentId = "act-other-concurrent",
+                            cooldownUntil = concurrentAt + 60_000L,
+                            attemptCountToday = localBudget.attemptCountToday + 1,
+                            attemptDayKey = localDayKey(base + 5_000L)
+                        )
+                    )
+                ))
+            ),
+            messages = afterBegin.messages + HerChatMessage(
+                id = "msg-concurrent-edit", role = "user", content = "concurrent edit",
+                scopeId = scopeId, createdAt = concurrentAt
+            )
+        )
+        assertTrue(coordinator.replace(access, "seed-concurrent-update", changed) is HerStateCommitResult.Committed)
+        access = localAccess(coordinator)
+        val result = coordinator.rollbackUndispatchedLocalDispatch(access, token, base + 6_000L, "test_not_started")
+        assertTrue("expected Applied but was $result", result is HerLocalCompensationResult.Applied)
+        val final = snapshot(coordinator)
+        val finalScope = final.behavior.scopes.getValue(scopeId)
+        assertTrue(finalScope.policyOutreachOptOut)
+        val finalRole = final.behavior.roleGlobalOutreachBudget
+        assertEquals(1, finalRole.globalOutreachCountToday)
+        assertEquals("act-other-concurrent", finalRole.lastGlobalOutreachIntentId)
+        assertEquals(concurrentAt, finalRole.lastGlobalOutreachAt)
+        assertEquals(concurrentAt + 60_000L, finalRole.globalCooldownUntil)
+        val finalLocal = finalScope.scheduler.localNotificationBudget
+        assertEquals(1, finalLocal.outreachCountToday)
+        assertEquals(1, finalLocal.attemptCountToday)
+        assertEquals("act-other-concurrent", finalLocal.lastOutreachIntentId)
+        assertEquals(concurrentAt, finalLocal.lastOutreachAt)
+        assertEquals(concurrentAt + 60_000L, finalLocal.cooldownUntil)
+        val failed = final.behavior.intents.getValue(submitted.id)
+        assertEquals(HER_ACTION_STATUS_FAILED, failed.status)
+        assertEquals(HER_BUDGET_RELEASED, failed.budgetReservation?.state)
+        assertEquals(HerChatMessageDeliveryStatus.FAILED, final.messages.single { it.id == localMessageId }.deliveryStatus)
+        assertTrue(final.messages.any { it.id == "msg-concurrent-edit" && it.content == "concurrent edit" })
+    }
+
+    @Test
+    fun `legacy unknown timers are preserved and empty governance is promoted without reset`() = runTest {
+        val (coordinator, access) = readyCoordinator()
+        val baseState = snapshot(coordinator)
+        val scopeId = access.scopeId.orEmpty()
+        val old = unknownAction(
+            scopeId, "act-old-timer", capacity = HER_UNKNOWN_CAPACITY_ACTIVE,
+            createdAt = base - 80_000L, retentionDeadlineAt = base + 1_000L
+        )
+        val empty = unknownAction(
+            scopeId, "act-empty-governance", capacity = HER_UNKNOWN_CAPACITY_NONE,
+            createdAt = base - 80_000L, retentionDeadlineAt = base + 2_000L
+        )
+        val seed = baseState.copy(
+            behavior = baseState.behavior.copy(intents = mapOf(old.id to old, empty.id to empty))
+        )
+        val normalized = PrologueHerMotivationNormalize.normalize(seed, base + 500L)
+        val oldNorm = normalized.behavior.intents.getValue(old.id)
+        assertEquals(base + 1_000L, oldNorm.unknownGovernance?.retentionDeadlineAt)
+        assertEquals(base - 80_000L, oldNorm.unknownGovernance?.since)
+        val emptyNorm = normalized.behavior.intents.getValue(empty.id)
+        assertEquals(HER_UNKNOWN_CAPACITY_ACTIVE, emptyNorm.unknownGovernance?.capacityState)
+        assertEquals(base + 2_000L, emptyNorm.unknownGovernance?.retentionDeadlineAt)
+        val (checked, changed) = PrologueHerMotivationEngine.checkUnknown(normalized, base + 2_000L)
+        assertTrue(changed)
+        assertEquals(HER_UNKNOWN_CAPACITY_ISOLATED, checked.behavior.intents.getValue(old.id).unknownGovernance?.capacityState)
+        assertEquals(HER_UNKNOWN_CAPACITY_ISOLATED, checked.behavior.intents.getValue(empty.id).unknownGovernance?.capacityState)
+        assertEquals(base + 1_000L, checked.behavior.intents.getValue(old.id).unknownGovernance?.retentionDeadlineAt)
+        assertEquals(base + 2_000L, checked.behavior.intents.getValue(empty.id).unknownGovernance?.retentionDeadlineAt)
+    }
+
 }

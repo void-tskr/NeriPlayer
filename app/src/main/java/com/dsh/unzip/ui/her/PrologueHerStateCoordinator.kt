@@ -67,20 +67,25 @@ internal sealed interface HerStateCommitResult {
  * the store mutex only protects individual file operations, this mutex protects state
  * snapshots and commit ordering.
  */
-/** Pre-dispatch state captured in-process so a provably NotStarted local dispatch can be compensated exactly. */
 internal data class HerLocalDispatchRollbackToken(
     val intentId: String,
     val actionRevisionAfterBegin: Long,
+    val beginDayKey: String,
     val previousAction: HerActionIntent?,
     val previousScope: HerBehaviorScopeState?,
-    val previousRoleBudget: HerGlobalOutreachBudgetState?,
-    val previousMessage: HerChatMessage?
+    val previousRoleBudget: HerGlobalOutreachBudgetState?
 )
 
 internal data class HerLocalDispatchBeginResult(
     val gate: HerBehaviorDispatchGate,
     val rollbackToken: HerLocalDispatchRollbackToken?
 )
+
+internal sealed interface HerLocalCompensationResult {
+    data class Applied(val state: HerState, val revision: Long) : HerLocalCompensationResult
+    data class Stale(val reason: String) : HerLocalCompensationResult
+    data class Failed(val result: HerStateCommitResult) : HerLocalCompensationResult
+}
 
 internal class PrologueHerStateCoordinator(
     private val storage: HerStateStorage,
@@ -4029,7 +4034,6 @@ internal class PrologueHerStateCoordinator(
         var previousAction: HerActionIntent? = null
         var previousScope: HerBehaviorScopeState? = null
         var previousRoleBudget: HerGlobalOutreachBudgetState? = null
-        var previousMessage: HerChatMessage? = null
         val result = updateInternal(
             access = access,
             reason = "behavior.local.beginDispatch",
@@ -4091,9 +4095,6 @@ internal class PrologueHerStateCoordinator(
             previousAction = action
             previousScope = state.behavior.scopes[action.scopeId]
             previousRoleBudget = state.behavior.roleGlobalOutreachBudget
-            previousMessage = action.delivery.localMessageId?.let { id ->
-                state.messages.firstOrNull { it.id == id }
-            }
             val (confirmedState, confirmedAction) = PrologueHerMotivationEngine.confirmBudget(state, action, now)
             if (confirmedAction == null) {
                 deferredReason = "budget_exhausted"
@@ -4129,75 +4130,151 @@ internal class PrologueHerStateCoordinator(
             HerLocalDispatchRollbackToken(
                 intentId = intentId,
                 actionRevisionAfterBegin = committedAction.revision,
+                beginDayKey = localDayKey(now),
                 previousAction = previousAction,
                 previousScope = previousScope,
-                previousRoleBudget = previousRoleBudget,
-                previousMessage = previousMessage
+                previousRoleBudget = previousRoleBudget
             )
         } else null
         return HerLocalDispatchBeginResult(gate, token)
     }
 
     /**
-     * Compensates a local dispatch that provably never entered the external host path.
-     * The action ends FAILED (terminal, no resend), budgets/cooldowns and message state
-     * are restored/released from the captured pre-dispatch snapshot. Never call this
-     * for Unknown outcomes.
+     * Compensates a provably NotStarted local dispatch against the CURRENT state using
+     * deltas, never restoring stale whole-scope/budget snapshots. Unrelated concurrent
+     * policy edits, messages, or other sends are preserved. Returns Applied/Stale/Failed
+     * explicitly so the caller never reports a stale no-op as compensation applied.
      */
     internal suspend fun rollbackUndispatchedLocalDispatch(
         access: HerAccessContext,
         token: HerLocalDispatchRollbackToken,
         now: Long,
         reason: String
-    ): HerStateCommitResult = updateInternal(
-        access = access,
-        reason = "behavior.local.rollbackNotStarted",
-        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
-    ) { state ->
-        val current = state.behavior.intents[token.intentId] ?: return@updateInternal state
-        if (current.status != HER_ACTION_STATUS_PROCESSING ||
-            current.revision != token.actionRevisionAfterBegin
-        ) return@updateInternal state
-        val previous = token.previousAction ?: return@updateInternal state
-        val failedReservation = previous.budgetReservation?.copy(
-            state = HER_BUDGET_RELEASED,
-            releasedAt = now,
-            releaseReasonCode = reason
-        )
-        val failed = previous.copy(
-            status = HER_ACTION_STATUS_FAILED,
-            deliveryState = HER_DELIVERY_FAILED,
-            outcomeState = HER_OUTCOME_NOT_APPLICABLE,
-            outcome = HerActionOutcome(
-                state = HER_OUTCOME_NOT_APPLICABLE,
-                settledAt = now,
-                reasonCode = reason
-            ),
-            budgetReservation = failedReservation,
-            errorCode = reason,
-            updatedAt = now,
-            revision = current.revision + 1
-        )
-        var next = state.copy(
-            behavior = state.behavior.copy(
-                roleGlobalOutreachBudget = token.previousRoleBudget
-                    ?: state.behavior.roleGlobalOutreachBudget,
-                scopes = token.previousScope?.let {
-                    state.behavior.scopes + (failed.scopeId to it)
-                } ?: state.behavior.scopes,
-                intents = state.behavior.intents + (failed.id to failed)
-            ),
-            messages = token.previousMessage?.let { previousMessage ->
-                state.messages.map { if (it.id == previousMessage.id) previousMessage else it }
-            } ?: state.messages
-        )
-        next = PrologueHerMotivationEngine.updateIntentionForAction(
-            next, failed, HER_INTENTION_STATUS_ABANDONED, now, reason
-        )
-        next = PrologueHerMotivationEngine.updateMessageForAction(next, failed, now)
-        next = clearActiveIntent(next, failed)
-        next = addHistory(next, failed, now)
-        next
+    ): HerLocalCompensationResult {
+        val (commitResult, marker) = updateInternalWithResult(
+            access = access,
+            reason = "behavior.local.rollbackNotStarted",
+            requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+        ) { state ->
+            val current = state.behavior.intents[token.intentId]
+                ?: return@updateInternalWithResult state to "stale:action_missing"
+            if (current.status != HER_ACTION_STATUS_PROCESSING ||
+                current.revision != token.actionRevisionAfterBegin
+            ) return@updateInternalWithResult state to "stale:action_changed:${current.status}"
+            val previous = token.previousAction
+                ?: return@updateInternalWithResult state to "stale:missing_previous_action"
+            val currentScope = state.behavior.scopes[previous.scopeId]
+                ?: return@updateInternalWithResult state to "stale:scope_missing"
+            val nowDay = localDayKey(now)
+            val currentReservation = current.budgetReservation
+            val wasConfirmed = currentReservation?.state == HER_BUDGET_CONFIRMED
+
+            val previousRole = token.previousRoleBudget
+            val currentRole = state.behavior.roleGlobalOutreachBudget
+            var nextRole = currentRole
+            val confirmedGlobalDay = currentReservation?.confirmedGlobalDayKey
+                ?.takeIf { it.isNotBlank() } ?: token.beginDayKey
+            if (wasConfirmed && confirmedGlobalDay == nowDay) {
+                nextRole = nextRole.copy(
+                    globalOutreachCountToday = (nextRole.globalOutreachCountToday - 1).coerceAtLeast(0)
+                )
+            }
+            if (previousRole != null && currentRole.lastGlobalOutreachIntentId == current.id) {
+                nextRole = nextRole.copy(
+                    lastGlobalOutreachAt = previousRole.lastGlobalOutreachAt,
+                    lastGlobalOutreachIntentId = previousRole.lastGlobalOutreachIntentId,
+                    globalCooldownUntil = previousRole.globalCooldownUntil
+                )
+            }
+            if (nextRole != currentRole) nextRole = nextRole.copy(revision = currentRole.revision + 1)
+
+            val currentScheduler = currentScope.scheduler
+            val currentChannel = currentScheduler.localNotificationBudget
+            var nextChannel = currentChannel
+            val confirmedChannelDay = currentReservation?.confirmedChannelDayKey
+                ?.takeIf { it.isNotBlank() } ?: token.beginDayKey
+            if (wasConfirmed && confirmedChannelDay == nowDay) {
+                nextChannel = nextChannel.copy(
+                    outreachCountToday = (nextChannel.outreachCountToday - 1).coerceAtLeast(0)
+                )
+            }
+            if (currentChannel.attemptDayKey == token.beginDayKey &&
+                currentChannel.attemptCountToday > 0
+            ) {
+                nextChannel = nextChannel.copy(
+                    attemptCountToday = currentChannel.attemptCountToday - 1
+                )
+            }
+            if (currentChannel.lastOutreachIntentId == current.id) {
+                val previousChannel = token.previousScope?.scheduler?.localNotificationBudget
+                if (previousChannel != null) {
+                    nextChannel = nextChannel.copy(
+                        lastOutreachAt = previousChannel.lastOutreachAt,
+                        lastOutreachIntentId = previousChannel.lastOutreachIntentId,
+                        cooldownUntil = previousChannel.cooldownUntil
+                    )
+                }
+            }
+            if (nextChannel != currentChannel) {
+                nextChannel = nextChannel.copy(revision = currentChannel.revision + 1)
+            }
+            val clearActive = currentScheduler.activeIntentId == current.id
+            val nextScheduler = if (nextChannel != currentChannel || clearActive) {
+                currentScheduler.copy(
+                    localNotificationBudget = nextChannel,
+                    activeIntentId = if (clearActive) null else currentScheduler.activeIntentId,
+                    revision = currentScheduler.revision + 1
+                )
+            } else currentScheduler
+            val nextScope = if (nextScheduler != currentScheduler) {
+                currentScope.copy(scheduler = nextScheduler, revision = currentScope.revision + 1)
+            } else currentScope
+
+            val failedReservation = (currentReservation ?: previous.budgetReservation)?.copy(
+                state = HER_BUDGET_RELEASED,
+                releasedAt = now,
+                releaseReasonCode = reason
+            )
+            val failed = previous.copy(
+                status = HER_ACTION_STATUS_FAILED,
+                deliveryState = HER_DELIVERY_FAILED,
+                outcomeState = HER_OUTCOME_NOT_APPLICABLE,
+                outcome = HerActionOutcome(
+                    state = HER_OUTCOME_NOT_APPLICABLE,
+                    settledAt = now,
+                    reasonCode = reason
+                ),
+                budgetReservation = failedReservation,
+                errorCode = reason,
+                updatedAt = now,
+                revision = current.revision + 1
+            )
+            var next = state.copy(
+                behavior = state.behavior.copy(
+                    roleGlobalOutreachBudget = nextRole,
+                    scopes = if (nextScope != currentScope) {
+                        state.behavior.scopes + (currentScope.scopeId to nextScope)
+                    } else state.behavior.scopes,
+                    intents = state.behavior.intents + (failed.id to failed)
+                )
+            )
+            next = PrologueHerMotivationEngine.updateIntentionForAction(
+                next, failed, HER_INTENTION_STATUS_ABANDONED, now, reason
+            )
+            // Only transition the current message (preserving edits/erasure); never restore
+            // an old message snapshot or clobber unrelated concurrent message changes.
+            next = PrologueHerMotivationEngine.updateMessageForAction(next, failed, now)
+            next = clearActiveIntent(next, failed)
+            next = addHistory(next, failed, now)
+            next to "applied"
+        }
+        return when {
+            marker == "applied" && commitResult is HerStateCommitResult.Committed ->
+                HerLocalCompensationResult.Applied(commitResult.state, commitResult.revision)
+            marker?.startsWith("stale:") == true ->
+                HerLocalCompensationResult.Stale(marker.removePrefix("stale:"))
+            else -> HerLocalCompensationResult.Failed(commitResult)
+        }
     }
 
     internal suspend fun completeLocalMotivationNotification(

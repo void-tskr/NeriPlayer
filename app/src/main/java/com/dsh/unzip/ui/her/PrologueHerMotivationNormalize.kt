@@ -190,12 +190,27 @@ internal object PrologueHerMotivationNormalize {
                     revision = raw.revision.coerceAtLeast(0L)
                 )
                 if (action.status == HER_ACTION_STATUS_UNKNOWN) {
-                    val g = action.unknownGovernance ?: HerUnknownGovernance(
+                    val rawGov = action.unknownGovernance ?: HerUnknownGovernance(
                         since = action.updatedAt.takeIf { it > 0L } ?: now,
                         retentionDeadlineAt = (action.updatedAt.takeIf { it > 0L } ?: now) + HER_UNKNOWN_RETENTION_MS,
                         capacityState = HER_UNKNOWN_CAPACITY_ACTIVE,
                         nextCheckAt = (action.updatedAt.takeIf { it > 0L } ?: now) + HER_UNKNOWN_RETENTION_MS
                     )
+                    // Malformed/legacy UNKNOWN with empty capacity must not block forever.
+                    // Promote to ACTIVE using the existing timestamps so the original retention
+                    // deadline is honored instead of starting a fresh 72h cycle.
+                    val g = if (rawGov.capacityState == HER_UNKNOWN_CAPACITY_NONE) {
+                        val since = rawGov.since.takeIf { it > 0L }
+                            ?: action.updatedAt.takeIf { it > 0L } ?: now
+                        val deadline = rawGov.retentionDeadlineAt.takeIf { it > 0L }
+                            ?: (since + HER_UNKNOWN_RETENTION_MS)
+                        rawGov.copy(
+                            since = since,
+                            retentionDeadlineAt = deadline,
+                            nextCheckAt = rawGov.nextCheckAt?.takeIf { it > 0L } ?: deadline,
+                            capacityState = HER_UNKNOWN_CAPACITY_ACTIVE
+                        )
+                    } else rawGov
                     action = action.copy(unknownGovernance = g.copy(
                         audit = g.audit.takeLast(HER_MAX_UNKNOWN_AUDIT),
                         checkCount = g.checkCount.coerceAtLeast(0)
