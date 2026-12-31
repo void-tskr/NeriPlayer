@@ -36,12 +36,12 @@ internal data class QqGroupIncomingMessage(
     val eventId: String,
     val groupOpenId: String,
     val memberOpenId: String,
-    val memberName: String? = null,
     val content: String,
     val msgId: String,
     val images: List<String> = emptyList(),
     val atMe: Boolean = true,
-    val seq: Long? = null
+    val seq: Long? = null,
+    val memberName: String? = null
 )
 
 internal enum class QqSendOutcome { SENT, RETRYABLE, PERMANENT, UNKNOWN }

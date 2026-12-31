@@ -1584,14 +1584,6 @@ class PrologueHerService : Service() {
             }
             trace?.let { it.reply = reply }
             val msgId = if (message.atMe) message.msgId else null
-            val outbox = HerQqOutboxRecord(
-                idempotencyKey = "qq-group-reply:${message.eventId}",
-                targetKind = HER_QQ_KIND_GROUP,
-                targetId = message.groupOpenId,
-                replyToMsgId = msgId,
-                content = reply,
-                sourceEventId = message.eventId
-            )
             val assistant = HerChatMessage(
                 role = "assistant",
                 content = reply,
@@ -1599,6 +1591,15 @@ class PrologueHerService : Service() {
                 scopeId = groupScopeId,
                 channelId = channelId,
                 conversationId = conversationId
+            )
+            val outbox = HerQqOutboxRecord(
+                idempotencyKey = "qq-group-reply:${message.eventId}",
+                targetKind = HER_QQ_KIND_GROUP,
+                targetId = message.groupOpenId,
+                replyToMsgId = msgId,
+                content = reply,
+                localMessageId = assistant.id,
+                sourceEventId = message.eventId
             )
             val committed = coordinator.appendQqGroupTurnAndOutbox(
                 access = groupAccess,

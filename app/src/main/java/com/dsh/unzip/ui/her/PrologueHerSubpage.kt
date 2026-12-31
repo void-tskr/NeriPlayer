@@ -1416,7 +1416,7 @@ private fun HerQqPage(controller: PrologueHerController) {
             )
         }
         Text(
-            "QQ 官方接口需要 q.qq.com 的 AppID/AppSecret 并完成平台配置。主动消息受平台频率与用户开关限制。群聊使用独立临时上下文和临时状态：不读、不写私聊的记忆、事件、日记与聊天记录；全量消息和未 @ 主动接话需 QQ 平台允许。",
+            "QQ 官方接口需要 q.qq.com 的 AppID/AppSecret 并完成平台配置。主动消息受平台频率与用户开关限制。每个群拥有独立持久上下文、记忆和状态，不读、不写私聊的记忆、事件、日记与聊天记录；全量消息和未 @ 主动接话需 QQ 平台允许。",
             fontSize = 11.5.sp,
             lineHeight = 18.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1431,6 +1431,7 @@ private fun HerQqPage(controller: PrologueHerController) {
                         ownerOpenId = owner.trim(),
                         activeEnabled = active,
                         groupEnabled = groupEnabled,
+                        groupWhitelist = "",
                         groupAllMessages = groupAllMessages,
                         groupActiveEnabled = groupActiveEnabled,
                         groupActiveIntervalMinutes = groupActiveInterval.coerceIn(1, 24 * 60),

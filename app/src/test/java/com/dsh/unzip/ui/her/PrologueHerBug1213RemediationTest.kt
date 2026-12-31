@@ -28,10 +28,10 @@ class PrologueHerBug1213RemediationTest {
     private fun bootstrap(): HerState =
         PrologueHerIdentityBootstrap.ensureLocalIdentity(HerState())
 
-    private fun latest(coordinator: PrologueHerStateCoordinator): HerState =
+    private suspend fun latest(coordinator: PrologueHerStateCoordinator): HerState =
         (coordinator.snapshot() as HerStateReadResult.Success).state
 
-    private fun localAccess(state: HerState, coordinator: PrologueHerStateCoordinator): HerAccessContext =
+    private suspend fun localAccess(state: HerState, coordinator: PrologueHerStateCoordinator): HerAccessContext =
         (PrologueHerScopeResolver(coordinator).resolve(
             state.characterInstanceId, HER_CHANNEL_LOCAL, HER_LOCAL_EXTERNAL_ID
         ) as HerScopeResolution.Granted).access
@@ -130,7 +130,7 @@ class PrologueHerBug1213RemediationTest {
         assertEquals(HER_MEMORY_LIFECYCLE_CANDIDATE, memory.lifecycle)
         assertEquals(HER_MEMORY_SOURCE_MODEL_INFERENCE, memory.sourceNature)
         assertFalse(memory.isEffectivelyConfirmed(1000L))
-        assertEquals("待确认", herMemoryStatusLabel(memory))
+        assertEquals("候选", herMemoryStatusLabel(memory))
         assertTrue(filterHerMemories(listOf(memory), "", HER_MEMORY_FILTER_ALL, HER_MEMORY_FILTER_CONFIRMED).isEmpty())
     }
 
@@ -228,7 +228,9 @@ class PrologueHerBug1213RemediationTest {
         assertTrue(turn is HerStateCommitResult.Committed)
         state = latest(coordinator)
         assertTrue(state.messages.any { it.id == assistant.id && it.scopeId == groupScope.id && it.channelId == groupChannel.id })
-        assertEquals("group-alpha", state.qqOutbox.single { it.idempotencyKey == "qq-group-reply:event-1" }.targetId)
+        val persistedOutbox = state.qqOutbox.single { it.idempotencyKey == "qq-group-reply:event-1" }
+        assertEquals("group-alpha", persistedOutbox.targetId)
+        assertEquals(assistant.id, persistedOutbox.localMessageId)
         assertNotNull(state.groupDynamicStates?.get(groupScope.id))
         assertFalse(state.privateVisibleMessages().any { it.scopeId == groupScope.id })
         assertTrue(state.privateVisibleMessages().any { it.id == "private-secret" })
