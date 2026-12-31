@@ -1748,6 +1748,7 @@ class PrologueHerService : Service() {
 
     private suspend fun runMotivationRuntime(state: HerState, secrets: HerSecrets) {
         val access = localAccess() ?: return
+        val beforeTickState = state
         val now = System.currentTimeMillis()
         val monoNow = android.os.SystemClock.elapsedRealtime()
         val bootId = runCatching {
@@ -1821,6 +1822,25 @@ class PrologueHerService : Service() {
                     accessBindingStatus = access.bindingStatus,
                     accessGranted = true
                 ).also { it.writeGuardSequence = PrologueHerDebugStore.nextWriteSequence() }
+            }
+        }
+        if (proactiveTrace != null) {
+            val governanceDetails = unknownGovernanceTraceDetails(beforeTickState, snapshot)
+            if (governanceDetails.isNotEmpty()) {
+                val existingDetails = proactiveTrace!!.phases
+                    .filter { it.name == "unknown_governance" }
+                    .mapNotNull { it.detail }
+                    .toSet()
+                proactiveTrace!!.phases = proactiveTrace!!.phases + governanceDetails
+                    .filter { it !in existingDetails }
+                    .map { detail ->
+                        HerDebugPhase(
+                            name = "unknown_governance",
+                            startedAt = now,
+                            success = true,
+                            detail = detail
+                        )
+                    }
             }
         }
         PrologueHerMotivationRuntime.runModelAndLocal(

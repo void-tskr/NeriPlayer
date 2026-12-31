@@ -67,6 +67,21 @@ internal sealed interface HerStateCommitResult {
  * the store mutex only protects individual file operations, this mutex protects state
  * snapshots and commit ordering.
  */
+/** Pre-dispatch state captured in-process so a provably NotStarted local dispatch can be compensated exactly. */
+internal data class HerLocalDispatchRollbackToken(
+    val intentId: String,
+    val actionRevisionAfterBegin: Long,
+    val previousAction: HerActionIntent?,
+    val previousScope: HerBehaviorScopeState?,
+    val previousRoleBudget: HerGlobalOutreachBudgetState?,
+    val previousMessage: HerChatMessage?
+)
+
+internal data class HerLocalDispatchBeginResult(
+    val gate: HerBehaviorDispatchGate,
+    val rollbackToken: HerLocalDispatchRollbackToken?
+)
+
 internal class PrologueHerStateCoordinator(
     private val storage: HerStateStorage,
     private val ticketStore: moe.ouom.neriplayer.receipt.HerDispatchTicketStore =
@@ -285,9 +300,21 @@ internal class PrologueHerStateCoordinator(
         intentId: String,
         now: Long,
         hostContext: Context?
-    ): Boolean {
-        val ticket = authorizeLocalReceiptTicket(access, intentId, now, hostContext) ?: return false
-        return dispatchTrustedLocal(ticket)
+    ): HerLocalDispatchResult {
+        // A still-outstanding ticket for this action means a previous attempt may already
+        // have reached the external host: never classify this as provably NotStarted.
+        if (ticketStore.hasOutstanding { it.actionIntentId == intentId && it.targetKind == "local" }) {
+            return HerLocalDispatchResult.Unknown("outstanding_local_ticket")
+        }
+        val ticket = authorizeLocalReceiptTicket(access, intentId, now, hostContext)
+            ?: return HerLocalDispatchResult.NotStarted("ticket_authorization_failed")
+        return if (dispatchTrustedLocal(ticket)) {
+            HerLocalDispatchResult.Dispatched
+        } else {
+            // dispatchTrustedLocal=false is ambiguous: the trusted host may have been
+            // invoked before settlement failed. Preserve UNKNOWN防重 semantics.
+            HerLocalDispatchResult.Unknown("trusted_local_dispatch_not_confirmed")
+        }
     }
 
     internal suspend fun dispatchQqOutbox(
@@ -3491,21 +3518,22 @@ internal class PrologueHerStateCoordinator(
         ) return@updateInternal state
         val scopeState = state.behavior.scopes[scopeId] ?: HerBehaviorScopeState(scopeId = scopeId)
         if (scopeState.policyOutreachOptOut) return@updateInternal state
-        val terminal = setOf(
-            HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
-            HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
-        )
-        // A stale activeIntentId pointing at a terminal/missing Action must not block
-        // future outreach forever; only a still-live Action does.
+        // A stale activeIntentId pointing at a terminal/isolated-UNKNOWN/missing Action
+        // must not block future outreach forever; only a still-blocking Action does.
         val activeId = scopeState.scheduler.activeIntentId
         val activeAction = activeId?.let { state.behavior.intents[it] }
-        if (activeId != null && activeAction != null && activeAction.status !in terminal) {
+        if (activeAction != null && (
+                if (activeAction.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE) {
+                    activeAction.blocksNewProactiveDecision()
+                } else {
+                    !PrologueHerStateTransitions.isTerminalAction(activeAction.status)
+                }
+            )
+        ) {
             return@updateInternal state
         }
         if (state.behavior.intents.values.any {
-                it.scopeId == scopeId &&
-                    it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
-                    it.status !in terminal
+                it.scopeId == scopeId && it.blocksNewProactiveDecision()
             }
         ) return@updateInternal state
         val target = PrologueHerMotivationEngine.resolveTarget(state, scopeId)
@@ -3987,11 +4015,21 @@ internal class PrologueHerStateCoordinator(
         access: HerAccessContext,
         intentId: String,
         now: Long
-    ): HerBehaviorDispatchGate {
+    ): HerBehaviorDispatchGate = beginLocalMotivationDispatchTracked(access, intentId, now).gate
+
+    internal suspend fun beginLocalMotivationDispatchTracked(
+        access: HerAccessContext,
+        intentId: String,
+        now: Long
+    ): HerLocalDispatchBeginResult {
         var started = false
         var deferredReason = ""
         var deferredNext = now
         var deniedReason = ""
+        var previousAction: HerActionIntent? = null
+        var previousScope: HerBehaviorScopeState? = null
+        var previousRoleBudget: HerGlobalOutreachBudgetState? = null
+        var previousMessage: HerChatMessage? = null
         val result = updateInternal(
             access = access,
             reason = "behavior.local.beginDispatch",
@@ -4050,6 +4088,12 @@ internal class PrologueHerStateCoordinator(
                     )
                 )
             }
+            previousAction = action
+            previousScope = state.behavior.scopes[action.scopeId]
+            previousRoleBudget = state.behavior.roleGlobalOutreachBudget
+            previousMessage = action.delivery.localMessageId?.let { id ->
+                state.messages.firstOrNull { it.id == id }
+            }
             val (confirmedState, confirmedAction) = PrologueHerMotivationEngine.confirmBudget(state, action, now)
             if (confirmedAction == null) {
                 deferredReason = "budget_exhausted"
@@ -4073,18 +4117,89 @@ internal class PrologueHerStateCoordinator(
                 )
             )
         }
-        return when {
+        val gate = when {
             started -> HerBehaviorDispatchGate.Started
             deferredReason.isNotBlank() -> HerBehaviorDispatchGate.Deferred(result, deferredNext)
             else -> HerBehaviorDispatchGate.Denied(result, deniedReason.ifBlank { "dispatch_denied" })
         }
+        val committedAction = if (started) {
+            (result as? HerStateCommitResult.Committed)?.state?.behavior?.intents?.get(intentId)
+        } else null
+        val token = if (started && committedAction != null) {
+            HerLocalDispatchRollbackToken(
+                intentId = intentId,
+                actionRevisionAfterBegin = committedAction.revision,
+                previousAction = previousAction,
+                previousScope = previousScope,
+                previousRoleBudget = previousRoleBudget,
+                previousMessage = previousMessage
+            )
+        } else null
+        return HerLocalDispatchBeginResult(gate, token)
     }
 
     /**
-     * Public/legacy LocalHost completion may only record a conservative rejection.
-     * Accepted success is written solely through completeLocalTrustedAccepted after
-     * Ticket/Observation/Evidence verification; direct accepted callers are rejected.
+     * Compensates a local dispatch that provably never entered the external host path.
+     * The action ends FAILED (terminal, no resend), budgets/cooldowns and message state
+     * are restored/released from the captured pre-dispatch snapshot. Never call this
+     * for Unknown outcomes.
      */
+    internal suspend fun rollbackUndispatchedLocalDispatch(
+        access: HerAccessContext,
+        token: HerLocalDispatchRollbackToken,
+        now: Long,
+        reason: String
+    ): HerStateCommitResult = updateInternal(
+        access = access,
+        reason = "behavior.local.rollbackNotStarted",
+        requiredAdminCapabilities = setOf(HER_ADMIN_MANAGE)
+    ) { state ->
+        val current = state.behavior.intents[token.intentId] ?: return@updateInternal state
+        if (current.status != HER_ACTION_STATUS_PROCESSING ||
+            current.revision != token.actionRevisionAfterBegin
+        ) return@updateInternal state
+        val previous = token.previousAction ?: return@updateInternal state
+        val failedReservation = previous.budgetReservation?.copy(
+            state = HER_BUDGET_RELEASED,
+            releasedAt = now,
+            releaseReasonCode = reason
+        )
+        val failed = previous.copy(
+            status = HER_ACTION_STATUS_FAILED,
+            deliveryState = HER_DELIVERY_FAILED,
+            outcomeState = HER_OUTCOME_NOT_APPLICABLE,
+            outcome = HerActionOutcome(
+                state = HER_OUTCOME_NOT_APPLICABLE,
+                settledAt = now,
+                reasonCode = reason
+            ),
+            budgetReservation = failedReservation,
+            errorCode = reason,
+            updatedAt = now,
+            revision = current.revision + 1
+        )
+        var next = state.copy(
+            behavior = state.behavior.copy(
+                roleGlobalOutreachBudget = token.previousRoleBudget
+                    ?: state.behavior.roleGlobalOutreachBudget,
+                scopes = token.previousScope?.let {
+                    state.behavior.scopes + (failed.scopeId to it)
+                } ?: state.behavior.scopes,
+                intents = state.behavior.intents + (failed.id to failed)
+            ),
+            messages = token.previousMessage?.let { previousMessage ->
+                state.messages.map { if (it.id == previousMessage.id) previousMessage else it }
+            } ?: state.messages
+        )
+        next = PrologueHerMotivationEngine.updateIntentionForAction(
+            next, failed, HER_INTENTION_STATUS_ABANDONED, now, reason
+        )
+        next = PrologueHerMotivationEngine.updateMessageForAction(next, failed, now)
+        next = clearActiveIntent(next, failed)
+        next = addHistory(next, failed, now)
+        next
+    }
+
     internal suspend fun completeLocalMotivationNotification(
         access: HerAccessContext,
         intentId: String,

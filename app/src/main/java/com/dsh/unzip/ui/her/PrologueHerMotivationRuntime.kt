@@ -13,6 +13,75 @@ internal data class HerAiOutreachDecision(
     val content: String
 )
 
+/** Explicit distinction for local notification dispatch outcomes. */
+internal sealed interface HerLocalDispatchResult {
+    val tag: String
+
+    /** Provably never entered a path that could produce an external notification. */
+    data class NotStarted(val reason: String) : HerLocalDispatchResult {
+        override val tag: String get() = "NOT_STARTED"
+    }
+
+    /** The trusted dispatch path accepted/completed the attempt. */
+    object Dispatched : HerLocalDispatchResult {
+        override val tag: String get() = "DISPATCHED"
+    }
+
+    /** A ticket/host attempt may have produced an external side effect; never roll back. */
+    data class Unknown(val reason: String) : HerLocalDispatchResult {
+        override val tag: String get() = "UNKNOWN"
+    }
+}
+
+/**
+ * A proactive action blocks new AI outreach decisions while it is active.
+ * UNKNOWN/ACTIVE retains duplicate-send protection; UNKNOWN/ISOLATED is retained
+ * for history/audit but no longer blocks a fresh decision.
+ */
+internal fun HerActionIntent.blocksNewProactiveDecision(): Boolean =
+    actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE && when (status) {
+        HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
+        HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED -> false
+        HER_ACTION_STATUS_UNKNOWN ->
+            unknownGovernance?.capacityState != HER_UNKNOWN_CAPACITY_ISOLATED
+        else -> true
+    }
+
+internal fun HerActionIntent.unknownGovernanceStage(): String =
+    if (status == HER_ACTION_STATUS_UNKNOWN) {
+        unknownGovernance?.capacityState?.uppercase(Locale.ROOT)
+            ?: HER_UNKNOWN_CAPACITY_NONE.uppercase(Locale.ROOT)
+    } else ""
+
+/**
+ * Human-readable governance transitions for Trace. No state is changed here.
+ * Used for recovery/update paths and by the Service before/after tick comparison.
+ */
+internal fun unknownGovernanceTraceDetails(before: HerState, after: HerState): List<String> {
+    val details = ArrayList<String>()
+    val beforeIntents = before.behavior.intents
+    val afterIntents = after.behavior.intents
+    for (id in beforeIntents.keys + afterIntents.keys) {
+        val old = beforeIntents[id] ?: continue
+        val new = afterIntents[id]
+        when {
+            new == null && old.status == HER_ACTION_STATUS_UNKNOWN ->
+                details += "archived:${id}:HISTORY"
+            new != null && old.status != HER_ACTION_STATUS_UNKNOWN && new.status == HER_ACTION_STATUS_UNKNOWN ->
+                details += "entered_unknown:${id}:${new.unknownGovernanceStage()}:${old.status}"
+            new != null && old.status == HER_ACTION_STATUS_UNKNOWN && new.status == HER_ACTION_STATUS_UNKNOWN -> {
+                val oldStage = old.unknownGovernanceStage()
+                val newStage = new.unknownGovernanceStage()
+                if (oldStage != newStage) details += "governance:${id}:${oldStage}->${newStage}"
+                val oldBlocks = old.blocksNewProactiveDecision()
+                val newBlocks = new.blocksNewProactiveDecision()
+                if (oldBlocks != newBlocks) details += "blocking:${id}:${oldBlocks}->${newBlocks}:${newStage}"
+            }
+        }
+    }
+    return details
+}
+
 /**
  * Runtime coordination for model-backed outreach generation and local host delivery.
  * Service supplies the real model and NotificationManager adapters; tests can supply
@@ -31,12 +100,30 @@ internal object PrologueHerMotivationRuntime {
     ) {
         // Real Service Runtime entry: recover local PROCESSING from a previous process before
         // any model generation or local dispatch is attempted.
-        coordinator.recoverLocalDispatches(access, clock())
+        val beforeRecovery = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+        val recoveryResult = coordinator.recoverLocalDispatches(access, clock())
+        val afterRecovery = (recoveryResult as? HerStateCommitResult.Committed)?.state
+        if (beforeRecovery != null && afterRecovery != null) {
+            unknownGovernanceTraceDetails(beforeRecovery, afterRecovery).forEach { detail ->
+                tracePhase(trace, "unknown_governance", clock(), success = true, detail = detail)
+            }
+        }
         val now = clock()
         var snapshot = (coordinator.snapshot() as? HerStateReadResult.Success)?.state ?: return
         if (!snapshot.settings.behaviorEnabled ||
             snapshot.behavior.migrationState != HerBehaviorMigrationState.CONFIRMED
         ) return
+        val observedUnknown = snapshot.behavior.intents.values.filter {
+            it.scopeId == access.scopeId && it.status == HER_ACTION_STATUS_UNKNOWN
+        }
+        if (observedUnknown.isNotEmpty()) {
+            tracePhase(
+                trace, "unknown_governance", now, success = true,
+                detail = "observed:" + observedUnknown.joinToString("|") {
+                    "${it.id}:${it.status}:${it.unknownGovernanceStage()}:blocking=${it.blocksNewProactiveDecision()}"
+                }
+            )
+        }
         // One model-backed outreach candidate per tick, for both local and QQ channels.
         val scheduled = snapshot.behavior.intents.values
             .filter {
@@ -153,16 +240,32 @@ internal object PrologueHerMotivationRuntime {
             val latest = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
             if (latest != null) {
                 val scopeId = access.scopeId.orEmpty()
-                val terminal = setOf(
-                    HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
-                    HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
-                )
-                val hasOutstanding = latest.behavior.intents.values.any {
-                    it.scopeId == scopeId &&
-                        it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
-                        it.status !in terminal
-                }
-                if (!hasOutstanding && scopeId.isNotBlank()) {
+                val blocking = latest.behavior.intents.values
+                    .filter { it.scopeId == scopeId && it.blocksNewProactiveDecision() }
+                    .sortedWith(compareBy<HerActionIntent> { it.createdAt }.thenBy { it.id })
+                    .firstOrNull()
+                if (blocking != null) {
+                    val detail = "skipped:outstanding:${blocking.id}:${blocking.status}:${blocking.unknownGovernanceStage()};scope=$scopeId"
+                    tracePhase(trace, "proactive_decision", clock(), success = false, detail = detail, error = "outstanding")
+                    trace?.proactiveDecision = detail
+                    trace?.failureStage = "decision"
+                    trace?.error = "outstanding"
+                    trace?.status = "completed"
+                    trace?.finishedAt = clock()
+                } else if (scopeId.isNotBlank()) {
+                    val isolatedUnknown = latest.behavior.intents.values
+                        .filter {
+                            it.scopeId == scopeId && it.status == HER_ACTION_STATUS_UNKNOWN &&
+                                it.unknownGovernance?.capacityState == HER_UNKNOWN_CAPACITY_ISOLATED
+                        }.sortedBy { it.id }
+                    if (isolatedUnknown.isNotEmpty()) {
+                        tracePhase(
+                            trace, "unknown_governance", clock(), success = true,
+                            detail = "isolated_not_blocking:" + isolatedUnknown.joinToString("|") {
+                                "${it.id}:${it.status}:${it.unknownGovernanceStage()}"
+                            }
+                        )
+                    }
                     val blockReason = proactiveEligibilityBlockReason(latest, access, now)
                     if (blockReason != null) {
                         trace?.proactiveDecision = "policy_blocked:$blockReason"
@@ -329,32 +432,88 @@ internal object PrologueHerMotivationRuntime {
         if (local != null) {
             syncProactiveTrace(trace, snapshot, local.id)
             val dispatchStartedAt = clock()
-            val gate = coordinator.beginLocalMotivationDispatch(access, local.id, dispatchStartedAt)
-            when (gate) {
+            val begin = coordinator.beginLocalMotivationDispatchTracked(access, local.id, dispatchStartedAt)
+            when (begin.gate) {
                 HerBehaviorDispatchGate.Started -> {
-                    coordinator.dispatchLocalNotification(
+                    val dispatchNow = clock()
+                    val result = coordinator.dispatchLocalNotification(
                         access = access,
                         intentId = local.id,
-                        now = clock(),
+                        now = dispatchNow,
                         hostContext = localHostContext
                     )
-                    val afterLocal = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
-                    if (afterLocal != null) {
-                        syncProactiveTrace(trace, afterLocal, local.id)
-                        val action = afterLocal.behavior.intents[local.id]
-                        tracePhase(
-                            trace, "proactive_dispatch", dispatchStartedAt,
-                            success = action?.status == HER_ACTION_STATUS_COMPLETED,
-                            detail = "local action=${local.id}; status=${action?.status}"
-                        )
-                        trace?.status = if (action?.status == HER_ACTION_STATUS_COMPLETED) "completed" else "failed"
-                        trace?.finishedAt = clock()
+                    val localMessageId = local.delivery.localMessageId.orEmpty()
+                    when (result) {
+                        is HerLocalDispatchResult.NotStarted -> {
+                            val rollback = begin.rollbackToken?.let {
+                                coordinator.rollbackUndispatchedLocalDispatch(
+                                    access = access,
+                                    token = it,
+                                    now = clock(),
+                                    reason = result.reason
+                                )
+                            }
+                            val compensation = when (rollback) {
+                                is HerStateCommitResult.Committed -> "applied"
+                                is HerStateCommitResult.PermissionDenied -> "rejected:${rollback.reason}"
+                                null -> "missing_token"
+                                else -> rollback.javaClass.simpleName
+                            }
+                            val afterCompensation = (rollback as? HerStateCommitResult.Committed)?.state
+                                ?: (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                            val action = afterCompensation?.behavior?.intents?.get(local.id)
+                            if (afterCompensation != null) syncProactiveTrace(trace, afterCompensation, local.id)
+                            tracePhase(
+                                trace, "proactive_dispatch", dispatchStartedAt, success = false,
+                                detail = "action=${local.id}; localMessage=$localMessageId; result=${result.tag}; stage=${result.reason}; compensation=$compensation; finalStatus=${action?.status ?: "missing"}; scope=${local.scopeId}",
+                                error = result.reason
+                            )
+                            trace?.failureStage = "dispatch"
+                            trace?.error = result.reason
+                            trace?.status = "failed"
+                            trace?.finishedAt = clock()
+                        }
+                        is HerLocalDispatchResult.Dispatched -> {
+                            val afterLocal = (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                            if (afterLocal != null) {
+                                syncProactiveTrace(trace, afterLocal, local.id)
+                                val action = afterLocal.behavior.intents[local.id]
+                                tracePhase(
+                                    trace, "proactive_dispatch", dispatchStartedAt,
+                                    success = action?.status == HER_ACTION_STATUS_COMPLETED,
+                                    detail = "action=${local.id}; localMessage=$localMessageId; result=${result.tag}; stage=trusted_dispatch; compensation=none; finalStatus=${action?.status ?: "missing"}; scope=${local.scopeId}",
+                                    error = if (action?.status == HER_ACTION_STATUS_COMPLETED) null else "local_dispatch_not_completed"
+                                )
+                                trace?.status = if (action?.status == HER_ACTION_STATUS_COMPLETED) "completed" else "failed"
+                                trace?.finishedAt = clock()
+                            }
+                        }
+                        is HerLocalDispatchResult.Unknown -> {
+                            val recovery = coordinator.recoverLocalDispatches(access, clock())
+                            val afterUnknown = (recovery as? HerStateCommitResult.Committed)?.state
+                                ?: (coordinator.snapshot() as? HerStateReadResult.Success)?.state
+                            val action = afterUnknown?.behavior?.intents?.get(local.id)
+                            if (afterUnknown != null) syncProactiveTrace(trace, afterUnknown, local.id)
+                            tracePhase(
+                                trace, "proactive_dispatch", dispatchStartedAt, success = false,
+                                detail = "action=${local.id}; localMessage=$localMessageId; result=${result.tag}; stage=${result.reason}; compensation=none; finalStatus=${action?.status ?: "missing"}; unknownStage=${action?.unknownGovernanceStage().orEmpty()}; scope=${local.scopeId}",
+                                error = result.reason
+                            )
+                            tracePhase(
+                                trace, "unknown_governance", clock(), success = true,
+                                detail = "entered_unknown:${local.id}:${action?.unknownGovernanceStage().orEmpty()}:${result.reason}"
+                            )
+                            trace?.failureStage = "dispatch"
+                            trace?.error = result.reason
+                            trace?.status = "failed"
+                            trace?.finishedAt = clock()
+                        }
                     }
                 }
                 else -> {
                     tracePhase(
                         trace, "proactive_dispatch", dispatchStartedAt, false,
-                        detail = "local gate=$gate",
+                        detail = "local gate=${begin.gate}",
                         error = "local_dispatch_not_started"
                     )
                     trace?.failureStage = "dispatch"
@@ -540,14 +699,8 @@ internal object PrologueHerMotivationRuntime {
             ?.let { id -> state.behavior.intents[id]?.let { a -> "$id（${a.status}）" } }
             ?: "无"
         val outstanding = state.behavior.intents.values
-            .filter {
-                it.scopeId == scopeId && it.actionType == HER_ACTION_TYPE_OUTREACH_PRIVATE &&
-                    it.status !in setOf(
-                        HER_ACTION_STATUS_COMPLETED, HER_ACTION_STATUS_FAILED,
-                        HER_ACTION_STATUS_CANCELLED, HER_ACTION_STATUS_EXPIRED
-                    )
-            }
-            .joinToString("、") { "${it.id}（${it.status}）" }
+            .filter { it.scopeId == scopeId && it.blocksNewProactiveDecision() }
+            .joinToString("、") { "${it.id}（${it.status}${if (it.status == HER_ACTION_STATUS_UNKNOWN) ":${it.unknownGovernanceStage()}" else ""}）" }
             .ifBlank { "无" }
         val memories = state.memories
             .filter {
